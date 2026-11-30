@@ -15,7 +15,7 @@ psutil==7.2.2
 nvidia-ml-py==13.615.71
 vosk==0.3.41; sys_platform == "win32"
 sounddevice==0.5.6; sys_platform == "win32"
-# значок в трее; Pillow нужен pystray для картинки значка
+# значок в трее и снимок экрана; Pillow нужен pystray для картинки значка
 pystray==0.19.5; sys_platform == "win32"
 Pillow==13.0.0; sys_platform == "win32"
 pydantic==2.14.4

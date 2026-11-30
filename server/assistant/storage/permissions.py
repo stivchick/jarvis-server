@@ -16,8 +16,9 @@ TITLES = {
     "files": "Файлы: поиск, чтение, изменение, отправка, скачивание",
     "mic": "Микрофон ПК: «Джарвис»",
     "power": "Выключение ПК с телефона",
+    "screen": "Показ экрана ПК на телефоне",
 }
-DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True}
+DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False}
 
 
 class Permissions:

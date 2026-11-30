@@ -102,6 +102,32 @@ public final class Api {
         }
     }
 
+    /** Снимок монитора ПК. Картинка пишется в out, и возвращается null; при ошибке — ответ сервера. */
+    public Reply screenshot(int monitor, OutputStream out) throws IOException {
+        HttpURLConnection c = open("/api/screen");
+        try {
+            byte[] body = ("{\"monitor\":" + monitor + "}").getBytes("UTF-8");
+            c.setRequestMethod("POST");
+            c.setReadTimeout(30000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream request = c.getOutputStream()) {
+                request.write(body);
+            }
+            int status = c.getResponseCode();
+            if (status != 200) {
+                return new Reply(status, text(status < 400 ? c.getInputStream() : c.getErrorStream()));
+            }
+            try (InputStream in = c.getInputStream()) {
+                copy(in, out);
+            }
+            return null;
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private static String safe(String id) throws IOException {
         if (!id.matches("[A-Za-z0-9_-]+")) {
             throw new IOException("Некорректный идентификатор");

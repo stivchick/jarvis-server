@@ -36,9 +36,9 @@ assistant/
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
                      download (белый список), info, web, hardware, volume
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
-                     scheduler, power, child_process
+                     scheduler, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions
-  api/               app (middleware, ошибки), chat, sync (/api/state), actions, speech (/api/tts), deps
+  api/               app (middleware, ошибки), chat, sync (/api/state), actions, screen, speech (/api/tts), deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 
@@ -75,4 +75,6 @@ assistant/
 - Журнал действий собирает код: без результатов, текстов ошибок и файлов, запросов и заголовков окон. В контекст —
   только с ролью `model`: `Command` не должен принимать его за слова пользователя.
 - `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
+- Снимок экрана — не инструмент: только `api/screen.py` по кнопке, право `screen` (выключено) и `config.json`.
+  Только в память: не на диск (и на телефоне), не в чат, не в Gemini.
 - Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

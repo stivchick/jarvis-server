@@ -26,6 +26,7 @@ class PermissionChange(BaseModel):
     files: bool | None = None
     mic: bool | None = None
     power: bool | None = None
+    screen: bool | None = None
 
 
 class PowerAction(BaseModel):

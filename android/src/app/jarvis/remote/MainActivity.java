@@ -3,11 +3,14 @@ package app.jarvis.remote;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -37,6 +40,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -76,6 +80,7 @@ public class MainActivity extends Activity {
     private volatile boolean watching;
     private boolean syncing;
     private boolean visible;
+    private boolean screening;     // идёт запрос снимка экрана
     private String shown = "";
     private String filesShown = "";
     private String tasksShown = "";
@@ -1184,6 +1189,7 @@ public class MainActivity extends Activity {
         third.addView(powerTile(true), cell(true));
         third.addView(powerTile(false), cell(false));
         box.addView(third, spaced(-1, 12));
+        box.addView(screenTile(), spaced(-1, 12));
         return scrolling(box);
     }
 
@@ -1349,6 +1355,182 @@ public class MainActivity extends Activity {
                 })
                 .setPositiveButton("ОК", null)
                 .show();
+    }
+
+    // ---------- экран ПК ----------
+
+    private View screenTile() {
+        LinearLayout tile = column();
+        tile.setGravity(Gravity.CENTER);
+        tile.setMinimumHeight(dp(104));
+        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
+        pressable(tile, stroked(Palette.CARD, 18));
+        tile.addView(icon(Icons.MONITOR, Palette.ACCENT_SOFT), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView text = text("Показать экран ПК", 14, Palette.TEXT, true);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, dp(8), 0, 0);
+        tile.addView(text);
+        tile.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                askMonitors();
+            }
+        });
+        return tile;
+    }
+
+    /** Узнаёт мониторы: один снимается сразу, из нескольких предлагается выбрать. */
+    private void askMonitors() {
+        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        if (screening) {
+            return;
+        }
+        screening = true;
+        final Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+        new Thread() {
+            public void run() {
+                JSONArray found = null;
+                String problem = "";
+                try {
+                    Api.Reply reply = api.send("GET", "/api/screen/monitors", null);
+                    if (reply.status == 200) {
+                        found = new JSONObject(reply.body).getJSONArray("monitors");
+                    } else {
+                        problem = screenProblem(reply);
+                    }
+                } catch (Exception e) {
+                    problem = "Нет связи с компьютером: " + e.getMessage();
+                }
+                final JSONArray monitors = found;
+                final String text = problem;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        screening = false;
+                        if (isDestroyed() || !visible) {
+                            return;
+                        }
+                        if (monitors == null || monitors.length() == 0) {
+                            notice(text.isEmpty() ? "Компьютер не сообщил ни об одном мониторе." : text);
+                        } else if (monitors.length() == 1) {
+                            takeScreenshot(monitors.optJSONObject(0).optInt("id"));
+                        } else {
+                            chooseMonitor(monitors);
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void chooseMonitor(final JSONArray monitors) {
+        String[] labels = new String[monitors.length()];
+        for (int i = 0; i < labels.length; i++) {
+            JSONObject item = monitors.optJSONObject(i);
+            labels[i] = "Монитор " + item.optInt("id") + " — " + item.optInt("width") + "×" + item.optInt("height")
+                    + (item.optBoolean("primary") ? " (основной)" : "");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Какой экран показать?")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        takeScreenshot(monitors.optJSONObject(which).optInt("id"));
+                    }
+                })
+                .show();
+    }
+
+    /** Один снимок. Живёт только в памяти: ни в файл, ни в кэш телефона не пишется. */
+    private void takeScreenshot(final int monitor) {
+        if (screening) {
+            return;
+        }
+        screening = true;
+        Toast.makeText(this, "Получаю снимок экрана…", Toast.LENGTH_SHORT).show();
+        final Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+        new Thread() {
+            public void run() {
+                Bitmap picture = null;
+                String problem = "";
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    Api.Reply reply = api.screenshot(monitor, out);
+                    if (reply == null) {
+                        picture = decode(out.toByteArray());
+                        problem = picture == null ? "Компьютер прислал не картинку." : "";
+                    } else {
+                        problem = screenProblem(reply);
+                    }
+                } catch (Exception e) {
+                    problem = "Нет связи с компьютером: " + e.getMessage();
+                }
+                final Bitmap result = picture;
+                final String text = problem;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        screening = false;
+                        if (isDestroyed() || !visible) { // из приложения уже вышли: снимок не показываем
+                            return;
+                        }
+                        if (result == null) {
+                            notice(text);
+                        } else {
+                            showScreenshot(result);
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private static String screenProblem(Api.Reply reply) {
+        if (reply.status == 401) {
+            return "Неверный API Key. Проверьте настройки.";
+        }
+        if (reply.status == 404) {
+            return "Ассистент на компьютере старой версии: показывать экран он не умеет.";
+        }
+        try {
+            String detail = reply.body.startsWith("{") ? new JSONObject(reply.body).optString("detail") : "";
+            if (!detail.isEmpty()) {
+                return detail;
+            }
+        } catch (JSONException ignored) {
+            // ниже общий текст
+        }
+        return "Ошибка сервера " + reply.status + ".";
+    }
+
+    /** Слишком большую для отрисовки картинку (шире 4096) уменьшает вдвое. */
+    private static Bitmap decode(byte[] data) {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, options);
+        options.inSampleSize = 1;
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 4096) {
+            options.inSampleSize *= 2;
+        }
+        options.inJustDecodeBounds = false;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+    }
+
+    /** На весь экран; закрывается касанием или кнопкой «Назад». */
+    private void showScreenshot(Bitmap picture) {
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        ImageView view = new ImageView(this);
+        view.setImageBitmap(picture);
+        view.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        view.setContentDescription("Снимок экрана компьютера");
+        view.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        dialog.setContentView(view);
+        // Иначе миниатюра в списке недавних приложений сохранила бы экран ПК на телефоне.
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     private void notice(String text) {

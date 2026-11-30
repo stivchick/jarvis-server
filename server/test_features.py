@@ -4,6 +4,7 @@
 
 import asyncio
 import atexit
+import io
 import json
 import os
 import shutil
@@ -45,6 +46,7 @@ os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, TT
 import httpx2
 from fastapi.testclient import TestClient
 from google.genai import types
+from PIL import Image, ImageGrab
 
 import main
 from assistant import config, desktop, tray
@@ -54,8 +56,9 @@ from assistant.core.command import Command
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.instance import SingleInstance
-from assistant.services import speech, wake
+from assistant.services import screen, speech, wake
 from assistant.storage.chats import ChatStore
+from assistant.storage import permissions
 from assistant.storage.db import Database
 from assistant.tools import download, fileops, guard, recycle, web, win32
 from assistant.tools.files import Folders
@@ -1328,6 +1331,105 @@ class SpeechApiTests(unittest.TestCase):
             pass
         self.assertNotEqual(S.speaker.ticket(), ticket)
         LOADER.start() if PC else None
+
+
+class ScreenTests(unittest.TestCase):
+    """Настоящий экран не снимается: ImageGrab и список мониторов подменены."""
+
+    MONITORS = [screen.Monitor(0, 0, 2560, 1440, True), screen.Monitor(-1920, 200, 0, 1280, False)]
+
+    def setUp(self):
+        self.client = TestClient(main.app)
+        PERMISSIONS.update({"screen": True})
+        self.addCleanup(PERMISSIONS.update, {"screen": False})
+        self.grab = self.mock(ImageGrab, "grab", side_effect=lambda bbox, all_screens: Image.new(
+            "RGB", (bbox[2] - bbox[0], bbox[3] - bbox[1])))
+        self.list = self.mock(screen, "monitors", return_value=self.MONITORS)
+        self.gemini = self.mock(S.gemini.client.aio.models, "generate_content", new=AsyncMock())
+
+    def mock(self, target, name, **how):
+        patcher = patch.object(target, name, **how)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def shot(self, monitor=1, headers=KEY):
+        return self.client.post("/api/screen", headers=headers, json={"monitor": monitor})
+
+    def listing(self, headers=KEY):
+        return self.client.get("/api/screen/monitors", headers=headers)
+
+    def test_off_by_default_and_when_permissions_are_broken(self):
+        self.assertIs(permissions.DEFAULTS["screen"], False)
+        old = permissions.Permissions(HOME / "old-permissions.json")  # файл прежней версии без screen
+        old.path.write_text('{"browser": true, "power": true}', encoding="utf-8")
+        self.assertFalse(old.allowed("screen"))
+        old.path.write_text("{", encoding="utf-8")
+        with self.assertLogs("assistant.storage.permissions", "WARNING"):
+            self.assertFalse(old.allowed("screen"))
+
+    def test_switched_off_permission_takes_nothing(self):
+        self.client.put("/api/permissions", headers=KEY, json={"screen": False})
+        for answer in (self.shot(), self.listing()):
+            self.assertEqual(answer.status_code, 400)
+            self.assertIn("выключен", answer.json()["detail"])
+        self.grab.assert_not_called()
+        self.list.assert_not_called()
+        self.assertTrue(self.client.put("/api/permissions", headers=KEY, json={"screen": True}).json()["screen"])
+        self.assertEqual(self.shot().status_code, 200)
+
+    def test_needs_key_and_pc_control(self):
+        self.assertEqual((self.shot(headers={}).status_code, self.listing(headers={}).status_code), (401, 401))
+        with patch.object(S, "pc", None):  # без config.json сервер допускает короткий ключ
+            self.assertEqual((self.shot().status_code, self.listing().status_code), (400, 400))
+        self.grab.assert_not_called()
+
+    def test_monitor_choice(self):
+        self.assertEqual(self.listing().json(), {"monitors": [
+            {"id": 1, "width": 2560, "height": 1440, "primary": True},
+            {"id": 2, "width": 1920, "height": 1080, "primary": False}]})
+        self.grab.assert_not_called()  # список мониторов экран не снимает
+        for number, monitor in enumerate(self.MONITORS, 1):
+            self.grab.reset_mock()
+            answer = self.shot(number)
+            self.grab.assert_called_once_with(bbox=monitor.box, all_screens=True)
+            self.assertEqual(Image.open(io.BytesIO(answer.content)).size,
+                             (monitor.right - monitor.left, monitor.bottom - monitor.top))
+        self.grab.reset_mock()
+        for number in (0, -1, 3):
+            self.assertEqual(self.shot(number).status_code, 500, number)
+        self.assertEqual(self.client.post("/api/screen", headers=KEY, json={}).status_code, 400)
+        self.grab.assert_not_called()
+
+    def test_one_picture_not_cached_saved_or_sent_to_gemini(self):
+        chats = CHATS.all_chats()
+        with patch.object(Image.Image, "save", autospec=True, side_effect=Image.Image.save) as save:
+            answer = self.shot()
+        self.assertEqual((answer.status_code, answer.headers["content-type"], answer.headers["cache-control"]),
+                         (200, "image/jpeg", "no-store"))
+        self.assertEqual(answer.content[:2], b"\xff\xd8")
+        self.assertIsInstance(save.call_args.args[1], io.BytesIO)  # в память, а не в файл
+        self.assertEqual((save.call_count, self.grab.call_count), (1, 1))
+        self.assertEqual(CHATS.all_chats(), chats)
+        self.gemini.assert_not_called()
+
+    def test_model_has_no_such_tool(self):
+        self.assertFalse([name for name in AGENT.tools if "screen" in name])
+        self.assertFalse([tool for tool in AGENT.tools.values() if tool.permission == "screen"])
+
+    def test_locked_computer_gives_clear_error(self):
+        self.grab.side_effect = OSError("screen grab failed")
+        with self.assertLogs("assistant.services.screen", "WARNING"):
+            answer = self.shot()
+        self.assertEqual(answer.status_code, 500)
+        self.assertIn("заблокирован", answer.json()["detail"])
+
+    @WINDOWS
+    def test_real_monitor_list(self):
+        patch.stopall()
+        found = screen.monitors()  # только размеры, без снимка
+        self.assertEqual([m.primary for m in found].count(True), 1)
+        self.assertTrue(found[0].primary)
+        self.assertTrue(all(m.right > m.left and m.bottom > m.top for m in found))
 
 
 def instance_name():

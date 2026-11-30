@@ -439,7 +439,7 @@ class PermissionTests(unittest.TestCase):
 
     def test_defaults_and_broken_file(self):
         self.assertEqual(PERMISSIONS.get_all(), {"browser": True, "apps": True, "files": True, "mic": False,
-                                                 "power": True})
+                                                 "power": True, "screen": False})
         PERMISSIONS.path.write_text("{мусор", encoding="utf-8")
         self.assertFalse(any(PERMISSIONS.get_all().values()))
 

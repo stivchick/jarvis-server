@@ -73,7 +73,7 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
   "chat": "ID показанного чата",
   "messages": [{"id": 1, "role": "user|assistant|note", "text": "...", "confirm": [], "files": []}],
   "reminders": {"due": [{"id": 1, "text": "...", "due": "...", "at": 0, "repeat": "", "series": 0}], "upcoming": []},
-  "permissions": {"browser": true, "apps": true, "files": true, "mic": false},
+  "permissions": {"browser": true, "apps": true, "files": true, "mic": false, "power": true, "screen": false},
   "permission_titles": {"browser": "..."},
   "pc_control": true,
   "jarvis": "статус",
@@ -100,7 +100,19 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
 ## Чаты и разрешения
 - `POST /api/chats` → `{"id": "..."}`. Хранятся три чата, самый давний удаляется.
 - `DELETE /api/chats/{id}` → `{"ok": true}`
-- `PUT /api/permissions`, JSON с любыми из `browser`, `apps`, `files`, `mic` (true/false) → все значения.
+- `PUT /api/permissions`, JSON с любыми из `browser`, `apps`, `files`, `mic`, `power`, `screen` (true/false) →
+  все значения.
+
+## Экран ПК
+Только по явному действию пользователя в клиенте. Нужны разрешение `screen` (по умолчанию выключено) и
+управление ПК (`config.json`). Снимок не сохраняется на диск, не попадает в чат и не отправляется в Gemini;
+у модели такого инструмента нет.
+
+- `GET /api/screen/monitors` → `{"monitors": [{"id": 1, "width": 1920, "height": 1080, "primary": true}]}`.
+  Основной первым, остальные слева направо. Экран при этом не снимается.
+- `POST /api/screen`, JSON `{"monitor": 1}` → один снимок этого монитора: `image/jpeg`, `Cache-Control: no-store`.
+- Ошибки: 400 — разрешение или управление ПК выключено, неверный запрос; 500 — такого монитора нет или экран
+  снять не удалось (например, компьютер заблокирован). У прежнего сервера этих адресов нет (404).
 
 ## Питание
 - `POST /api/power`, JSON `{"action": "shutdown"}` → `{"ok": true, "delay": 30}`;

@@ -32,7 +32,7 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity android:name=".SettingsActivity"android:exported="false"
+        <activity android:name=".SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <receiver android:name=".Reminders" android:exported="false">
             <intent-filter>

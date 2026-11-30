@@ -46,7 +46,7 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
              render=_render_transcript, journal=("url", "part")),
         Tool("add_note", "Создать заметку", notes.add_note, {"text": TEXT}, ("text",), title="Создать заметку"),
         Tool("find_notes", "Найти заметки (без query — все)", notes.find_notes, {"query": TEXT},
-             private=True, safe=True),
+             private=True, safe=True, foreign_result=lambda found: any(note.get("shared") for note in found)),
         Tool("delete_note", "Удалить заметку по номеру", notes.delete_note, {"note_id": ID}, ("note_id",),
              title="Удалить заметку", journal=("note_id",)),
         Tool("add_reminder", "Напоминание: либо when (местное время ГГГГ-ММ-ДДTЧЧ:ММ), либо in_minutes. repeat — "

@@ -39,7 +39,7 @@ class ChatRequest(BaseModel):
     session_id: str = ""
 
 
-def _check_session(session_id: str) -> str:
+def check_session(session_id: str) -> str:
     session_id = session_id.strip()
     if len(session_id) > MAX_SESSION_CHARS:
         raise ApiError(400, "session_id длиннее 128 символов.")
@@ -63,7 +63,7 @@ async def chat(body: ChatRequest, services: Services):
     message = body.message.strip()
     if not message or len(message) > MAX_MESSAGE_CHARS:
         raise ApiError(400, "Сообщение должно быть от 1 до 4000 символов.")
-    return await services.conversation.answer(message, _check_session(body.session_id))
+    return await services.conversation.answer(message, check_session(body.session_id))
 
 
 @router.post("/api/voice")
@@ -76,7 +76,7 @@ async def voice(services: Services, audio: UploadFile = File(...), session_id: s
             raise ApiError(400, "Аудиофайл пустой.")
         if len(data) > settings.max_audio_bytes:
             raise ApiError(400, f"Файл слишком большой. Максимум {settings.max_audio_mb:g} МБ.")
-        session_id = _check_session(session_id)
+        session_id = check_session(session_id)
         heard = await services.gemini.transcribe(data, mime_type)
         if not heard:
             return {"transcript": "", "reply_text": "Не расслышал. Повторите, пожалуйста.",

@@ -6,7 +6,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = (
-    "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created REAL)",
+    "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created REAL, "
+    "shared INTEGER DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, "
     "due REAL, notified INTEGER DEFAULT 0, done INTEGER DEFAULT 0, "
     "repeat TEXT DEFAULT '', series INTEGER, clock TEXT DEFAULT '')",
@@ -18,6 +19,7 @@ SCHEMA = (
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только
 # добавление и только с пустым значением по умолчанию: прежние строки и прежний сервер продолжают работать.
 ADDED_COLUMNS = {
+    "notes": {"shared": "INTEGER DEFAULT 0"},
     "reminders": {"repeat": "TEXT DEFAULT ''", "series": "INTEGER", "clock": "TEXT DEFAULT ''"},
 }
 

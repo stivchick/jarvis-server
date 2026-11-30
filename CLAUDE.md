@@ -29,7 +29,7 @@ assistant/
     policy.py        Trust и Policy: права, когда нужна кнопка
     command.py       что пользователь велел сам: глагол и цель в его словах
     agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
-    pending.py       действия, ждущие кнопки
+    pending.py       действия, ждущие кнопки; share.py — пересказ и перевод присланного
     journal.py       что выполнено и что нет: сводка действий для следующих сообщений
     conversation.py  история чата, блокировки, голосовая команда
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
@@ -38,7 +38,7 @@ assistant/
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
                      scheduler, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions
-  api/               app (middleware, ошибки), chat, sync (/api/state), actions, screen, speech (/api/tts), deps
+  api/               app (middleware, ошибки), chat, share, sync (/api/state), actions, screen, speech (/api/tts), deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 
@@ -48,8 +48,7 @@ assistant/
   что должно прозвучать в команде, чтобы после чужого текста обойтись без кнопки; `journal` — какие аргументы
   попадут в журнал действий (только пути, имена, параметры).
 - **Настройку:** поле в `Settings`, чтение в `get_settings()`, строка в `.env.example`.
-- **Эндпоинт:** `api/`, затем `API_CONTRACT.md` и тест. Сервисы — через `Services` из `deps.py`.
-- **Таблицу:** `storage/db.py: SCHEMA`.
+- **Эндпоинт:** `api/`, `API_CONTRACT.md` и тест; сервисы — `deps.py: Services`. **Таблицу:** `storage/db.py: SCHEMA`.
 
 ## Правила
 - Окружение читает только `config.py` (исключение — системные пути Windows). После чтения ключи удаляются из `os.environ`.
@@ -57,8 +56,7 @@ assistant/
 - Блокирующее (SQLite, сеть, WinAPI) в `async` — через `asyncio.to_thread`.
 - У каждого внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
 - Фоновый поток или процесс обязан останавливаться в `Container.stop()` (потоки программы с окном — в
-  `desktop.py`). Служебный дочерний процесс — через `child_process.bind_to_parent`; программы пользователя так не
-  привязывать.
+  `desktop.py`). Служебный процесс — через `child_process.bind_to_parent`; программы пользователя так не привязывать.
 - Имена полей API, таблиц, файлов данных и переменных `.env` не менять: на них телефон и веб.
 - Клиенты обязаны работать и со старым сервером. Один процесс, без `--workers`.
 - COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
@@ -77,4 +75,6 @@ assistant/
 - `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
 - Снимок экрана — не инструмент: только `api/screen.py` по кнопке, право `screen` (выключено) и `config.json`.
   Не на диск (на телефоне — лишь по кнопке «Сохранить»), не в чат, не в Gemini.
+- Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
+  чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
 - Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

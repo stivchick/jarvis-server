@@ -9,6 +9,7 @@ from assistant.storage.db import Database
 
 MAX_CHATS = 3
 MAX_MESSAGES = 200
+FOREIGN = "foreign"  # пометка в extra и роль в history(): результат по присланному чужому тексту
 
 
 class ChatStore:
@@ -48,7 +49,8 @@ class ChatStore:
         db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
-        """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions)."""
+        """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions;
+        исключение — note с пометкой FOREIGN)."""
         with self._db.connect() as db:
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
                 return  # чат успели удалить
@@ -73,18 +75,21 @@ class ChatStore:
                 for r in reversed(rows)]
 
     def history(self, chat_id: str, limit: int) -> list[tuple[str, str, list[dict[str, Any]]]]:
-        """Последние реплики для модели с записями о действиях; всегда начинаются с пользователя.
+        """Последние реплики для модели с записями о действиях; начинаются с пользователя или с присланного.
 
-        Действия из note (итог кнопки) относятся к предыдущей реплике и в limit не считаются."""
+        Действия из note (итог кнопки) относятся к предыдущей реплике и в limit не считаются. Результат по
+        присланному идёт с ролью FOREIGN, а не user и не assistant."""
         items: list[tuple[str, str, list[dict[str, Any]]]] = []
         for message in self._rows(chat_id, MAX_MESSAGES):
             actions = message.get("actions", [])
-            if message["role"] != "note":
+            if message.get(FOREIGN):
+                items.append((FOREIGN, message["text"], list(actions)))
+            elif message["role"] != "note":
                 items.append((message["role"], message["text"], list(actions)))
             elif items:
                 items[-1][2].extend(actions)
         items = items[-limit:] if limit > 0 else []
-        while items and items[0][0] != "user":
+        while items and items[0][0] not in ("user", FOREIGN):
             items.pop(0)
         return items
 

@@ -104,9 +104,16 @@ class NoteStore:
         self._db = db
 
     def add_note(self, text: str) -> str:
+        return self._add(text, shared=False)
+
+    def add_shared_note(self, text: str) -> str:
+        """Из «Поделиться»: чужой текст. Не инструмент модели."""
+        return self._add(text, shared=True)
+
+    def _add(self, text: str, shared: bool) -> str:
         with self._db.connect() as db:
-            note_id = db.execute("INSERT INTO notes (text, created) VALUES (?, ?)",
-                                 (_text(text), time.time())).lastrowid
+            note_id = db.execute("INSERT INTO notes (text, created, shared) VALUES (?, ?, ?)",
+                                 (_text(text), time.time(), int(shared))).lastrowid
         return f"Заметка №{note_id} сохранена."
 
     def find_notes(self, query: str = "") -> list[dict[str, Any]]:
@@ -114,7 +121,8 @@ class NoteStore:
             rows = db.execute("SELECT * FROM notes ORDER BY id DESC").fetchall()
         words = query.casefold().split()  # SQLite не умеет сравнивать кириллицу без учёта регистра
         found = [r for r in rows if all(w in r["text"].casefold() for w in words)]
-        return [{"id": r["id"], "text": r["text"], "created": _when(r["created"])} for r in found[:30]]
+        return [{"id": r["id"], "text": r["text"], "created": _when(r["created"]),
+                 **({"shared": True} if r["shared"] else {})} for r in found[:30]]
 
     def delete_note(self, note_id: int) -> str:
         with self._db.connect() as db:

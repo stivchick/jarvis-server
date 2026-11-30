@@ -148,6 +148,8 @@ class Agent:
             return dict(WAITING)
         turn.trust.observe(tool)
         output = await self.execute(name, args, turn.chat)
+        if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
+            turn.trust.tainted = True
         turn.done.append(name)
         self._record(turn.log, name, args, journal.STARTED if tool.unfinished(output) else journal.DONE)
         if tool.found_urls:

@@ -21,7 +21,8 @@ main.py, app.pyw     тонкие входы: сервер и окно
 assistant/
   config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json)
   container.py       build(): сборка и связи; Container.start/stop: жизненный цикл
-  desktop.py         сервер в потоке + окно Edge
+  desktop.py         сервер в потоке + окно Edge; закрытие окна не выключает, выключает «Выход» в трее
+  tray.py, instance.py  значок (pystray); один экземпляр: повторный запуск лишь просит открыть окно
   errors.py, logs.py ToolError (текст пользователю), ApiError (HTTP), журнал
   core/
     tool.py          Tool: описание и правила одного инструмента; current_chat
@@ -55,8 +56,9 @@ assistant/
 - Ошибка для пользователя — `ToolError`; лог — `logging.getLogger(__name__)`, без `print`.
 - Блокирующее (SQLite, сеть, WinAPI) в `async` — через `asyncio.to_thread`.
 - У каждого внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
-- Фоновый поток или процесс обязан останавливаться в `Container.stop()`. Служебный дочерний процесс — через
-  `child_process.bind_to_parent`; программы пользователя так не привязывать.
+- Фоновый поток или процесс обязан останавливаться в `Container.stop()` (потоки программы с окном — в
+  `desktop.py`). Служебный дочерний процесс — через `child_process.bind_to_parent`; программы пользователя так не
+  привязывать.
 - Имена полей API, таблиц, файлов данных и переменных `.env` не менять: на них телефон и веб.
 - Клиенты обязаны работать и со старым сервером. Один процесс, без `--workers`.
 - COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.

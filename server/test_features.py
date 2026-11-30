@@ -7,12 +7,15 @@ import atexit
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -44,12 +47,13 @@ from fastapi.testclient import TestClient
 from google.genai import types
 
 import main
-from assistant import config
+from assistant import config, desktop, tray
 from assistant.config import AppSpec
 from assistant.core import command, journal
 from assistant.core.command import Command
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
+from assistant.instance import SingleInstance
 from assistant.services import speech, wake
 from assistant.storage.chats import ChatStore
 from assistant.storage.db import Database
@@ -1324,6 +1328,230 @@ class SpeechApiTests(unittest.TestCase):
             pass
         self.assertNotEqual(S.speaker.ticket(), ticket)
         LOADER.start() if PC else None
+
+
+def instance_name():
+    return f"JarvisTest-{uuid.uuid4().hex}"  # настоящий запущенный ассистент тестов не заметит
+
+
+@WINDOWS
+class SingleInstanceTests(unittest.TestCase):
+    def instance(self, name):
+        instance = SingleInstance(name)
+        self.addCleanup(instance.close)
+        return instance
+
+    def test_only_one_is_first_until_it_exits(self):
+        name = instance_name()
+        first, second = self.instance(name), self.instance(name)
+        self.assertEqual((first.first, second.first), (True, False))
+        second.close()
+        first.close()
+        self.assertTrue(self.instance(name).first)
+
+    def test_launch_from_another_process_asks_to_show_window(self):
+        name, shown = instance_name(), threading.Event()
+        self.instance(name).listen(shown.set)
+        code = ("import sys; from assistant.instance import SingleInstance; i = SingleInstance(sys.argv[1]); "
+                "print(i.first, i.ask_to_show()); i.close()")
+        other = subprocess.run([sys.executable, "-c", code, name], cwd=config.SERVER_DIR, capture_output=True,
+                               text=True, timeout=30)
+        self.assertEqual(other.stdout.split(), ["False", "True"], other.stderr)
+        self.assertTrue(shown.wait(5))
+
+    def test_request_waits_while_first_is_starting_and_survives_errors(self):
+        name, calls = instance_name(), []
+        first, second = self.instance(name), self.instance(name)
+        self.assertTrue(second.ask_to_show())
+
+        def on_show():
+            calls.append(1)
+            raise RuntimeError("окно не открылось")
+
+        def wait_for(count):
+            deadline = time.monotonic() + 5
+            while len(calls) < count and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(calls), count)
+
+        first.listen(on_show)
+        wait_for(1)
+        second.ask_to_show()
+        wait_for(2)
+        first.stop_listening()
+        self.assertNotIn("instance", [t.name for t in threading.enumerate()])
+
+    def test_quitting_assistant_does_not_promise_a_window(self):
+        name = instance_name()
+        first, second = self.instance(name), self.instance(name)
+        first.announce_quit()
+        self.assertFalse(second.ask_to_show())
+
+    def test_second_launch_does_not_start_a_server(self):
+        name = instance_name()
+        first = self.instance(name)
+        with patch.object(desktop, "default_name", return_value=name), \
+                patch.object(desktop, "BackgroundServer") as server, \
+                patch.object(desktop, "show_message") as message, \
+                patch.object(desktop.ctypes.windll.shell32, "IsUserAnAdmin", return_value=0):
+            desktop.main()
+            message.assert_not_called()
+            first.announce_quit()
+            desktop.main()
+            message.assert_called_once_with(desktop.STILL_STOPPING)
+        server.assert_not_called()
+
+
+class FakeWindow:
+    has_edge = True
+
+    def __init__(self, events):
+        self.events = events
+
+    def open(self):
+        self.events.append("окно открыто")
+
+    def wait(self):
+        self.events.append("окно закрыто пользователем")
+
+    def close(self):
+        self.events.append("окно закрыто при выходе")
+
+
+class TrayTests(unittest.TestCase):
+    def serve(self, icon, port=8000, server=True):
+        """_serve без настоящего окна. Возвращает последовательность событий."""
+        events = []
+        instance = Mock()
+        instance.announce_quit.side_effect = lambda: events.append("объявлен выход")
+        fake_server = Mock()
+        fake_server.return_value.stop.side_effect = lambda: events.append("сервер остановлен")
+        with patch.object(desktop, "load_port", return_value=port), \
+                patch.object(desktop, "AppWindow", return_value=FakeWindow(events)), \
+                patch.object(desktop, "_port_busy", return_value=False), \
+                patch.object(desktop.tray, "create", return_value=icon and icon(events)), \
+                patch.object(desktop.logs, "open_log_file", return_value=sys.stdout), \
+                patch.object(desktop.logs, "setup"), patch.object(desktop.os, "chdir"), \
+                patch.object(desktop.sys, "stdout"), patch.object(desktop.sys, "stderr"), \
+                patch.object(desktop, "BackgroundServer", fake_server if server else desktop.BackgroundServer):
+            self.assertIsNone(desktop._serve(instance))
+        return events
+
+    def test_closing_window_keeps_server_until_exit(self):
+        def icon(events):
+            return Mock(run=lambda: events.append("работа до «Выход»"))
+
+        self.assertEqual(self.serve(icon), ["окно открыто", "работа до «Выход»", "объявлен выход",
+                                            "окно закрыто при выходе", "сервер остановлен"])
+
+    def test_without_tray_window_closing_stops_as_before(self):
+        expected = ["окно открыто", "окно закрыто пользователем", "объявлен выход",
+                    "окно закрыто при выходе", "сервер остановлен"]
+        self.assertEqual(self.serve(None), expected)
+        with self.assertLogs("assistant.desktop", "ERROR"):
+            self.assertEqual(self.serve(lambda events: Mock(run=Mock(side_effect=OSError("нет значка")))), expected)
+
+    def test_exit_stops_real_server_and_everything_in_it(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        seen = {}
+
+        def icon(events):
+            def run():
+                seen["health"] = httpx2.get(f"http://127.0.0.1:{port}/health", timeout=10).status_code
+
+            return Mock(run=run)
+
+        ticket = S.speaker.ticket()
+        try:
+            self.serve(icon, port=port, server=False)
+            self.assertEqual(seen, {"health": 200})
+            self.assertFalse(desktop._port_busy(port))
+            self.assertNotEqual(S.speaker.ticket(), ticket)  # дошло до Container.stop()
+            self.assertEqual([t.name for t in threading.enumerate() if t.name in ("server", "wake")], [])
+        finally:
+            LOADER.start()
+
+    @WINDOWS
+    def test_menu(self):
+        opened, quits = Mock(), Mock()
+        icon = tray.create("Ассистент", on_open=opened, on_quit=quits)
+        items = list(icon.menu.items)
+        self.assertEqual([(i.text, i.default) for i in items], [("Открыть окно", True), ("Выход", False)])
+        items[0](icon)
+        opened.assert_called_once_with()
+        quits.assert_not_called()
+        with patch.object(icon, "stop") as stop:
+            items[1](icon)
+        quits.assert_called_once_with()
+        stop.assert_called_once_with()
+
+    def test_missing_library_does_not_break_start(self):
+        with patch.dict(sys.modules, {"pystray": None}), self.assertLogs("assistant.tray", "WARNING"):
+            self.assertIsNone(tray.create("Ассистент", Mock(), Mock()))
+
+
+class AppWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.handles = []
+        self.processes = []
+
+        def popen(*_, **__):
+            process = Mock(pid=100 + len(self.processes))
+            process.poll.return_value = None
+            self.processes.append(process)
+            return process
+
+        self.win32 = Mock(windows=lambda: [(h, "Ассистент") for h in self.handles] + [(99, "чужое окно")],
+                          pid_of=lambda h: 100 if h in self.handles else 5)
+        for target, value in (("win32", self.win32), ("_edge_path", lambda: Path("msedge.exe"))):
+            patcher = patch.object(desktop, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(desktop.subprocess, "Popen", side_effect=popen)
+        self.popen = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.window = desktop.AppWindow(8000)
+
+    def test_open_window_is_brought_forward_not_duplicated(self):
+        self.window.open()
+        self.window.open()  # ещё открывается
+        self.assertEqual(self.popen.call_count, 1)
+        self.handles = [7]
+        self.window.open()
+        self.win32.activate.assert_called_once_with(7)
+        self.assertEqual(self.popen.call_count, 1)
+
+    def test_closed_window_opens_again(self):
+        self.window.open()
+        self.processes[0].poll.return_value = 0
+        self.window.open()
+        self.assertEqual(self.popen.call_count, 2)
+
+    def test_edge_without_window_is_reused(self):
+        self.window.open()
+        self.handles = [7]
+        self.window.open()
+        self.handles = []
+        self.window.open()
+        self.assertEqual(self.popen.call_count, 2)
+        self.assertIs(self.window._process, self.processes[0])
+
+    def test_close_asks_only_own_windows(self):
+        self.window.open()
+        self.handles = [7, 8]
+        self.window.close()
+        self.assertEqual([c.args for c in self.win32.close.call_args_list], [(7,), (8,)])
+
+    def test_without_edge_page_opens_in_default_browser(self):
+        with patch.object(desktop, "_edge_path", return_value=None), \
+                patch.object(desktop.webbrowser, "open") as browser:
+            window = desktop.AppWindow(8000)
+            window.open()
+            window.close()
+        self.assertTrue(browser.call_args.args[0].startswith("http://localhost:8000/"))
+        self.popen.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -58,15 +58,21 @@ def windows() -> list[tuple[int, str]]:
     return result
 
 
-def process_of(handle: int | None) -> str:
-    """Имя процесса окна в нижнем регистре; пустая строка, если узнать не вышло."""
-    import psutil
+def pid_of(handle: int | None) -> int:
+    """Номер процесса окна; 0, если узнать не вышло."""
     from ctypes import wintypes
 
     pid = wintypes.DWORD()
     _user32().GetWindowThreadProcessId(handle, ctypes.byref(pid))
+    return pid.value
+
+
+def process_of(handle: int | None) -> str:
+    """Имя процесса окна в нижнем регистре; пустая строка, если узнать не вышло."""
+    import psutil
+
     try:
-        return psutil.Process(pid.value).name().lower()
+        return psutil.Process(pid_of(handle)).name().lower()
     except (psutil.Error, ValueError):
         return ""
 

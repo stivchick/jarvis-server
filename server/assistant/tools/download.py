@@ -169,16 +169,18 @@ def _check_start(suffix: str, start: bytes) -> None:
 
 
 class DownloadTool:
-    """notify(чат, текст) сообщает о загрузке, которая закончилась уже после ответа."""
+    """notify(чат, текст) сообщает о загрузке, которая закончилась уже после ответа.
+    saved(файл) вызывается после каждой удачной загрузки."""
 
     def __init__(self, config: DownloadConfig, folders: Folders, allowed: Callable[[], bool],
-                 notify: Callable[[str, str], None]) -> None:
+                 notify: Callable[[str, str], None], saved: Callable[[Path], None] = lambda file: None) -> None:
         self._folders = folders
         self._default_folder = config.folder
         self._max_bytes = int(config.max_mb * MB)
         self._types = (DEFAULT_TYPES | config.extra_types) - guard.SCRIPT_TYPES
         self._allowed = allowed
         self._notify = notify
+        self._saved = saved
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._pool: ThreadPoolExecutor | None = None
@@ -213,7 +215,7 @@ class DownloadTool:
             if self._stop.is_set():
                 raise ToolError("Ассистент закрывается, загрузка не начата.")
             if self._active >= MAX_AT_ONCE:
-                raise ToolError("Уже идут две загрузки. Дождитесь их окончания.")
+                raise ToolError("Уже идут 2 загрузки. Дождитесь их окончания.")
             if self._pool is None:
                 self._pool = ThreadPoolExecutor(MAX_AT_ONCE, thread_name_prefix="download")
             self._active += 1
@@ -379,7 +381,9 @@ class DownloadTool:
             self._check_type(remote.name, _kind(response))
             self._check_size(_size(response))
             try:
-                return self._store(response, place, remote.name)
+                file, size = self._store(response, place, remote.name)
+                self._saved(file)
+                return file, size
             except OSError as exc:
                 raise ToolError(f"Не удалось сохранить файл: {exc.strerror or exc}") from exc
             except httpx2.TransportError as exc:

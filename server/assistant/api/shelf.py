@@ -1,0 +1,57 @@
+"""Вкладка «Файлы»: добавить файл или получить ссылку на него. Только явные действия пользователя."""
+
+import logging
+
+from fastapi import APIRouter
+from pydantic import BaseModel
+
+from assistant.api.chat import MAX_MESSAGE_CHARS, check_session
+from assistant.api.deps import Services
+from assistant.container import Container
+from assistant.errors import ApiError, ToolError
+from assistant.tools.shelf import FileShelf
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+
+class ShelfRequest(BaseModel):
+    source: str
+    session_id: str = ""
+
+
+def _shelf(services: Container, *needed: str) -> FileShelf:
+    if services.pc is None:
+        raise ApiError(400, "Файлы работают только с управлением ПК: нужен config.json на компьютере.")
+    for name, title in (("files", "Файлы"), ("browser", "Браузер и сайты")):
+        if name in needed and not services.permissions.allowed(name):
+            raise ApiError(400, f"Разрешение «{title}» выключено в настройках.")
+    return services.pc.shelf
+
+
+@router.post("/api/shelf")
+def add(body: ShelfRequest, services: Services):
+    source = body.source.strip()
+    if not source or len(source) > MAX_MESSAGE_CHARS:
+        raise ApiError(400, "Укажите имя, путь или ссылку на файл (до 4000 символов).")
+    link = "://" in source
+    shelf = _shelf(services, "files", *(["browser"] if link else []))  # скачиванию нужны оба, как у инструмента
+    try:
+        if link:
+            chat = check_session(body.session_id) or services.chats.latest() or services.chats.ensure()
+            return shelf.download(source, chat)
+        return shelf.add(source)
+    except ToolError as exc:
+        raise ApiError(400, str(exc)) from exc
+    except (OSError, ValueError) as exc:  # путь, который Windows не может даже разобрать
+        log.warning("Файл не добавлен: %r", exc)
+        raise ApiError(400, "Не удалось прочитать этот путь.") from exc
+
+
+@router.post("/api/shelf/{number}/link")
+def link(number: int, services: Services):
+    shelf = _shelf(services, "files")
+    try:
+        return shelf.link(number)
+    except ToolError as exc:
+        raise ApiError(400, str(exc)) from exc

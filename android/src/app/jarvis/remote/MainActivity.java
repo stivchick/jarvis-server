@@ -205,8 +205,12 @@ public class MainActivity extends Activity {
 
     // ---------- синхронизация ----------
 
-    private String chatId() {
+    String chatId() {
         return prefs.getString("session", "");
+    }
+
+    Api api() {
+        return new Api(prefs.getString("url", ""), prefs.getString("key", ""));
     }
 
     private String ensureChatId() {
@@ -335,7 +339,7 @@ public class MainActivity extends Activity {
         boolean queued = queue == TextToSpeech.QUEUE_ADD && spokenSince > 0 && tts.isSpeaking();
         spokenSince = queued ? Math.min(spokenSince, since) : since;
         tts.setSpeechRate(Reminders.rate(this));
-        tts.speak(words, queue, null, "jarvis");
+        tts.speak(Markup.plain(words), queue, null, "jarvis");
         watchStop();
     }
 
@@ -477,7 +481,7 @@ public class MainActivity extends Activity {
             return;
         }
         new AlertDialog.Builder(this)
-                .setMessage("Чатов уже три. Самый давний будет удалён.")
+                .setMessage("Чатов уже 3. Самый давний будет удалён.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Создать", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
@@ -537,7 +541,8 @@ public class MainActivity extends Activity {
         for (int i = 0; messages != null && i < messages.length(); i++) {
             JSONObject message = messages.optJSONObject(i);
             boolean mine = message.optString("role").equals("user");
-            bubble(message.optString("text"), mine, mine ? Palette.USER_BUBBLE : Palette.BOT_BUBBLE);
+            String words = message.optString("text");
+            bubble(mine ? words : Markup.render(words, dp(14)), mine, mine ? Palette.USER_BUBBLE : Palette.BOT_BUBBLE);
             JSONArray confirm = message.optJSONArray("confirm");
             for (int j = 0; confirm != null && j < confirm.length(); j++) {
                 askConfirm(confirm.optJSONObject(j));
@@ -622,16 +627,25 @@ public class MainActivity extends Activity {
 
     // ---------- файлы ----------
 
+    /** Постоянный список с сервера; ссылки из текущего чата — всё, что есть у сервера прежней версии. */
     private void drawFiles() {
-        JSONArray messages = currentMessages();
+        JSONArray shelf = latest == null ? null : latest.optJSONArray("shelf");
         List<JSONObject> files = new ArrayList<JSONObject>();
-        for (int i = messages == null ? -1 : messages.length() - 1; i >= 0; i--) {
-            JSONArray list = messages.optJSONObject(i).optJSONArray("files");
-            for (int j = 0; list != null && j < list.length(); j++) {
-                files.add(list.optJSONObject(j));
+        if (shelf != null) {
+            for (int i = 0; i < shelf.length(); i++) {
+                files.add(shelf.optJSONObject(i));
+            }
+        } else {
+            JSONArray messages = currentMessages();
+            for (int i = messages == null ? -1 : messages.length() - 1; i >= 0; i--) {
+                JSONArray list = messages.optJSONObject(i).optJSONArray("files");
+                for (int j = 0; list != null && j < list.length(); j++) {
+                    files.add(list.optJSONObject(j));
+                }
             }
         }
-        String signature = screenshotName + files;
+        final boolean listed = shelf != null;
+        String signature = listed + screenshotName + files;
         if (signature.equals(filesShown)) {
             return;
         }
@@ -642,25 +656,86 @@ public class MainActivity extends Activity {
         }
         if (files.isEmpty() && screenshot == null) {
             filesList.addView(empty(Icons.FOLDER, "Пока нет файлов",
-                    "Попросите Джарвиса прислать файл с компьютера — ссылка на скачивание появится здесь "
-                            + "и будет действовать 10 минут.",
-                    "Открыть чат", new View.OnClickListener() {
+                    "Добавьте файл с компьютера или скачайте по ссылке: кнопка «Добавить / Скачать файл».",
+                    "Добавить / Скачать файл", new View.OnClickListener() {
                         public void onClick(View v) {
-                            show(CHAT);
+                            addFile();
                         }
                     }), spaced(-1, 12));
             return;
         }
         for (final JSONObject file : files) {
-            LinearLayout item = listItem(Icons.FILE, Palette.ACCENT_SOFT, file.optString("name"),
-                    size(file.optLong("size")));
-            item.addView(pill("Сохранить", true, new View.OnClickListener() {
-                public void onClick(View v) {
-                    saveFile(file);
-                }
-            }));
+            boolean sendable = file.optBoolean("sendable", true);
+            String note = size(file.optLong("size"));
+            if (listed) {
+                note += " · " + file.optString("folder") + (sendable ? "" : " · только на ПК");
+            }
+            LinearLayout item = listItem(Icons.FILE, Palette.ACCENT_SOFT, file.optString("name"), note);
+            if (sendable) {
+                item.addView(pill("Сохранить", true, new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (listed) {
+                            fetchFile(file);
+                        } else {
+                            saveFile(file);
+                        }
+                    }
+                }));
+            }
             filesList.addView(item, spaced(-1, 10));
         }
+    }
+
+    private void addFile() {
+        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        new FileDialog(this, new Runnable() {
+            public void run() {
+                syncing = false;
+                sync();
+            }
+        }).show();
+    }
+
+    /** Берёт у сервера свежую одноразовую ссылку на файл из списка и предлагает, куда его сохранить. */
+    private void fetchFile(final JSONObject file) {
+        if (busy || recorder != null) {
+            return;
+        }
+        final Api api = api();
+        new Thread() {
+            public void run() {
+                JSONObject link = null;
+                String problem = "";
+                try {
+                    Api.Reply reply = api.send("POST", "/api/shelf/" + file.optInt("id") + "/link", null);
+                    JSONObject data = reply.body.startsWith("{") ? new JSONObject(reply.body) : new JSONObject();
+                    if (reply.status == 200) {
+                        link = data;
+                    } else {
+                        problem = data.optString("detail", "Ошибка сервера " + reply.status + ".");
+                    }
+                } catch (Exception e) {
+                    problem = "Нет связи с компьютером: " + e.getMessage();
+                }
+                final JSONObject result = link;
+                final String text = problem;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isDestroyed() || !visible) {
+                            return;
+                        }
+                        if (result == null) {
+                            notice(text);
+                        } else {
+                            saveFile(result);
+                        }
+                    }
+                });
+            }
+        }.start();
     }
 
     private static String size(long bytes) {
@@ -1637,9 +1712,14 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         box.setPadding(dp(18), dp(18), dp(18), dp(24));
         LinearLayout head = row();
-        head.addView(pageTitle("Файлы", "Файлы, которые Джарвис прислал с ПК"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(pageTitle("Файлы", "Файлы на компьютере под рукой"), new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
         box.addView(head);
+        box.addView(pill("Добавить / Скачать файл", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                addFile();
+            }
+        }), spaced(-1, 14));
         filesList = column();
         box.addView(filesList, spaced(-1, 8));
         return scrolling(box);
@@ -1782,8 +1862,9 @@ public class MainActivity extends Activity {
         bubble(text, false, Palette.ERROR_BUBBLE);
     }
 
-    private void bubble(String text, boolean mine, int color) {
-        TextView view = text(text, 15, Palette.TEXT, false);
+    private void bubble(CharSequence text, boolean mine, int color) {
+        TextView view = text("", 15, Palette.TEXT, false);
+        view.setText(text);
         view.setTextIsSelectable(true);
         view.setLineSpacing(dp(2), 1f);
         view.setPadding(dp(14), dp(10), dp(14), dp(10));

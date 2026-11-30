@@ -3,6 +3,7 @@
 import logging
 import math
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -13,6 +14,9 @@ MAX_SPOKEN_CHARS = 1500
 RUSSIAN = "Language=419"
 ASYNC, PURGE, NOT_XML = 1, 2, 16  # говорить в фоне; выбросить очередь; без XML-команд в тексте
 POLL_MS = 20
+RULE = re.compile(r"\s*[-─━═_*]{3,}\s*")
+HEADING = re.compile(r"^\s*#{1,6}\s+")
+BULLET = re.compile(r"^\s*[-*•]\s+")
 
 
 def beep() -> None:
@@ -29,6 +33,22 @@ def alert() -> None:
         import winsound
 
         winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+
+
+def plain_speech(text: str) -> str:
+    """Текст для голоса: без значков разметки (core/style.py). Схемы и разделители не читаются."""
+    spoken, code = [], False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            code = not code
+            if code:
+                spoken.append("Схема на экране.")
+            continue
+        if code or RULE.fullmatch(line):
+            continue
+        line = BULLET.sub("", HEADING.sub("", line))
+        spoken.append(line.replace("**", "").replace("`", "").replace("→", ", "))
+    return "\n".join(line for line in spoken if line.strip())
 
 
 def sapi_rate(speed: float) -> int:
@@ -64,6 +84,7 @@ class Speaker:
 
     def speak(self, text: str, ticket: int) -> None:
         """Говорит, пока не закончит или пока не нажмут «стоп»."""
+        text = plain_speech(text)
         if os.name != "nt" or not text:
             return
         import comtypes

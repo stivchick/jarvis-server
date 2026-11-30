@@ -19,6 +19,7 @@ from assistant.storage.chats import ChatStore
 from assistant.storage.db import Database
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
+from assistant.storage.shelf import ShelfStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.catalog import base_tools, pc_tools
 from assistant.tools.download import DownloadTool
@@ -26,6 +27,7 @@ from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool
+from assistant.tools.shelf import FileShelf
 from assistant.tools.windows import KeyboardTools, WindowTools
 
 log = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ class PcControl:
     files: FileTools
     fileops: FileOps
     downloader: DownloadTool
+    shelf: FileShelf
 
 
 @dataclass
@@ -114,7 +117,7 @@ def build(settings: Settings) -> Container:
     tools = base_tools(notes, reminders, WeatherTool(settings.default_city), HardwareTool(settings.lhm_url))
     pc = None
     if pc_config is not None:
-        pc = _pc_control(pc_config, permissions, chats, downloads)
+        pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db))
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader)
 
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
@@ -132,12 +135,14 @@ def _short(folder: Path) -> str:
     return str(Path("~") / folder.relative_to(home)) if folder.is_relative_to(home) else str(folder)
 
 
-def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads) -> PcControl:
+def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads,
+                listed: ShelfStore) -> PcControl:
     catalog, folders = AppCatalog(config), Folders(config.folders)
     windows = WindowTools(catalog, permissions)
     downloader = DownloadTool(
         config.downloads, folders,
         allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
-        notify=lambda chat, text: chats.add(chat, "note", text))
+        notify=lambda chat, text: chats.add(chat, "note", text), saved=listed.remember)
+    files = FileTools(folders, downloads, on_sent=listed.remember)
     return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
-                     FileTools(folders, downloads), FileOps(folders), downloader)
+                     files, FileOps(folders), downloader, FileShelf(listed, folders, files, downloader, _short))

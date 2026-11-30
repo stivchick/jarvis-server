@@ -32,11 +32,13 @@
   }
   const ready = () => { S.busy = false; $('sendBtn').disabled = false; setStatus('Готов', 'idle'); };
 
-  function addMsg(kind, text, audioSrc) {
+  function addMsg(kind, text, audioSrc, formatted) {
     $('empty')?.remove();
     const el = document.createElement('div');
     el.className = 'msg ' + kind;
-    el.textContent = text;
+    if (formatted) Markup.render(el, text);
+    else el.textContent = text;
+    if (formatted) el.classList.add('md');
     if (audioSrc) {
       const a = document.createElement('audio');
       a.controls = true; a.src = audioSrc;
@@ -185,7 +187,7 @@
 
   async function newChat() {
     if (S.busy) return;
-    if (state?.chats.length >= 3 && !window.confirm('Чатов уже три. Самый давний будет удалён. Продолжить?')) return;
+    if (state?.chats.length >= 3 && !window.confirm('Чатов уже 3. Самый давний будет удалён. Продолжить?')) return;
     try {
       setChat((await (await api('/api/chats', { method: 'POST' })).json()).id);
       errors.length = 0;
@@ -202,7 +204,7 @@
     shownFeed = signature;
     $('feed').replaceChildren();
     for (const m of messages) {
-      const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text);
+      const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text, null, m.role !== 'user');
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
     }
@@ -349,7 +351,7 @@
   // since — когда запрос отправлен: «стоп», нажатый позже, отменяет и ещё не прозвучавший ответ.
   function speak(text, since = performance.now()) {
     if (!S.tts || !text || !synth || since <= voice.mutedAt) return;
-    const u = new SpeechSynthesisUtterance(text);
+    const u = new SpeechSynthesisUtterance(Markup.plain(text));
     u.lang = /[а-яё]/i.test(text) ? 'ru-RU' : 'en-US';
     u.rate = voice.rate;
     voice.since = voice.since && (synth.speaking || synth.pending) ? Math.min(voice.since, since) : since;

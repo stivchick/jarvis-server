@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 
 from google.genai import types
 
+from assistant.core import style
 from assistant.errors import ToolError
 from assistant.tools import web, youtube
 
@@ -75,7 +76,8 @@ async def process(action: str, text: str, generate: Generate, may_browse: Callab
         if not may_browse():
             raise ToolError("Разрешение на управление браузером выключено в настройках: по ссылке читать нельзя.")
         material, caveat = await asyncio.to_thread(_read, url, action)
-    config = types.GenerateContentConfig(system_instruction=RULES + task)  # без tools — намеренно
+    system = f"{RULES}{task} {style.NUMBERS} {style.FORMAT}"
+    config = types.GenerateContentConfig(system_instruction=system)  # без tools — намеренно
     content = types.Content(role="user", parts=[types.Part.from_text(text=material)])
     response = await generate([content], config)
     answer = (response.text or "").strip()

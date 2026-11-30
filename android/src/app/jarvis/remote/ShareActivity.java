@@ -180,7 +180,7 @@ public class ShareActivity extends Activity {
                             return;
                         }
                         enable(true);
-                        show(failed.isEmpty() ? done : failed,
+                        show(failed.isEmpty() ? Markup.render(done, 0) : failed,
                                 failed.isEmpty() ? Palette.BOT_BUBBLE : Palette.ERROR_BUBBLE);
                     }
                 });
@@ -188,7 +188,7 @@ public class ShareActivity extends Activity {
         }.start();
     }
 
-    private void show(String value, int color) {
+    private void show(CharSequence value, int color) {
         result.setText(value);
         result.setBackground(card(color));
         result.setVisibility(View.VISIBLE);

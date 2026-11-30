@@ -650,7 +650,7 @@ class DirectActionTests(unittest.TestCase):
     def test_instructions(self):
         text = AGENT.instructions("База")
         shown = str(Path("~") / ALLOWED.relative_to(Path.home()))
-        for part in ("ничего сверх этого", "не повторяй прошлые просьбы", shown, "блокнот"):
+        for part in ("ничего сверх этого", "не повторяй прошлые просьбы", shown, "блокнот", "Числа всегда пиши цифрами"):
             self.assertIn(part, text)
         self.assertNotIn(str(Path.home()), text)  # имя пользователя Windows не уходит с каждым запросом
         OPS.write_file(os.path.join(shown, "через тильду.txt"), "x")  # но путь, показанный модели, рабочий
@@ -1141,7 +1141,7 @@ class DownloadTests(unittest.TestCase):
         self.slow(chunks=1000)
         with patch.object(download, "WAIT_SECONDS", 0.05):
             self.get(), self.get()
-            with self.assertRaisesRegex(ToolError, "две загрузки"):
+            with self.assertRaisesRegex(ToolError, "2 загрузки"):
                 self.get()
         LOADER.stop()
 
@@ -1160,6 +1160,69 @@ class DownloadTests(unittest.TestCase):
 
 
 REAL_CHECK_PUBLIC = web.check_public
+
+
+class ShelfTests(unittest.TestCase):
+    """Вкладка «Файлы»: добавление без чата и те же запреты, что у инструментов."""
+
+    def setUp(self):
+        clean(ALLOWED, SECOND)
+        with S.chats._db.connect() as db:
+            db.execute("DELETE FROM shelf")
+        self.client = TestClient(main.app)
+        (ALLOWED / "план.txt").write_text("план", encoding="utf-8")
+
+    def add(self, source):
+        return self.client.post("/api/shelf", headers=KEY, json={"source": source})
+
+    def listed(self):
+        return self.client.get("/api/state", headers=KEY).json()["shelf"]
+
+    def test_add_by_name_then_get_fresh_links(self):
+        self.assertEqual(self.add("план.txt").status_code, 200)
+        self.add(str(ALLOWED / "план.txt"))  # повтор не создаёт вторую строку
+        [item] = self.listed()
+        self.assertEqual((item["name"], item["sendable"]), ("план.txt", True))
+        for _ in range(2):  # ссылка одноразовая, но из списка берётся новая
+            link = self.client.post(f"/api/shelf/{item['id']}/link", headers=KEY).json()
+            self.assertEqual(self.client.get(f"/api/files/{link['id']}", headers=KEY).content, "план".encode())
+        (ALLOWED / "план.txt").unlink()
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.client.post(f"/api/shelf/{item['id']}/link", headers=KEY).status_code, 400)
+
+    def test_words_offer_matches_without_adding(self):
+        self.assertEqual(self.add("пла").json()["matches"], [str(ALLOWED / "план.txt")])
+        self.assertEqual(self.listed(), [])
+
+    def test_same_rules_as_tools(self):
+        (OUTSIDE / "чужой.txt").write_text("x", encoding="utf-8")
+        (ALLOWED / "пароль.txt").write_text("x", encoding="utf-8")
+        (ALLOWED / "a.bat").write_text("x", encoding="utf-8")
+        for source in (str(OUTSIDE / "чужой.txt"), r"C:\Windows\win.ini", r"\\server\share\a.txt", "пароль.txt",
+                       "a.bat", "нет такого", "https://evil.com/a.pdf", "http://files.example.com/a.pdf", " "):
+            self.assertEqual(self.add(source).status_code, 400, source)
+        self.assertEqual(self.listed(), [])
+        self.assertEqual(self.client.post("/api/shelf", json={"source": "план.txt"}).status_code, 401)
+
+    def test_link_goes_to_downloader_and_permissions_apply(self):
+        with patch.object(LOADER, "download_file", return_value={"message": "Скачано"}) as load:
+            self.assertEqual(self.add("https://files.example.com/a.pdf").json(), {"message": "Скачано"})
+        load.assert_called_once()
+        self.add("план.txt")
+        number = self.listed()[0]["id"]
+        self.addCleanup(PERMISSIONS.update, {"files": True, "browser": True})
+        PERMISSIONS.update({"browser": False})
+        self.assertEqual(self.add("https://files.example.com/a.pdf").status_code, 400)
+        PERMISSIONS.update({"files": False, "browser": True})
+        self.assertEqual(self.add("план.txt").status_code, 400)
+        self.assertEqual(self.client.post(f"/api/shelf/{number}/link", headers=KEY).status_code, 400)
+        self.assertEqual(self.listed(), [])
+
+
+class PlainSpeechTests(unittest.TestCase):
+    def test_markup_is_not_read_aloud(self):
+        text = "## План\n───\n- **важно** 80 °C\n1. шаг\n```\nА\n▼\n```\n2*3 = 6"
+        self.assertEqual(speech.plain_speech(text), "План\nважно 80 °C\n1. шаг\nСхема на экране.\n2*3 = 6")
 
 
 class ConfigTests(unittest.TestCase):

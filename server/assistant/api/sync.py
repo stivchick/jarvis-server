@@ -47,10 +47,12 @@ def state(services: Services, chat: str = ""):
             message["confirm"] = [c for c in message["confirm"] if services.agent.pending.active(c["id"])]
         if "files" in message:
             message["files"] = [f for f in message["files"] if services.downloads.active(f["id"])]
+    # Без управления ПК или разрешения «Файлы» имена файлов не отдаются.
+    listed = services.pc.shelf.items() if services.pc and services.permissions.allowed("files") else []
     now = time.time()
     reminders = services.reminders.occurrences()
     return {
-        "chats": chats, "chat": chat, "messages": messages,
+        "chats": chats, "chat": chat, "messages": messages, "shelf": listed,
         "reminders": {"due": [r for r in reminders if r["at"] <= now],
                       "upcoming": _upcoming([r for r in reminders if r["at"] > now])},
         "permissions": services.permissions.get_all(), "permission_titles": TITLES,

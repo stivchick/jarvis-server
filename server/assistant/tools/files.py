@@ -3,6 +3,7 @@
 import os
 import secrets
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -117,9 +118,13 @@ def _extract_text(file: Path) -> str:
 
 
 class FileTools:
-    def __init__(self, folders: Folders, downloads: Downloads) -> None:
+    """on_sent получает файл, отправленный пользователю: так он попадает во вкладку «Файлы»."""
+
+    def __init__(self, folders: Folders, downloads: Downloads,
+                 on_sent: Callable[[Path], None] = lambda file: None) -> None:
         self._folders = folders
         self._downloads = downloads
+        self._on_sent = on_sent
 
     def safe_file(self, path: str, types: set[str]) -> Path:
         """Возвращает путь, только если файл лежит в разрешённой папке и не похож на секрет."""
@@ -130,6 +135,10 @@ class FileTools:
         return file
 
     def find_files(self, query: str) -> list[str]:
+        return self.search(query, OPEN_TYPES)
+
+    def search(self, query: str, types: set[str]) -> list[str]:
+        """Файлы этих типов, в имени которых есть все слова запроса."""
         words = query.lower().split()
         found: list[str] = []
         deadline = time.monotonic() + SEARCH_SECONDS
@@ -139,7 +148,7 @@ class FileTools:
                 for name in files:
                     if all(w in name.lower() for w in words):
                         try:
-                            found.append(str(self.safe_file(os.path.join(folder, name), OPEN_TYPES)))
+                            found.append(str(self.safe_file(os.path.join(folder, name), types)))
                         except (ToolError, OSError):
                             continue
                     if len(found) >= MAX_FOUND:
@@ -160,6 +169,12 @@ class FileTools:
 
     def send_file(self, path: str) -> dict[str, Any]:
         file = self.safe_file(path, SEND_TYPES)
+        link = self.link(file)
+        self._on_sent(file)
+        return link
+
+    def link(self, file: Path) -> dict[str, Any]:
+        """Одноразовая ссылка на файл, уже прошедший safe_file."""
         size = file.stat().st_size
         if size > MAX_SEND_BYTES:
             raise ToolError("Файл больше 50 МБ.")

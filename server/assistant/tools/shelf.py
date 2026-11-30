@@ -1,0 +1,72 @@
+"""Вкладка «Файлы»: список, добавление по имени, пути или ссылке и ссылки на получение.
+
+Это не инструмент модели: сюда ведут только действия пользователя (api/shelf.py). Правила те же, что у
+инструментов: файлы только через safe_file (folders, без секретных и скрытых), скачивание только через
+download.py (белый список). Каждый файл списка проверяется заново при показе и при получении."""
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from assistant.core.tool import current_chat
+from assistant.errors import ToolError
+from assistant.storage.shelf import ShelfStore
+from assistant.tools.download import DownloadTool
+from assistant.tools.files import MAX_SEND_BYTES, SEND_TYPES, Folders, FileTools, check_secret
+
+
+class FileShelf:
+    """short(папка) — как показать папку без имени пользователя Windows."""
+
+    def __init__(self, store: ShelfStore, folders: Folders, files: FileTools, downloader: DownloadTool,
+                 short: Callable[[Path], str]) -> None:
+        self._store = store
+        self._folders = folders
+        self._files = files
+        self._downloader = downloader
+        self._short = short
+
+    def items(self) -> list[dict[str, Any]]:
+        """Пропавшие и ставшие недоступными файлы не показываются. sendable — можно ли получить на телефон."""
+        found = []
+        for number, path in self._store.all():
+            try:
+                file, _ = self._folders.locate(path)
+                check_secret(file.name)
+                if not file.is_file():
+                    continue
+                size = file.stat().st_size
+            except (ToolError, OSError):
+                continue
+            found.append({"id": number, "name": file.name, "size": size, "folder": self._short(file.parent),
+                          "sendable": file.suffix.lower() in SEND_TYPES and size <= MAX_SEND_BYTES})
+        return found
+
+    def link(self, number: int) -> dict[str, Any]:
+        """Новая одноразовая ссылка на файл из списка."""
+        path = next((path for found, path in self._store.all() if found == number), None)
+        if path is None:
+            raise ToolError("Этого файла уже нет в списке.")
+        return self._files.link(self._files.safe_file(path, SEND_TYPES))
+
+    def download(self, url: str, chat: str) -> dict[str, Any]:
+        """В список файл попадёт сам, когда скачается. Долгая загрузка сообщит о результате в чат chat."""
+        current_chat.set(chat)
+        return {"message": self._downloader.download_file(url)["message"]}
+
+    def add(self, source: str) -> dict[str, Any]:
+        """source — имя или путь. Точный файл добавляется сразу, по словам из имени предлагаются совпадения."""
+        source = source.strip().strip('"')
+        exact = self._folders.absolute(source)
+        is_path = os.path.basename(source) != source or bool(os.path.splitdrive(source)[0])
+        if not is_path and not os.path.isfile(exact):
+            matches = self._files.search(source, SEND_TYPES)
+            if not matches:
+                raise ToolError("Таких файлов в ваших папках нет.")
+            return {"message": "Выберите файл.", "matches": matches}
+        file = self._files.safe_file(exact, SEND_TYPES)
+        if file.stat().st_size > MAX_SEND_BYTES:
+            raise ToolError("Файл больше 50 МБ.")
+        self._store.add(file)
+        return {"message": f"Добавлено: {file.name}"}

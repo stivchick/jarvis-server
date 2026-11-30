@@ -1,7 +1,6 @@
 # Джарвис: голосовой ИИ-ассистент для Windows
-
-Сервер FastAPI + Gemini на ПК, веб-клиент (`fronted/`), Android-приложение (`android/`).
-Подробности для пользователя — `server/README.md`, контракт API — `server/API_CONTRACT.md`.
+Сервер FastAPI + Gemini на ПК, веб (`fronted/`), Android (`android/`). Для пользователя — `server/README.md`, API —
+`server/API_CONTRACT.md`.
 
 ## Не читать и не трогать
 `server/.env`, `server/config.json`, `server/data.db`, `server/permissions.json`, `server/gist_id.txt`
@@ -9,8 +8,8 @@
 `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 
 ## Запуск (из `server/`)
-- Окно: `start.bat` или `pythonw app.pyw` (так же делает ярлык автозапуска, файл не перемещать)
-- Только сервер: `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
+- Окно: `start.bat` или `pythonw app.pyw` (так же делает ярлык автозапуска, файл не перемещать). Только сервер:
+  `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
 - Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py` — **отдельными
   процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`
@@ -25,20 +24,19 @@ assistant/
   tray.py, instance.py  значок (pystray); один экземпляр: повторный запуск лишь просит открыть окно
   errors.py, logs.py ToolError (текст пользователю), ApiError (HTTP), журнал
   core/
-    tool.py          Tool: описание и правила одного инструмента; current_chat
+    tool.py          Tool: описание и правила одного инструмента; current_chat. style.py — вид ответов, числа цифрами
     policy.py        Trust и Policy: права, когда нужна кнопка
     command.py       что пользователь велел сам: глагол и цель в его словах
     agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
     pending.py       действия, ждущие кнопки; share.py — пересказ и перевод присланного
-    journal.py       что выполнено и что нет: сводка действий для следующих сообщений
-    conversation.py  история чата, блокировки, голосовая команда
+    conversation.py  история чата, блокировки, голос; journal.py — сводка действий для следующих сообщений
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
-                     download (белый список), info, web, youtube (только субтитры), hardware, volume
+                     download (белый список), shelf («Файлы»), info, web, youtube (субтитры), hardware, volume
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
                      scheduler, power, child_process, screen (снимок экрана по кнопке)
-  storage/           db, chats, notes (+напоминания), permissions
-  api/               app (middleware, ошибки), chat, share, sync (/api/state), actions, screen, speech (/api/tts), deps
+  storage/           db, chats, notes (+напоминания), permissions, shelf
+  api/               app (middleware, ошибки), chat, share, shelf, sync (/api/state), actions, screen, speech, deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 
@@ -52,15 +50,16 @@ assistant/
 
 ## Правила
 - Окружение читает только `config.py` (исключение — системные пути Windows). После чтения ключи удаляются из `os.environ`.
-- Ошибка для пользователя — `ToolError`; лог — `logging.getLogger(__name__)`, без `print`.
-- Блокирующее (SQLite, сеть, WinAPI) в `async` — через `asyncio.to_thread`.
+- Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`.
 - У каждого внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
 - Фоновый поток или процесс обязан останавливаться в `Container.stop()` (потоки программы с окном — в
   `desktop.py`). Служебный процесс — через `child_process.bind_to_parent`; программы пользователя так не привязывать.
 - Имена полей API, таблиц, файлов данных и переменных `.env` не менять: на них телефон и веб.
-- Клиенты обязаны работать и со старым сервером. Один процесс, без `--workers`.
+  Клиенты обязаны работать и со старым сервером. Один процесс, без `--workers`.
 - COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
 - Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять.
+- Разметка — набор из `core/style.py` (и в `markup.js`, `Markup.java`, `speech.plain_speech`): без HTML и ссылок;
+  слова пользователя и текст у кнопки подтверждения не размечать.
 
 ## Безопасность (не ослаблять)
 - Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
@@ -75,6 +74,7 @@ assistant/
 - `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
 - Снимок экрана — не инструмент: только `api/screen.py` по кнопке, право `screen` (выключено) и `config.json`.
   Не на диск (на телефоне — лишь по кнопке «Сохранить»), не в чат, не в Gemini.
+- «Файлы» — не инструмент: `api/shelf.py` по действию пользователя; `safe_file` (и заново для списка), `download.py`.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
 - Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

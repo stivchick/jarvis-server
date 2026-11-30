@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Голосовой ассистент</title>
+<link rel="stylesheet" href="style.css?v=2">
+</head>
+<body data-state="idle">
+<header>
+  <h1>Голосовой ассистент</h1>
+  <div class="tools">
+    <button class="chip" id="ttsBtn" aria-pressed="true">Озвучка</button>
+    <button class="chip" id="settingsBtn">Настройки</button>
+  </div>
+</header>
+<nav id="chats" aria-label="Чаты"></nav>
+
+<main id="feed" aria-live="polite">
+  <p class="empty" id="empty">Напишите сообщение или нажмите на микрофон.</p>
+</main>
+
+<footer>
+  <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span>
+    <button class="chip" type="button" id="stopTts" title="Остановить озвучку на всех устройствах (Esc)">■ Стоп озвучка</button></div>
+  <div class="composer">
+    <textarea id="text" rows="1" maxlength="4000" placeholder="Сообщение..." aria-label="Сообщение" enterkeyhint="send"></textarea>
+  <button class="mic" type="button" id="rec" aria-label="Начать запись">
+    <svg class="m" viewBox="0 0 24 24"><path d="M12 15a4 4 0 0 0 4-4V6a4 4 0 0 0-8 0v5a4 4 0 0 0 4 4Zm6-4a6 6 0 0 1-12 0H4a8 8 0 0 0 7 7.94V22h2v-3.06A8 8 0 0 0 20 11h-2Z"/></svg>
+    <svg class="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+  </button>
+    <button class="btn primary" type="button" id="sendBtn">Отправить</button>
+  </div>
+</footer>
+
+<dialog id="dlg">
+  <form id="form">
+    <h2>Настройки</h2>
+    <label for="url">Server URL</label>
+    <input id="url" type="url" placeholder="https://xxxx.trycloudflare.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p class="hint">Адрес бэкенда без «/api/voice», например http://localhost:8000</p>
+    <label for="key">API Key</label>
+    <input id="key" type="password" autocomplete="off" placeholder="Значение API_ACCESS_KEY">
+    <p class="hint"><label class="inline"><input type="checkbox" id="showKey"> Показать ключ</label></p>
+    <h2>Разрешения на ПК</h2>
+    <div id="rights"></div>
+    <p class="hint" id="info"></p>
+    <div class="row">
+      <button type="button" class="btn" id="resetBtn">Новый диалог</button>
+      <button type="button" class="btn" id="cancelBtn">Отмена</button>
+      <button type="submit" class="btn primary">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+<script src="app.js?v=2"></script>
+</body>
+</html>

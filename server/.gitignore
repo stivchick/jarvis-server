@@ -1,0 +1,12 @@
+.env
+data.db
+permissions.json
+gist_id.txt
+models/
+config.json
+assistant.log
+browser-profile/
+.venv/
+__pycache__/
+assistant.log.1
+config.old.json

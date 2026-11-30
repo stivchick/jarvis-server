@@ -1,0 +1,139 @@
+"""Низкоуровневые вызовы Windows: окна и клавиатура. Правил и проверок доступа здесь нет."""
+
+import ctypes
+import os
+import time
+
+from assistant.errors import ToolError
+
+SHOW = {"minimize": 6, "maximize": 3, "restore": 9}
+WM_CLOSE = 0x0010
+VK_ALT = 0x12
+KEYEVENTF_KEYUP = 0x2
+KEYEVENTF_UNICODE = 0x4
+KEY_CODES = {
+    "ctrl": 0x11, "shift": 0x10, "alt": VK_ALT, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20,
+    "backspace": 0x08, "delete": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "f5": 0x74,
+}
+EXTENDED_KEYS = {"delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}
+
+
+def _user32():
+    if os.name != "nt":
+        raise ToolError("Эта функция работает только в Windows.")
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+    return user32
+
+
+# ---------- окна ----------
+
+def windows() -> list[tuple[int, str]]:
+    """Видимые окна: (handle, заголовок)."""
+    user32 = _user32()
+    from ctypes import wintypes
+
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    result: list[tuple[int, str]] = []
+
+    def visit(handle, _):
+        title = ctypes.create_unicode_buffer(256)
+        if user32.IsWindowVisible(handle) and user32.GetWindowTextW(handle, title, 256):
+            result.append((handle, title.value))
+        return True
+
+    user32.EnumWindows(callback_type(visit), 0)
+    return result
+
+
+def process_of(handle: int | None) -> str:
+    """Имя процесса окна в нижнем регистре; пустая строка, если узнать не вышло."""
+    import psutil
+    from ctypes import wintypes
+
+    pid = wintypes.DWORD()
+    _user32().GetWindowThreadProcessId(handle, ctypes.byref(pid))
+    try:
+        return psutil.Process(pid.value).name().lower()
+    except (psutil.Error, ValueError):
+        return ""
+
+
+def foreground_process() -> str:
+    return process_of(_user32().GetForegroundWindow())
+
+
+def activate(handle: int) -> None:
+    user32 = _user32()
+    if user32.IsIconic(handle):
+        user32.ShowWindow(handle, SHOW["restore"])
+    # Короткое нажатие Alt снимает запрет Windows на смену активного окна из фона.
+    user32.keybd_event(VK_ALT, 0, 0, 0)
+    user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP, 0)
+    user32.SetForegroundWindow(handle)
+    time.sleep(0.4)
+
+
+def show(handle: int, action: str) -> None:
+    _user32().ShowWindow(handle, SHOW[action])
+
+
+def close(handle: int) -> None:
+    _user32().PostMessageW(handle, WM_CLOSE, 0, 0)
+
+
+# ---------- клавиатура ----------
+
+class KeyInput(ctypes.Structure):
+    _fields_ = [("vk", ctypes.c_uint16), ("scan", ctypes.c_uint16), ("flags", ctypes.c_uint32),
+                ("time", ctypes.c_uint32), ("extra", ctypes.c_size_t)]
+
+
+class MouseInput(ctypes.Structure):  # нужен только для правильного размера объединения
+    _fields_ = [("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("data", ctypes.c_uint32),
+                ("flags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("extra", ctypes.c_size_t)]
+
+
+class InputUnion(ctypes.Union):
+    _fields_ = [("ki", KeyInput), ("mi", MouseInput)]
+
+
+class Input(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("u", InputUnion)]
+
+
+def tap(combo: str) -> None:
+    user32 = _user32()
+    # Коды клавиш не зависят от раскладки (русская/английская).
+    codes = [(KEY_CODES.get(p) or ord(p.upper()), 1 if p in EXTENDED_KEYS else 0) for p in combo.split("+")]
+    for code, flags in codes:
+        user32.keybd_event(code, 0, flags, 0)
+    for code, flags in reversed(codes):
+        user32.keybd_event(code, 0, flags | KEYEVENTF_KEYUP, 0)
+    time.sleep(0.15)
+
+
+def send_char(char: str) -> None:
+    """Символ Unicode напрямую: кириллица не зависит от раскладки, буфер обмена не трогается."""
+    user32 = _user32()
+    raw = char.encode("utf-16-le")
+    for i in range(0, len(raw), 2):
+        unit = int.from_bytes(raw[i:i + 2], "little")
+        events = (Input * 2)()
+        for event, flags in zip(events, (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)):
+            event.type = 1
+            event.u.ki = KeyInput(0, unit, flags, 0, 0)
+        if user32.SendInput(2, events, ctypes.sizeof(Input)) != 2:
+            raise ToolError("Windows не приняла ввод (возможно, программа запущена от администратора).")

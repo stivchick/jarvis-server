@@ -1,0 +1,143 @@
+"""Сборка приложения: единственное место, где создаются и связываются части."""
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from assistant.config import PcConfig, Settings, check_access_key, load_pc_config
+from assistant.core.agent import Agent
+from assistant.core.conversation import Conversation
+from assistant.core.pending import PendingActions
+from assistant.core.policy import Policy
+from assistant.services import scheduler
+from assistant.services.gemini import GeminiClient
+from assistant.services.speech import Speaker
+from assistant.services.tunnel import Tunnel
+from assistant.services.wake import WakeListener
+from assistant.storage.chats import ChatStore
+from assistant.storage.db import Database
+from assistant.storage.notes import NoteStore, ReminderStore
+from assistant.storage.permissions import Permissions
+from assistant.tools.apps import AppCatalog, AppTools
+from assistant.tools.catalog import base_tools, pc_tools
+from assistant.tools.download import DownloadTool
+from assistant.tools.fileops import FileOps
+from assistant.tools.files import Downloads, FileTools, Folders
+from assistant.tools.hardware import HardwareTool
+from assistant.tools.info import WeatherTool
+from assistant.tools.windows import KeyboardTools, WindowTools
+
+log = logging.getLogger(__name__)
+
+VOICE_COMMAND_TIMEOUT = 180
+
+
+@dataclass
+class PcControl:
+    """Управление компьютером: есть только при наличии config.json."""
+
+    catalog: AppCatalog
+    apps: AppTools
+    windows: WindowTools
+    keyboard: KeyboardTools
+    files: FileTools
+    fileops: FileOps
+    downloader: DownloadTool
+
+
+@dataclass
+class Container:
+    settings: Settings
+    permissions: Permissions
+    chats: ChatStore
+    notes: NoteStore
+    reminders: ReminderStore
+    downloads: Downloads
+    gemini: GeminiClient
+    agent: Agent
+    conversation: Conversation
+    speaker: Speaker
+    wake: WakeListener
+    tunnel: Tunnel
+    pc: PcControl | None
+    _scheduler: asyncio.Task | None = field(default=None, repr=False)
+    _commands: set = field(default_factory=set, repr=False)
+
+    async def start(self) -> None:
+        loop = asyncio.get_running_loop()
+
+        def handle(wav: bytes) -> str:
+            command = asyncio.run_coroutine_threadsafe(self.conversation.voice_command(wav), loop)
+            self._commands.add(command)
+            command.add_done_callback(self._commands.discard)
+            return command.result(timeout=VOICE_COMMAND_TIMEOUT)
+
+        if self.pc:
+            self.pc.downloader.start()
+        self._scheduler = asyncio.create_task(scheduler.run(self.reminders))
+        self.wake.start(handle)
+        self.tunnel.start()
+        log.info("Ассистент запущен: управление ПК %s, туннель %s",
+                 "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")
+
+    async def stop(self) -> None:
+        """Обратный порядок: сначала то, что создаёт новую работу, затем соединения."""
+        if self._scheduler:
+            self._scheduler.cancel()
+            await asyncio.gather(self._scheduler, return_exceptions=True)
+        self.wake.request_stop()  # раньше отмены: прерванная команда не должна озвучить ошибку
+        for command in list(self._commands):
+            command.cancel()
+        self.speaker.stop()  # иначе микрофон не освободится, пока не договорит длинный ответ
+        services = [self.wake, self.tunnel, *([self.pc.downloader] if self.pc else [])]
+        results = await asyncio.gather(*(asyncio.to_thread(service.stop) for service in services),
+                                       return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                log.error("Ошибка при остановке", exc_info=result)
+        await self.gemini.close()
+        log.info("Ассистент остановлен")
+
+
+def build(settings: Settings) -> Container:
+    pc_config = load_pc_config(settings.pc_config_path)
+    check_access_key(settings, pc_enabled=pc_config is not None)
+
+    permissions = Permissions(settings.permissions_path)
+    db = Database(settings.db_path)
+    chats, notes, reminders = ChatStore(db), NoteStore(db), ReminderStore(db)
+    downloads = Downloads()
+    gemini = GeminiClient(settings.gemini_api_key, settings.gemini_model, settings.gemini_timeout_seconds)
+    speaker = Speaker(settings.tts_rate)
+
+    tools = base_tools(notes, reminders, WeatherTool(settings.default_city), HardwareTool(settings.lhm_url))
+    pc = None
+    if pc_config is not None:
+        pc = _pc_control(pc_config, permissions, chats, downloads)
+        tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader)
+
+    agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
+                  pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)
+    conversation = Conversation(agent, gemini, chats, settings.system_prompt, settings.history_max_messages)
+    return Container(
+        settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders,
+        downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
+        wake=WakeListener(settings, permissions, speaker), tunnel=Tunnel(settings), pc=pc)
+
+
+def _short(folder: Path) -> str:
+    """Путь для модели: без имени пользователя Windows, его незачем отправлять с каждым запросом."""
+    home = Path.home()
+    return str(Path("~") / folder.relative_to(home)) if folder.is_relative_to(home) else str(folder)
+
+
+def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads) -> PcControl:
+    catalog, folders = AppCatalog(config), Folders(config.folders)
+    windows = WindowTools(catalog, permissions)
+    downloader = DownloadTool(
+        config.downloads, folders,
+        allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
+        notify=lambda chat, text: chats.add(chat, "note", text))
+    return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
+                     FileTools(folders, downloads), FileOps(folders), downloader)

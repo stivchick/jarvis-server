@@ -1,0 +1,72 @@
+# Джарвис: голосовой ИИ-ассистент для Windows
+
+Сервер FastAPI + Gemini на ПК, веб-клиент (`fronted/`), Android-приложение (`android/`).
+Подробности для пользователя — `server/README.md`, контракт API — `server/API_CONTRACT.md`.
+
+## Не читать и не трогать
+`server/.env`, `server/config.json`, `server/data.db`, `server/permissions.json`, `server/gist_id.txt`
+(секреты и данные), `server/browser-profile/` (огромный профиль Edge), `.venv/`, `models/`, `*.log`,
+`backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
+
+## Запуск (из `server/`)
+- Окно: `start.bat` или `pythonw app.pyw` (так же делает ярлык автозапуска, файл не перемещать)
+- Только сервер: `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
+- Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py` — **отдельными
+  процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
+- APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`
+
+## Структура `server/`
+```
+main.py, app.pyw     тонкие входы: сервер и окно
+assistant/
+  config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json)
+  container.py       build(): сборка и связи; Container.start/stop: жизненный цикл
+  desktop.py         сервер в потоке + окно Edge
+  errors.py, logs.py ToolError (текст пользователю), ApiError (HTTP), журнал
+  core/
+    tool.py          Tool: описание и правила одного инструмента; current_chat
+    policy.py        Trust и Policy: права, когда нужна кнопка
+    command.py       что пользователь велел сам: глагол и цель в его словах
+    agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
+    pending.py       действия, ждущие кнопки
+    conversation.py  история чата, блокировки, голосовая команда
+  tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
+                     (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
+                     download (белый список), info, web, hardware, volume
+  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
+                     scheduler, power, child_process
+  storage/           db, chats, notes (+напоминания), permissions
+  api/               app (middleware, ошибки), chat, sync (/api/state), actions, speech (/api/tts), deps
+```
+Зависимости: `api → container → core/tools/services → storage → config`.
+
+## Как добавить
+- **Инструмент:** функция в `tools/`, запись `Tool` в `tools/catalog.py`. Флаги: `permission`, `also_needs`,
+  `untrusted` (чужой текст), `private` (личные данные), `confirm`, `safe`, `opens_url`; `verbs` + `targets` —
+  что должно прозвучать в команде, чтобы после чужого текста обойтись без кнопки.
+- **Настройку:** поле в `Settings`, чтение в `get_settings()`, строка в `.env.example`.
+- **Эндпоинт:** `api/`, затем `API_CONTRACT.md` и тест. Сервисы — через `Services` из `deps.py`.
+- **Таблицу:** `storage/db.py: SCHEMA`.
+
+## Правила
+- Окружение читает только `config.py` (исключение — системные пути Windows). После чтения ключи удаляются из `os.environ`.
+- Ошибка для пользователя — `ToolError`; лог — `logging.getLogger(__name__)`, без `print`.
+- Блокирующее (SQLite, сеть, WinAPI) в `async` — через `asyncio.to_thread`.
+- У каждого внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
+- Фоновый поток или процесс обязан останавливаться в `Container.stop()`. Служебный дочерний процесс — через
+  `child_process.bind_to_parent`; программы пользователя так не привязывать.
+- Имена полей API, таблиц, файлов данных и переменных `.env` не менять: на них телефон и веб.
+- Клиенты обязаны работать и со старым сервером. Один процесс, без `--workers`.
+- COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
+- Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять.
+
+## Безопасность (не ослаблять)
+- Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
+  открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
+- Файлы — только через `Folders.locate`, программы — только через `AppCatalog.get`. Из `folders` ничего не запускается.
+- Удаление и замена — только через `recycle.to_bin`. Существующее молча не затирается.
+- Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
+- Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие
+  чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`).
+- `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
+- Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

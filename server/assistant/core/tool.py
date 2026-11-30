@@ -1,0 +1,73 @@
+"""Описание инструмента: всё, что нужно знать о нём агенту и политике, в одной записи."""
+
+from collections.abc import Callable, Iterable
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any
+
+from google.genai import types
+
+Args = dict[str, Any]
+Schema = dict[str, Any]
+
+TEXT: Schema = {"type": "string"}
+NUMBER: Schema = {"type": "number"}
+ID: Schema = {"type": "integer"}
+FLAG: Schema = {"type": "boolean"}
+
+# Чат, из которого пришла просьба: долгому действию нужно знать, куда сообщить результат.
+current_chat: ContextVar[str] = ContextVar("current_chat", default="")
+
+
+def choice(*values: str) -> Schema:
+    return {"type": "string", "enum": list(values)}
+
+
+def _never(_: Args) -> bool:
+    return False
+
+
+def always(_: Args) -> bool:
+    return True
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    about: str
+    function: Callable[..., Any]
+    props: dict[str, Schema] = field(default_factory=dict)
+    required: tuple[str, ...] = ()
+
+    # Политика
+    permission: str = ""      # какой переключатель прав нужен
+    also_needs: str = ""      # второй переключатель, если одного мало
+    untrusted: bool = False   # через него в разговор попадает чужой текст (в нём могут быть «команды»)
+    private: bool = False     # личные данные: после них страницы открываются только по кнопке
+    safe: bool = False        # можно без кнопки и после чужого текста
+    opens_url: bool = False   # обращается по адресу, выбранному моделью
+    confirm: Callable[[Args], bool] = _never          # требует кнопки при любых обстоятельствах
+    # После чужого текста — без кнопки, только если в команде пользователя есть и глагол, и все цели.
+    verbs: tuple[str, ...] = ()
+    targets: Callable[[Args], Iterable[Iterable[str]]] | None = None
+    check: Callable[[Args], None] | None = None       # отказать до показа кнопки
+    freeze: Callable[[Args], Args] | None = None      # уточнить аргументы на момент показа кнопки...
+    freezes: Callable[[Args], bool] = _never          # ...если для них это нужно
+    found_urls: Callable[[Any], Iterable[str]] | None = None  # адреса из результата, открываемые без кнопки
+
+    # Показ пользователю
+    title: str = ""
+    describe: Callable[[Args], str] | None = None
+    render: Callable[[Any], str] = str                # текст результата после кнопки
+    gives_file: bool = False                          # результат — ссылка на файл
+
+    def declaration(self) -> types.FunctionDeclaration:
+        return types.FunctionDeclaration(
+            name=self.name, description=self.about,
+            parameters_json_schema={"type": "object", "properties": self.props, "required": list(self.required)})
+
+    def describe_call(self, args: Args) -> str:
+        """Текст возле кнопок «Разрешить» и «Отмена»."""
+        if self.describe:
+            return self.describe(args)
+        return f"{self.title or self.name}: {', '.join(str(v) for v in args.values())}"

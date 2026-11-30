@@ -1,0 +1,439 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const MAX_SEC = 120;
+  const MIMES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
+  const EXT = { 'audio/webm': 'webm', 'audio/ogg': 'ogg', 'audio/mp4': 'mp4', 'audio/wav': 'wav' };
+
+  const store = {
+    get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  };
+  const S = { recorder: null, stream: null, chunks: [], t0: 0, tick: null, busy: false, tts: store.get('tts', '1') === '1' };
+
+  // Озвучка на этом устройстве. since — когда запрошена самая ранняя фраза в очереди (0 — очередь пуста);
+  // mutedAt — когда нажали «стоп».
+  const synth = window.speechSynthesis;
+  const voice = { rate: Number(store.get('ttsRate')) || 1.4, since: 0, mutedAt: -1, seenStop: null, watching: false };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  const clearQueue = () => { synth?.cancel(); voice.since = 0; };
+
+  // Если адрес не задан, считаем, что страницу отдал сам сервер.
+  const serverUrl = () => store.get('serverUrl') || (location.protocol.startsWith('http') ? location.origin : '');
+
+  const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replaceAll('-', '');
+  let chatId = store.get('session_id');
+  const setChat = (id) => { chatId = id; store.set('session_id', id); };
+  const sessionId = () => { if (!chatId) setChat(newId()); return chatId; };
+
+  function setStatus(text, state) {
+    $('statusText').textContent = text;
+    document.body.dataset.state = state;
+    $('rec').setAttribute('aria-label', state === 'rec' ? 'Остановить запись' : 'Начать запись');
+  }
+  const ready = () => { S.busy = false; $('sendBtn').disabled = false; setStatus('Готов', 'idle'); };
+
+  function addMsg(kind, text, audioSrc) {
+    $('empty')?.remove();
+    const el = document.createElement('div');
+    el.className = 'msg ' + kind;
+    el.textContent = text;
+    if (audioSrc) {
+      const a = document.createElement('audio');
+      a.controls = true; a.src = audioSrc;
+      el.append(a);
+      a.play().catch(() => {});
+    }
+    $('feed').append(el);
+    el.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    return el;
+  }
+  // Ошибки не хранятся на сервере и переживают перерисовку ленты.
+  const errors = [];
+  const err = (t) => { errors.push(t); addMsg('err', t); };
+
+  function pickMime() {
+    if (!window.MediaRecorder) return null;
+    return MIMES.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  }
+
+  async function start() {
+    askNotifications();
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      return err('Запись недоступна: браузер не поддерживает MediaRecorder или страница открыта не по HTTPS. Откройте приложение через localhost или HTTPS-туннель.');
+    }
+    if (!serverUrl() || !store.get('apiKey')) { openSettings(); return err('Сначала укажите API Key в настройках.'); }
+    clearQueue();
+    try { synth?.speak(new SpeechSynthesisUtterance('')); } catch {} // разблокировка озвучки на iOS
+    try {
+      S.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) {
+      const m = { NotAllowedError: 'Доступ к микрофону запрещён. Разрешите его в настройках сайта в браузере и повторите.', NotFoundError: 'Микрофон не найден. Подключите устройство записи.', NotReadableError: 'Микрофон занят другим приложением. Закройте его и повторите.' };
+      return err(m[e.name] || 'Не удалось включить микрофон: ' + e.message);
+    }
+    const mime = pickMime();
+    try { S.recorder = new MediaRecorder(S.stream, mime ? { mimeType: mime } : undefined); }
+    catch (e) { S.stream.getTracks().forEach((t) => t.stop()); return err('Не удалось начать запись: ' + e.message); }
+    S.chunks = [];
+    S.recorder.ondataavailable = (e) => e.data.size && S.chunks.push(e.data);
+    S.recorder.onstop = onStop;
+    S.recorder.start();
+    S.t0 = Date.now();
+    $('timer').hidden = false; $('timer').textContent = '0:00';
+    setStatus('Запись...', 'rec');
+    S.tick = setInterval(() => {
+      const s = Math.floor((Date.now() - S.t0) / 1000);
+      $('timer').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+      if (s >= MAX_SEC) stop();
+    }, 250);
+  }
+
+  function stop() { if (S.recorder?.state === 'recording') S.recorder.stop(); }
+
+  async function onStop() {
+    clearInterval(S.tick);
+    $('timer').hidden = true;
+    S.stream.getTracks().forEach((t) => t.stop());
+    const type = (S.recorder.mimeType || 'audio/webm').split(';')[0];
+    const blob = new Blob(S.chunks, { type });
+    if (Date.now() - S.t0 < 600 || blob.size < 1000) { ready(); return err('Запись слишком короткая. Держите микрофон включённым, пока говорите.'); }
+    S.busy = true;
+    $('sendBtn').disabled = true;
+    setStatus('Отправка на сервер...', 'busy');
+    const asked = performance.now();
+    try {
+      const { status, data } = await send(blob, EXT[type] || 'webm');
+      if (status !== 200) throw { status, detail: data?.detail };
+      await showReply(data, asked);
+      if (!data.transcript) err(data.reply_text);
+    } catch (e) { err(explain(e)); }
+    ready();
+  }
+
+  async function showReply(data, asked) {
+    errors.length = 0;
+    speak(data.reply_text, asked);
+    await sync(true);
+  }
+
+  // Текстовый запрос: та же история (session_id), что и у голоса.
+  async function sendText() {
+    const box = $('text');
+    const message = box.value.trim();
+    if (!message || S.busy || S.recorder?.state === 'recording') return;
+    if (!serverUrl() || !store.get('apiKey')) { openSettings(); return err('Сначала укажите API Key в настройках.'); }
+    askNotifications();
+    clearQueue();
+    const asked = performance.now();
+    S.busy = true;
+    $('sendBtn').disabled = true;
+    addMsg('user', message);
+    box.value = ''; box.style.height = '';
+    setStatus('Ассистент думает...', 'busy');
+    try {
+      const r = await api('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, session_id: sessionId() }),
+        signal: AbortSignal.timeout(180000),
+      });
+      await showReply(await r.json(), asked);
+    } catch (e) {
+      err(explain(e.status ? e : e.name === 'TimeoutError' ? { timeout: true } : { network: true }));
+      if (!box.value) box.value = message;
+    }
+    ready();
+  }
+
+  // Синхронизация: чаты, сообщения, напоминания и права приходят с сервера.
+  let shownFeed = '';
+  let state = null;
+  let syncing = false;
+
+  async function sync(force) {
+    if (!serverUrl() || !store.get('apiKey') || (syncing && !force)) return;
+    syncing = true;
+    try {
+      const asked = chatId;
+      const data = await (await api('/api/state?chat=' + encodeURIComponent(asked), { signal: AbortSignal.timeout(15000) })).json();
+      noticeStop(data.speech);
+      if (asked !== chatId) return; // пока ждали, переключили чат
+      state = data;
+      // Незнакомый серверу id — это новый чат без сообщений либо удалённый на другом устройстве.
+      const known = data.chats.some((c) => c.id === chatId);
+      if (!known && data.chat) setChat(data.chat);
+      renderChats();
+      renderFeed(force);
+      remind(data.reminders.due);
+      renderRights();
+    } catch (e) {
+      if (force) err(explain(e.status ? e : { network: true }));
+    } finally { syncing = false; }
+  }
+
+  function renderChats() {
+    const bar = $('chats');
+    bar.replaceChildren(...state.chats.map((c) => {
+      const b = button(c.title, () => { if (S.busy) return; setChat(c.id); errors.length = 0; sync(true); });
+      b.className = 'chip';
+      b.setAttribute('aria-pressed', c.id === chatId);
+      return b;
+    }));
+    const add = button('+ Новый', newChat);
+    add.className = 'chip';
+    bar.append(add);
+  }
+
+  async function newChat() {
+    if (S.busy) return;
+    if (state?.chats.length >= 3 && !window.confirm('Чатов уже три. Самый давний будет удалён. Продолжить?')) return;
+    try {
+      setChat((await (await api('/api/chats', { method: 'POST' })).json()).id);
+      errors.length = 0;
+      await sync(true);
+    } catch (e) { err(explain(e.status ? e : { network: true })); }
+  }
+
+  function renderFeed(force) {
+    if (S.busy && !force) return;
+    const messages = state.chat === chatId ? state.messages : [];
+    const due = state.reminders.due;
+    const signature = JSON.stringify([chatId, messages, due, errors]);
+    if (signature === shownFeed && !force) return;
+    shownFeed = signature;
+    $('feed').replaceChildren();
+    for (const m of messages) {
+      const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text);
+      (m.confirm || []).forEach((item) => askConfirm(item, box));
+      (m.files || []).forEach((file) => offerFile(file, box));
+    }
+    for (const r of due) {
+      const box = addMsg('bot', `Напоминание (${r.due}): ${r.text}`);
+      box.classList.add('reminder');
+      const done = button('Готово', async () => {
+        done.disabled = true;
+        try { await api(`/api/reminders/${r.id}/done`, { method: 'POST' }); await sync(true); }
+        catch { done.disabled = false; }
+      });
+      box.append(document.createElement('br'), done);
+    }
+    errors.forEach((t) => addMsg('err', t));
+    if (!$('feed').children.length) $('feed').innerHTML = '<p class="empty" id="empty">Напишите сообщение или нажмите на микрофон.</p>';
+  }
+
+  // Каждое напоминание озвучивается на устройстве один раз.
+  const spoken = new Set(store.get('spoken').split(',').filter(Boolean));
+  function askNotifications() {
+    if (window.Notification?.permission === 'default') Notification.requestPermission();
+  }
+  function remind(due) {
+    for (const r of due.filter((x) => !spoken.has(`${x.id}@${x.at}`))) {
+      spoken.add(`${r.id}@${r.at}`);
+      store.set('spoken', [...spoken].slice(-50).join(','));
+      try { if (window.Notification?.permission === 'granted') new Notification('Напоминание', { body: r.text }); } catch {}
+      speak('Напоминание. ' + r.text);
+    }
+  }
+
+  // Права на ПК и сведения для телефона.
+  function renderRights() {
+    $('rights').replaceChildren(...Object.entries(state.permission_titles).map(([key, title]) => {
+      const label = document.createElement('label');
+      label.className = 'inline';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = state.permissions[key];
+      box.onchange = async () => {
+        try {
+          state.permissions = await (await api('/api/permissions', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ [key]: box.checked }),
+          })).json();
+        } catch (e) { box.checked = !box.checked; err(explain(e.status ? e : { network: true })); }
+      };
+      label.append(box, title);
+      return label;
+    }));
+    const t = state.tunnel;
+    $('info').textContent = [
+      '«Джарвис»: ' + state.jarvis,
+      t.enabled ? 'Туннель: ' + (t.url || 'запускается') : 'Автотуннель выключен (TUNNEL=1 в .env)',
+      t.gist_id ? 'ID для телефона: ' + t.gist_id : '',
+      t.error,
+    ].filter(Boolean).join('\n');
+  }
+
+  // Опасные действия выполняются только после нажатия кнопки.
+  const api = async (path, options = {}) => {
+    const r = await fetch(serverUrl().replace(/\/+$/, '') + path, {
+      ...options, headers: { 'X-API-Key': store.get('apiKey'), ...options.headers },
+    });
+    if (!r.ok) throw { status: r.status, detail: (await r.json().catch(() => ({}))).detail };
+    return r;
+  };
+
+  function button(label, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn'; b.textContent = label; b.onclick = onClick;
+    return b;
+  }
+
+  function askConfirm(item, parent) {
+    const box = document.createElement('div');
+    box.textContent = item.text;
+    box.className = 'ask';
+    const answer = async (approve) => {
+      box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      try {
+        await api('/api/confirm', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id, approve }),
+        });
+      } catch (e) { err(explain(e.status ? e : { network: true })); }
+      await sync(true);
+    };
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.append(button('Отмена', () => answer(false)), button('Разрешить', () => answer(true)));
+    box.append(row);
+    parent.append(box);
+  }
+
+  function offerFile(file, parent) {
+    const save = button('Скачать ' + file.name, async () => {
+      save.disabled = true;
+      try {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(await (await api('/api/files/' + file.id)).blob());
+        link.download = file.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      } catch (e) { err(explain(e.status ? e : { network: true })); }
+    });
+    parent.append(document.createElement('br'), save);
+  }
+
+  function send(blob, ext) {
+    const base = serverUrl().replace(/\/+$/, '');
+    return new Promise((resolve, reject) => {
+      const fd = new FormData();
+      fd.append('audio', blob, 'voice.' + ext);
+      fd.append('session_id', sessionId());
+      const x = new XMLHttpRequest();
+      x.open('POST', base + '/api/voice');
+      x.setRequestHeader('X-API-Key', store.get('apiKey'));
+      x.timeout = 180000;
+      x.upload.onload = () => setStatus('Ассистент думает...', 'busy');
+      x.onload = () => { let data = null; try { data = JSON.parse(x.responseText); } catch {} resolve({ status: x.status, data }); };
+      x.onerror = () => reject({ network: true });
+      x.ontimeout = () => reject({ timeout: true });
+      x.send(fd);
+    });
+  }
+
+  function explain(e) {
+    if (e.timeout) return 'Сервер слишком долго не отвечает. Проверьте, что бэкенд запущен, и попробуйте ещё раз.';
+    if (e.network) {
+      const mixed = location.protocol === 'https:' && /^http:\/\//i.test(serverUrl()) && !/localhost|127\.0\.0\.1/.test(serverUrl());
+      return mixed
+        ? 'Страница открыта по HTTPS, а сервер — по HTTP, браузер блокирует такой запрос. Используйте HTTPS-адрес сервера (например, туннель).'
+        : 'Нет связи с сервером. Проверьте Server URL, что бэкенд и туннель запущены и что на сервере включён CORS.';
+    }
+    const d = e.detail ? ` Ответ сервера: ${typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail)}` : '';
+    if (e.status === 401) return 'Неверный API Key (401). Откройте «Настройки» и введите значение API_ACCESS_KEY с сервера.' + d;
+    if (e.status === 429) return 'Превышен лимит запросов к Gemini API (429). Подождите около минуты и повторите.' + d;
+    if (e.status === 400) return 'Сервер не принял запись (400). Попробуйте записать ещё раз, говорите чуть дольше.' + d;
+    return `Ошибка сервера (${e.status}). Попробуйте позже или проверьте логи бэкенда.` + d;
+  }
+
+  // since — когда запрос отправлен: «стоп», нажатый позже, отменяет и ещё не прозвучавший ответ.
+  function speak(text, since = performance.now()) {
+    if (!S.tts || !text || !synth || since <= voice.mutedAt) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = /[а-яё]/i.test(text) ? 'ru-RU' : 'en-US';
+    u.rate = voice.rate;
+    voice.since = voice.since && (synth.speaking || synth.pending) ? Math.min(voice.since, since) : since;
+    synth.speak(u);
+    watchStop();
+  }
+
+  // Гасит звук и всю очередь на этом устройстве. Текст, запросы и ответы, запрошенные позже, не трогает.
+  function silence(at = performance.now()) {
+    voice.mutedAt = Math.max(voice.mutedAt, at);
+    const hush = () => {
+      if (voice.since > voice.mutedAt) return;
+      clearQueue();
+      synth?.resume(); // иначе после паузы браузер молчал бы и дальше
+      document.querySelectorAll('audio').forEach((a) => a.pause());
+    };
+    hush();
+    // Браузер запускает фразы с задержкой: гасим и ту, что успела начаться сразу после отмены.
+    setTimeout(hush, 60);
+    setTimeout(hush, 300);
+  }
+
+  // «Стоп озвучка»: сразу здесь, затем на ПК и на остальных устройствах.
+  async function stopSpeech() {
+    silence();
+    try {
+      const r = await api('/api/tts/stop', { method: 'POST', signal: AbortSignal.timeout(5000) });
+      voice.seenStop = Math.max(voice.seenStop ?? 0, (await r.json()).stop_id);
+    } catch (e) {
+      if (!e.status) err('Звук на этом устройстве остановлен, но до компьютера команда не дошла: нет связи.');
+    }
+  }
+
+  // Скорость речи и «стоп», нажатый на другом устройстве.
+  function noticeStop(speech) {
+    if (!speech) return; // сервер прежней версии
+    if (speech.rate !== voice.rate) { voice.rate = speech.rate; store.set('ttsRate', speech.rate); }
+    const known = voice.seenStop;
+    voice.seenStop = Math.max(known ?? 0, speech.stop_id);
+    if (known !== null && speech.stop_id > known) silence(performance.now() - speech.stopped_ago * 1000);
+  }
+
+  // Пока звучит речь, ждём «стоп» с другого устройства, чтобы замолчать сразу, а не при очередном опросе.
+  async function watchStop() {
+    if (voice.watching) return;
+    voice.watching = true;
+    try {
+      await pause(300); // браузер начинает говорить не сразу
+      while (synth.speaking || synth.pending) {
+        const r = await api('/api/tts/wait?seen=' + (voice.seenStop ?? 0), { signal: AbortSignal.timeout(10000) });
+        noticeStop(await r.json());
+        await pause(100);
+      }
+    } catch {} // нет связи или сервер прежней версии: остаётся обычный опрос
+    voice.watching = false;
+  }
+
+  // Настройки
+  const dlg = $('dlg');
+  function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); }
+  $('settingsBtn').onclick = () => { openSettings(); sync(); };
+  $('cancelBtn').onclick = () => dlg.close();
+  $('showKey').onchange = (e) => { $('key').type = e.target.checked ? 'text' : 'password'; };
+  $('resetBtn').onclick = () => { dlg.close(); newChat(); };
+  $('form').onsubmit = (e) => {
+    e.preventDefault();
+    store.set('serverUrl', $('url').value.trim().replace(/\/+$/, ''));
+    store.set('apiKey', $('key').value.trim());
+    dlg.close();
+    sync(true);
+  };
+
+  // Озвучка
+  const syncTts = () => { $('ttsBtn').setAttribute('aria-pressed', S.tts); $('ttsBtn').textContent = 'Озвучка: ' + (S.tts ? 'вкл' : 'выкл'); };
+  $('ttsBtn').onclick = () => { S.tts = !S.tts; store.set('tts', S.tts ? '1' : '0'); if (!S.tts) silence(); syncTts(); };
+  syncTts();
+  $('stopTts').onclick = stopSpeech; // работает всегда: и пока идёт ответ, и при выключенной озвучке
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open) stopSpeech(); });
+
+  $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };
+  $('sendBtn').onclick = sendText;
+  $('text').onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
+  };
+  $('text').oninput = (e) => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 2 + 'px'; };
+  setInterval(sync, 4000);
+  sync();
+  if (!serverUrl() || !store.get('apiKey')) setStatus('Укажите API Key в «Настройках»', 'idle');
+})();

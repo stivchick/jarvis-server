@@ -1,0 +1,78 @@
+# Секреты и ключи
+.env
+.env.*
+*.env
+!.env.example
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+*.token
+gist_id.txt
+
+# Личные настройки и данные
+config.json
+config.old.json
+permissions.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+notes*.json
+history*.json
+
+# Профили браузера: куки и сессии
+browser-profile*/
+*-profile/
+
+# Резервные копии: внутри могут быть секреты и данные
+backup_*/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Android и сборка
+build/
+dist/
+.gradle/
+.idea/
+*.apk
+*.aab
+*.idsig
+local.properties
+
+# Журналы и временные файлы
+*.log
+*.log.*
+*.tmp
+*.temp
+*.bak
+*.swp
+Thumbs.db
+desktop.ini
+
+# Модели и большие файлы
+models/
+ollama/
+*.gguf
+*.ggml
+*.safetensors
+*.onnx
+*.bin
+*.zip
+*.7z
+*.rar
+
+# Локальные настройки Claude Code
+.claude/settings.local.json

@@ -1,0 +1,1738 @@
+package app.jarvis.remote;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.media.MediaRecorder;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+public class MainActivity extends Activity {
+    private static final int ASK_MIC = 1;
+    private static final int SAVE_FILE = 2;
+    private static final int ASK_NOTIFY = 3;
+    private static final int POLL_MS = 4000;
+
+    // Экраны; порядок совпадает с кнопками нижней панели.
+    private static final int HOME = 0;
+    private static final int FILES = 1;
+    private static final int CHAT = 2;
+    private static final int TASKS = 3;
+
+    private SharedPreferences prefs;
+    private TextToSpeech tts;
+    private MediaRecorder recorder;
+    private File recording;
+    private long startedAt;
+    private boolean busy;
+    private String pendingFileId;
+    private boolean ttsReady;
+    private boolean ttsChecked;
+    private long askedAt;         // когда отправлен текущий запрос
+    private long spokenSince;     // когда запрошена самая ранняя фраза в очереди; 0 — очередь пуста
+    private long mutedAt = -1;    // когда нажали «стоп озвучка»
+    private volatile long seenStop = -1; // последняя известная команда «стоп»; -1 — ещё не спрашивали
+    private volatile boolean watching;
+    private boolean syncing;
+    private boolean visible;
+    private String shown = "";
+    private String filesShown = "";
+    private String tasksShown = "";
+    private JSONObject latest;
+    private volatile long wakingUntil; // ждём загрузки ПК после сигнала включения
+    private volatile long wokenAt;
+    private long wakeRefresh;
+    private final List<String> errors = new ArrayList<String>();
+    private final Handler handler = new Handler();
+    private final Runnable poll = new Runnable() {
+        public void run() {
+            sync();
+            handler.postDelayed(this, POLL_MS);
+        }
+    };
+
+    // Каркас
+    private final View[] pages = new View[4];
+    private LinearLayout nav;
+    private final Icons[] navIcons = new Icons[4];
+    private final TextView[] navLabels = new TextView[4];
+    private final View[] navBars = new View[4];
+    private int tab = HOME;
+    private int backTab = HOME;
+
+    // Главная
+    private Ring ring;
+    private TextView cpuValue;
+    private TextView memValue;
+    private TextView diskValue;
+    private View homeDot;
+    private TextView homeOnline;
+
+    // Чат
+    private LinearLayout feed;
+    private ScrollView scroll;
+    private ImageView mic;
+    private ImageView sendButton;
+    private TextView status;
+    private EditText input;
+    private View chatDot;
+    private TextView chatOnline;
+
+    // Файлы и задачи
+    private LinearLayout filesList;
+    private LinearLayout tasksList;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        if (state != null) {
+            pendingFileId = state.getString("file");
+        }
+        getWindow().setStatusBarColor(Palette.BG_TOP);
+        getWindow().setNavigationBarColor(Palette.NAV);
+
+        LinearLayout root = column();
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {Palette.BG_TOP, Palette.BG}));
+        FrameLayout holder = new FrameLayout(this);
+        root.addView(holder, new LinearLayout.LayoutParams(-1, 0, 1));
+        nav = buildNav();
+        root.addView(nav);
+
+        pages[HOME] = buildHome();
+        pages[FILES] = buildFiles();
+        pages[CHAT] = buildChat();
+        pages[TASKS] = buildTasks();
+        for (View page : pages) {
+            holder.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        }
+        setContentView(root);
+        ready();
+        setOnline(null);
+        drawFiles();
+        drawTasks();
+        show(state == null ? HOME : state.getInt("tab", HOME));
+
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            public void onInit(int result) {
+                ttsChecked = true;
+                if (result == TextToSpeech.SUCCESS) {
+                    tts.setLanguage(new Locale("ru", "RU"));
+                    tts.setSpeechRate(Reminders.rate(MainActivity.this));
+                    ttsReady = true;
+                }
+            }
+        });
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, ASK_NOTIFY);
+        }
+        if (prefs.getString("key", "").isEmpty()) {
+            settings();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        new Thread() {
+            public void run() {
+                Address.refresh(prefs, true); // свежий адрес туннеля при каждом открытии
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (visible) {
+                            handler.removeCallbacks(poll);
+                            poll.run();
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    // ---------- синхронизация ----------
+
+    private String chatId() {
+        return prefs.getString("session", "");
+    }
+
+    private String ensureChatId() {
+        String id = chatId();
+        if (id.isEmpty()) {
+            id = UUID.randomUUID().toString().replace("-", "");
+            setChat(id);
+        }
+        return id;
+    }
+
+    private void setChat(String id) {
+        prefs.edit().putString("session", id).apply();
+    }
+
+    /** Тихо забирает с ПК чаты, сообщения, напоминания и нагрузку. */
+    private void sync() {
+        if (prefs.getString("key", "").isEmpty()) {
+            setOnline(false);
+            return;
+        }
+        if (syncing) {
+            return;
+        }
+        syncing = true;
+        final String asked = chatId();
+        new Thread() {
+            public void run() {
+                JSONObject data = null;
+                String problem = "";
+                try {
+                    Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+                    Api.Reply reply = api.send("GET", "/api/state?chat=" + Uri.encode(asked), null);
+                    if (reply.status == 200) {
+                        data = new JSONObject(reply.body);
+                    } else if (reply.status == 401) {
+                        problem = "Неверный API Key. Проверьте настройки.";
+                    } else {
+                        problem = "Нет связи с компьютером (ответ " + reply.status + ").";
+                        Address.refresh(prefs, false);
+                    }
+                } catch (Exception e) {
+                    problem = "Нет связи с компьютером. Проверьте, что ассистент запущен.";
+                    String why = Address.refresh(prefs, false); // возможно, адрес сменился
+                    if (!why.isEmpty()) {
+                        problem = why;
+                    }
+                }
+                long now = System.currentTimeMillis();
+                // После включения адрес туннеля новый: ищем его чаще, но не упираясь в лимит GitHub.
+                if (data == null && now < wakingUntil && now - wakeRefresh > 15000) {
+                    wakeRefresh = now;
+                    Address.refresh(prefs, true);
+                }
+                final JSONObject result = data;
+                final String text = problem;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        syncing = false;
+                        if (isDestroyed() || !asked.equals(chatId())) {
+                            return;
+                        }
+                        if (result == null) {
+                            setOnline(false);
+                            if (!busy && recorder == null) {
+                                setStatus(text);
+                            }
+                            return;
+                        }
+                        apply(result);
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void apply(JSONObject data) {
+        latest = data;
+        setOnline(true);
+        if (!busy && recorder == null) {
+            setStatus("Готов");
+        }
+        noticeStop(data.optJSONObject("speech"));
+        JSONArray chats = data.optJSONArray("chats");
+        boolean known = false;
+        for (int i = 0; chats != null && i < chats.length(); i++) {
+            known |= chats.optJSONObject(i).optString("id").equals(chatId());
+        }
+        if (!known && !data.optString("chat").isEmpty()) {
+            setChat(data.optString("chat"));
+        }
+        drawSystem(data.optJSONObject("system"));
+        Wake.remember(prefs, data.optJSONArray("wake"));
+        if (wakingUntil > 0 && System.currentTimeMillis() - wokenAt > 8000) {
+            wakingUntil = 0;
+            Toast.makeText(this, "Компьютер включён, Джарвис на связи.", Toast.LENGTH_LONG).show();
+        }
+        JSONObject reminders = data.optJSONObject("reminders");
+        if (reminders != null) {
+            Reminders.schedule(this, reminders.optJSONArray("upcoming"));
+            announce(reminders.optJSONArray("due"));
+        }
+        draw(false);
+        drawFiles();
+        drawTasks();
+    }
+
+    private void announce(JSONArray due) {
+        // Пока синтезатор запускается, ждём; если его нет вовсе, уведомление всё равно покажем.
+        for (int i = 0; ttsChecked && due != null && i < due.length(); i++) {
+            JSONObject item = due.optJSONObject(i);
+            if (Reminders.claim(this, item.optInt("id"), (long) item.optDouble("at"))) {
+                Reminders.notify(this, item.optInt("id"), item.optString("text"));
+                say("Напоминание. " + item.optString("text"), TextToSpeech.QUEUE_ADD, SystemClock.elapsedRealtime());
+            }
+        }
+    }
+
+    // ---------- озвучка ----------
+
+    /** since — когда запрошено: «стоп», нажатый позже, отменяет и ещё не прозвучавший ответ. */
+    private void say(String words, int queue, long since) {
+        if (!ttsReady || since <= mutedAt) {
+            return;
+        }
+        boolean queued = queue == TextToSpeech.QUEUE_ADD && spokenSince > 0 && tts.isSpeaking();
+        spokenSince = queued ? Math.min(spokenSince, since) : since;
+        tts.setSpeechRate(Reminders.rate(this));
+        tts.speak(words, queue, null, "jarvis");
+        watchStop();
+    }
+
+    /** Гасит звук и всю очередь на телефоне. Текст, запросы и ответы, запрошенные позже, не трогает. */
+    private void silence(long at) {
+        mutedAt = Math.max(mutedAt, at);
+        if (spokenSince <= mutedAt) {
+            spokenSince = 0;
+            tts.stop();
+        }
+    }
+
+    /** «Стоп озвучка»: сразу на телефоне, затем на ПК и на остальных устройствах. */
+    private void stopSpeech() {
+        silence(SystemClock.elapsedRealtime());
+        Reminders.silence();
+        Toast.makeText(this, "Озвучка остановлена.", Toast.LENGTH_SHORT).show();
+        if (prefs.getString("key", "").isEmpty()) {
+            return;
+        }
+        final Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+        new Thread() {
+            public void run() {
+                try {
+                    Api.Reply reply = api.send("POST", "/api/tts/stop", null);
+                    if (reply.status == 200) {
+                        seenStop = Math.max(seenStop, new JSONObject(reply.body).optLong("stop_id"));
+                    }
+                } catch (Exception e) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (!isDestroyed()) {
+                                notice("Телефон замолчал, но до компьютера команда не дошла: нет связи.");
+                            }
+                        }
+                    });
+                }
+            }
+        }.start();
+    }
+
+    /** Скорость речи и «стоп», нажатый на другом устройстве. */
+    private void noticeStop(JSONObject speech) {
+        if (speech == null) { // сервер прежней версии
+            return;
+        }
+        float rate = (float) speech.optDouble("rate", 0);
+        if (rate > 0 && rate != Reminders.rate(this)) {
+            prefs.edit().putFloat("ttsRate", rate).apply();
+        }
+        long id = speech.optLong("stop_id");
+        boolean news = seenStop >= 0 && id > seenStop;
+        seenStop = Math.max(seenStop, id);
+        if (news) {
+            silence(SystemClock.elapsedRealtime() - Math.round(speech.optDouble("stopped_ago", 0) * 1000));
+        }
+    }
+
+    /** Пока телефон говорит, ждём «стоп» с другого устройства, чтобы замолчать сразу. */
+    private void watchStop() {
+        if (watching || seenStop < 0) {
+            return;
+        }
+        watching = true;
+        final Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+        new Thread() {
+            public void run() {
+                try {
+                    Thread.sleep(400); // синтезатор начинает говорить не сразу
+                    while (!isDestroyed() && tts.isSpeaking()) {
+                        Api.Reply reply = api.send("GET", "/api/tts/wait?seen=" + seenStop, null);
+                        if (reply.status != 200) { // сервер прежней версии: остаётся обычный опрос
+                            break;
+                        }
+                        final JSONObject speech = new JSONObject(reply.body);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                if (!isDestroyed()) {
+                                    noticeStop(speech);
+                                }
+                            }
+                        });
+                        Thread.sleep(200);
+                    }
+                } catch (Exception ignored) {
+                    // нет связи: остаются кнопка на телефоне и обычный опрос
+                }
+                watching = false;
+            }
+        }.start();
+    }
+
+    private ImageView silenceButton() {
+        ImageView button = iconButton(Icons.SILENCE, Palette.RED, new View.OnClickListener() {
+            public void onClick(View v) {
+                stopSpeech();
+            }
+        });
+        button.setContentDescription("Стоп озвучка");
+        return button;
+    }
+
+    private JSONArray currentMessages() {
+        return latest != null && latest.optString("chat").equals(chatId()) ? latest.optJSONArray("messages") : null;
+    }
+
+    private void open(String id) {
+        if (busy || recorder != null) {
+            return;
+        }
+        setChat(id);
+        errors.clear();
+        latest = null;
+        syncing = false;
+        draw(true);
+        sync();
+    }
+
+    private void newChat() {
+        if (busy || recorder != null) {
+            return;
+        }
+        JSONArray chats = latest == null ? null : latest.optJSONArray("chats");
+        final Runnable create = new Runnable() {
+            public void run() {
+                request("Создаю чат...", new Job() {
+                    public Api.Reply call(Api api) throws Exception {
+                        return api.send("POST", "/api/chats", null);
+                    }
+                }, new Done() {
+                    public void ok(JSONObject data) {
+                        open(data.optString("id"));
+                    }
+                });
+            }
+        };
+        if (chats == null || chats.length() < 3) {
+            create.run();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setMessage("Чатов уже три. Самый давний будет удалён.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Создать", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        create.run();
+                    }
+                })
+                .show();
+    }
+
+    /** Меню «⋮» в чате: переключение чатов, новый чат, настройки. */
+    private void chatMenu() {
+        JSONArray chats = latest == null ? null : latest.optJSONArray("chats");
+        final List<String> ids = new ArrayList<String>();
+        List<String> labels = new ArrayList<String>();
+        for (int i = 0; chats != null && i < chats.length(); i++) {
+            String id = chats.optJSONObject(i).optString("id");
+            ids.add(id);
+            labels.add((id.equals(chatId()) ? "●  " : "○  ") + chats.optJSONObject(i).optString("title"));
+        }
+        labels.add("+  Новый чат");
+        labels.add("⚙  Настройки");
+        new AlertDialog.Builder(this)
+                .setTitle("Чаты")
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which < ids.size()) {
+                            open(ids.get(which));
+                        } else if (which == ids.size()) {
+                            newChat();
+                        } else {
+                            settings();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    /** Перерисовывает ленту по данным сервера, только если что-то изменилось. */
+    private void draw(boolean force) {
+        if ((latest == null && !force) || (busy && !force)) {
+            return;
+        }
+        JSONArray messages = currentMessages();
+        JSONObject reminders = latest == null ? null : latest.optJSONObject("reminders");
+        JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
+        String signature = chatId() + messages + due + errors;
+        if (signature.equals(shown) && !force) {
+            return;
+        }
+        shown = signature;
+        boolean atBottom = feed.getHeight() - scroll.getHeight() - scroll.getScrollY() < dp(80);
+        int position = scroll.getScrollY();
+        feed.removeAllViews();
+        if ((messages == null || messages.length() == 0) && errors.isEmpty()) {
+            bubble("Привет! Я — Джарвис. Чем могу помочь?", false, Palette.BOT_BUBBLE);
+        }
+        for (int i = 0; messages != null && i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            boolean mine = message.optString("role").equals("user");
+            bubble(message.optString("text"), mine, mine ? Palette.USER_BUBBLE : Palette.BOT_BUBBLE);
+            JSONArray confirm = message.optJSONArray("confirm");
+            for (int j = 0; confirm != null && j < confirm.length(); j++) {
+                askConfirm(confirm.optJSONObject(j));
+            }
+            JSONArray files = message.optJSONArray("files");
+            for (int j = 0; files != null && j < files.length(); j++) {
+                offerFile(files.optJSONObject(j));
+            }
+        }
+        for (int i = 0; due != null && i < due.length(); i++) {
+            reminder(due.optJSONObject(i));
+        }
+        for (String text : errors) {
+            bubble(text, false, Palette.ERROR_BUBBLE);
+        }
+        if (!atBottom && !force) {
+            final int keep = position;
+            scroll.post(new Runnable() {
+                public void run() {
+                    scroll.scrollTo(0, keep);
+                }
+            });
+        }
+    }
+
+    private void reminder(final JSONObject item) {
+        bubble("Напоминание (" + item.optString("due") + "): " + item.optString("text"), false,
+                Palette.REMINDER_BUBBLE);
+        add(pill("Готово", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                done(item.optInt("id"));
+            }
+        }));
+    }
+
+    private void done(final int id) {
+        request("Отмечаю...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                return api.send("POST", "/api/reminders/" + id + "/done", null);
+            }
+        }, new Done() {
+            public void ok(JSONObject data) {
+            }
+        });
+    }
+
+    // ---------- главная: нагрузка ПК ----------
+
+    private void drawSystem(JSONObject system) {
+        double cpu = system == null ? -1 : system.optDouble("cpu_percent", -1);
+        double ram = system == null ? -1 : system.optDouble("ram_percent", -1);
+        double disk = system == null ? -1 : system.optDouble("disk_percent", -1);
+        ring.setValue(ram);
+        cpuValue.setText(percent(cpu));
+        memValue.setText(percent(ram));
+        diskValue.setText(percent(disk));
+    }
+
+    private static String percent(double value) {
+        return value < 0 ? "—" : Math.round(value) + "%";
+    }
+
+    /** online == null — ещё подключаемся. */
+    private void setOnline(Boolean online) {
+        int color = online == null ? Palette.MUTED : online ? Palette.GREEN : Palette.RED;
+        homeDot.setBackground(oval(color));
+        chatDot.setBackground(oval(online != null && online ? Palette.GREEN : Palette.MUTED));
+        homeOnline.setTextColor(color);
+        boolean waking = System.currentTimeMillis() < wakingUntil;
+        homeOnline.setText(online == null ? "Подключение…" : online ? "В сети" : waking ? "Включается…" : "Нет связи");
+        chatOnline.setText(online == null ? "Подключение…" : online ? "Онлайн" : "Нет связи с ПК");
+        chatOnline.setTextColor(online != null && online ? Palette.GREEN : Palette.MUTED);
+        if (online == null || !online) {
+            drawSystem(null);
+        }
+    }
+
+    // ---------- файлы ----------
+
+    private void drawFiles() {
+        JSONArray messages = currentMessages();
+        List<JSONObject> files = new ArrayList<JSONObject>();
+        for (int i = messages == null ? -1 : messages.length() - 1; i >= 0; i--) {
+            JSONArray list = messages.optJSONObject(i).optJSONArray("files");
+            for (int j = 0; list != null && j < list.length(); j++) {
+                files.add(list.optJSONObject(j));
+            }
+        }
+        String signature = String.valueOf(files);
+        if (signature.equals(filesShown)) {
+            return;
+        }
+        filesShown = signature;
+        filesList.removeAllViews();
+        if (files.isEmpty()) {
+            filesList.addView(empty(Icons.FOLDER, "Пока нет файлов",
+                    "Попросите Джарвиса прислать файл с компьютера — ссылка на скачивание появится здесь "
+                            + "и будет действовать 10 минут.",
+                    "Открыть чат", new View.OnClickListener() {
+                        public void onClick(View v) {
+                            show(CHAT);
+                        }
+                    }), spaced(-1, 12));
+            return;
+        }
+        for (final JSONObject file : files) {
+            LinearLayout item = listItem(Icons.FILE, Palette.ACCENT_SOFT, file.optString("name"),
+                    size(file.optLong("size")));
+            item.addView(pill("Сохранить", true, new View.OnClickListener() {
+                public void onClick(View v) {
+                    saveFile(file);
+                }
+            }));
+            filesList.addView(item, spaced(-1, 10));
+        }
+    }
+
+    private static String size(long bytes) {
+        if (bytes <= 0) {
+            return "Файл с компьютера";
+        }
+        if (bytes < 1024) {
+            return bytes + " Б";
+        }
+        if (bytes < 1024 * 1024) {
+            return String.format(Locale.US, "%.1f КБ", bytes / 1024.0);
+        }
+        return String.format(Locale.US, "%.1f МБ", bytes / 1048576.0);
+    }
+
+    // ---------- задачи (напоминания) ----------
+
+    private void drawTasks() {
+        JSONObject reminders = latest == null ? null : latest.optJSONObject("reminders");
+        JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
+        JSONArray upcoming = reminders == null ? null : reminders.optJSONArray("upcoming");
+        String signature = String.valueOf(due) + upcoming;
+        if (signature.equals(tasksShown)) {
+            return;
+        }
+        tasksShown = signature;
+        tasksList.removeAllViews();
+        boolean any = false;
+        for (int i = 0; due != null && i < due.length(); i++) {
+            final JSONObject item = due.optJSONObject(i);
+            LinearLayout row = listItem(Icons.CHECK, Palette.GREEN, item.optString("text"),
+                    "Пора · " + item.optString("due"));
+            row.addView(pill("Готово", true, new View.OnClickListener() {
+                public void onClick(View v) {
+                    done(item.optInt("id"));
+                }
+            }));
+            tasksList.addView(row, spaced(-1, 10));
+            any = true;
+        }
+        for (int i = 0; upcoming != null && i < upcoming.length(); i++) {
+            final JSONObject item = upcoming.optJSONObject(i);
+            LinearLayout row = listItem(Icons.CHECK, Palette.ACCENT_SOFT, item.optString("text"),
+                    item.optString("due"));
+            row.addView(pill("Отменить", false, new View.OnClickListener() {
+                public void onClick(View v) {
+                    cancelReminder(item);
+                }
+            }));
+            tasksList.addView(row, spaced(-1, 10));
+            any = true;
+        }
+        if (!any) {
+            tasksList.addView(empty(Icons.CHECK, "Напоминаний нет",
+                    "Скажите Джарвису, например: «Напомни завтра в 9 проверить почту».",
+                    "Новое напоминание", new View.OnClickListener() {
+                        public void onClick(View v) {
+                            remind();
+                        }
+                    }), spaced(-1, 12));
+        }
+    }
+
+    private void cancelReminder(final JSONObject item) {
+        new AlertDialog.Builder(this)
+                .setMessage("Отменить напоминание «" + item.optString("text") + "»?")
+                .setNegativeButton("Нет", null)
+                .setPositiveButton("Отменить", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        done(item.optInt("id"));
+                    }
+                })
+                .show();
+    }
+
+    /** Открывает чат с началом фразы для напоминания. */
+    private void remind() {
+        show(CHAT);
+        if (input.getText().length() == 0) {
+            input.setText("Напомни мне ");
+        }
+        input.setSelection(input.getText().length());
+        input.requestFocus();
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input, 0);
+    }
+
+    private void askStats() {
+        show(CHAT);
+        if (busy || recorder != null) {
+            return;
+        }
+        input.setText("Покажи статистику системы");
+        sendText();
+    }
+
+    // ---------- запись ----------
+
+    private void startRecording() {
+        if (busy) {
+            return;
+        }
+        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
+            return;
+        }
+        spokenSince = 0;
+        tts.stop();
+        recording = new File(getCacheDir(), "voice.m4a");
+        recorder = new MediaRecorder();
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setAudioSamplingRate(16000);
+            recorder.setAudioEncodingBitRate(64000);
+            recorder.setMaxDuration(120000);
+            recorder.setOnInfoListener(new MediaRecorder.OnInfoListener() {
+                public void onInfo(MediaRecorder r, int what, int extra) {
+                    if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                        stopRecording(true);
+                    }
+                }
+            });
+            recorder.setOutputFile(recording.getAbsolutePath());
+            recorder.prepare();
+            recorder.start();
+        } catch (IOException | RuntimeException e) {
+            recorder.release();
+            recorder = null;
+            error("Не удалось включить микрофон: " + e.getMessage());
+            return;
+        }
+        startedAt = System.currentTimeMillis();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        mic.setImageDrawable(new Icons(Icons.STOP, Palette.RED));
+        enable(sendButton, false);
+        setStatus("Идёт запись... нажмите ■, чтобы отправить");
+    }
+
+    private void stopRecording(boolean send) {
+        if (recorder == null) {
+            return;
+        }
+        boolean ok = true;
+        try {
+            recorder.stop();
+        } catch (RuntimeException e) {
+            ok = false; // слишком короткая запись
+        }
+        recorder.release();
+        recorder = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        ready();
+        if (send && ok && System.currentTimeMillis() - startedAt > 600) {
+            sendRecording();
+        } else {
+            recording.delete();
+            if (send) {
+                error("Запись слишком короткая.");
+            }
+        }
+    }
+
+    // ---------- сеть ----------
+
+    private interface Job {
+        Api.Reply call(Api api) throws Exception;
+    }
+
+    private interface Done {
+        void ok(JSONObject data) throws JSONException;
+    }
+
+    /** Выполняет запрос в фоне; done вызывается в главном потоке только при успехе. */
+    private void request(String label, final Job job, final Done done) {
+        busy = true;
+        askedAt = SystemClock.elapsedRealtime();
+        enable(mic, false);
+        enable(sendButton, false);
+        setStatus(label);
+        final Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+        new Thread() {
+            public void run() {
+                Api.Reply reply = null;
+                String failure = null;
+                try {
+                    reply = job.call(api);
+                } catch (Exception e) {
+                    failure = "Нет связи с компьютером. Если адрес сменился, он обновится сам: "
+                            + "повторите через минуту. (" + e.getMessage() + ")";
+                    Address.refresh(prefs, true);
+                }
+                final Api.Reply result = reply;
+                final String problem = failure;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isDestroyed()) {
+                            return;
+                        }
+                        ready();
+                        if (problem != null) {
+                            error(problem);
+                        } else {
+                            handle(result, done);
+                        }
+                        syncing = false;
+                        sync();
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void handle(Api.Reply reply, Done done) {
+        if (reply == null) { // успешное скачивание
+            Toast.makeText(this, "Файл сохранён.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            if (reply.status == 200) {
+                done.ok(new JSONObject(reply.body));
+                return;
+            }
+            String detail = reply.body.startsWith("{") ? new JSONObject(reply.body).optString("detail") : "";
+            error(detail.isEmpty() ? "Ошибка сервера " + reply.status + ". Проверьте адрес и туннель." : detail);
+        } catch (JSONException e) {
+            error("Непонятный ответ сервера. Проверьте адрес в настройках.");
+        }
+    }
+
+    private void sendRecording() {
+        final byte[] audio;
+        try (FileInputStream in = new FileInputStream(recording)) {
+            audio = new byte[(int) recording.length()];
+            int read = 0;
+            while (read < audio.length) {
+                int n = in.read(audio, read, audio.length - read);
+                if (n < 0) {
+                    throw new IOException("файл записи обрезан");
+                }
+                read += n;
+            }
+        } catch (IOException e) {
+            error("Не удалось прочитать запись: " + e.getMessage());
+            return;
+        } finally {
+            recording.delete();
+        }
+        final String session = ensureChatId();
+        request("Ассистент думает...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                return api.voice(audio, session);
+            }
+        }, new Done() {
+            public void ok(JSONObject data) {
+                answered(data);
+            }
+        });
+    }
+
+    private void sendText() {
+        final String text = input.getText().toString().trim();
+        if (busy || recorder != null || text.isEmpty()) {
+            return;
+        }
+        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        if (text.length() > 4000) {
+            error("Слишком длинное сообщение (максимум 4000 символов).");
+            return;
+        }
+        final String session = ensureChatId();
+        input.setText("");
+        bubble(text, true, Palette.USER_BUBBLE);
+        shown = "";
+        request("Ассистент думает...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                boolean sent = false;
+                try {
+                    Api.Reply reply = api.send("POST", "/api/chat",
+                            new JSONObject().put("message", text).put("session_id", session).toString());
+                    sent = reply.status == 200;
+                    return reply;
+                } finally {
+                    if (!sent) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                input.setText(text); // чтобы не набирать заново
+                            }
+                        });
+                    }
+                }
+            }
+        }, new Done() {
+            public void ok(JSONObject data) {
+                answered(data);
+            }
+        });
+    }
+
+    private void answered(JSONObject data) {
+        errors.clear();
+        String reply = data.optString("reply_text");
+        if (data.has("transcript") && data.optString("transcript").isEmpty()) {
+            errors.add(reply); // нераспознанная речь на сервере не сохраняется
+        }
+        if (prefs.getBoolean("speak", true)) {
+            say(reply, TextToSpeech.QUEUE_FLUSH, askedAt);
+        }
+    }
+
+    private void askConfirm(final JSONObject item) {
+        LinearLayout box = new LinearLayout(this);
+        bubble(item.optString("text"), false, Palette.CONFIRM_BUBBLE);
+        box.addView(pill("Разрешить", true, answer(item.optString("id"), true, box)));
+        View gap = new View(this);
+        box.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+        box.addView(pill("Отмена", false, answer(item.optString("id"), false, box)));
+        add(box);
+    }
+
+    private View.OnClickListener answer(final String id, final boolean approve, final LinearLayout box) {
+        return new View.OnClickListener() {
+            public void onClick(View v) {
+                if (busy || recorder != null) {
+                    return;
+                }
+                feed.removeView(box);
+                request("Выполняю...", new Job() {
+                    public Api.Reply call(Api api) throws Exception {
+                        return api.confirm(id, approve);
+                    }
+                }, new Done() {
+                    public void ok(JSONObject data) {
+                        errors.clear(); // результат сервер сам допишет в чат
+                    }
+                });
+            }
+        };
+    }
+
+    private void offerFile(final JSONObject file) {
+        add(pill("Сохранить: " + file.optString("name"), false, new View.OnClickListener() {
+            public void onClick(View v) {
+                saveFile(file);
+            }
+        }));
+    }
+
+    private void saveFile(JSONObject file) {
+        pendingFileId = file.optString("id");
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, file.optString("name"));
+        startActivityForResult(intent, SAVE_FILE);
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        if (code != SAVE_FILE || result != RESULT_OK || data == null || pendingFileId == null) {
+            return;
+        }
+        final Uri target = data.getData();
+        final String id = pendingFileId;
+        request("Скачиваю...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                try (OutputStream out = getContentResolver().openOutputStream(target)) {
+                    return api.download(id, out);
+                }
+            }
+        }, new Done() {
+            public void ok(JSONObject ignored) {
+            }
+        });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("file", pendingFileId);
+        state.putInt("tab", tab);
+    }
+
+    // ---------- экраны ----------
+
+    private void show(int page) {
+        if (page == CHAT && tab != CHAT) {
+            backTab = tab;
+        }
+        tab = page;
+        for (int i = 0; i < pages.length; i++) {
+            pages[i].setVisibility(i == page ? View.VISIBLE : View.GONE);
+            navIcons[i].setColor(i == page ? Palette.ACCENT : Palette.MUTED);
+            navLabels[i].setTextColor(i == page ? Palette.ACCENT : Palette.MUTED);
+            navBars[i].setVisibility(i == page ? View.VISIBLE : View.INVISIBLE);
+        }
+        nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
+        if (page == CHAT) {
+            scrollDown();
+        } else {
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                    .hideSoftInputFromWindow(input.getWindowToken(), 0);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (tab == CHAT) {
+            show(backTab == CHAT ? HOME : backTab);
+        } else if (tab != HOME) {
+            show(HOME);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private LinearLayout buildNav() {
+        LinearLayout bar = new LinearLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Palette.NAV);
+        bar.setBackground(bg);
+        bar.setPadding(0, dp(1), 0, dp(4));
+        String[] titles = {"Главная", "Файлы", "Чат", "Задачи"};
+        int[] kinds = {Icons.HOME, Icons.FOLDER, Icons.CHAT, Icons.CHECK};
+        LinearLayout column = column();
+        View line = new View(this);
+        line.setBackgroundColor(Palette.STROKE);
+        for (int i = 0; i < titles.length; i++) {
+            final int page = i;
+            LinearLayout item = column();
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(0, dp(8), 0, dp(4));
+            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), null, null));
+            navIcons[i] = new Icons(kinds[i], Palette.MUTED);
+            ImageView image = new ImageView(this);
+            image.setImageDrawable(navIcons[i]);
+            item.addView(image, new LinearLayout.LayoutParams(dp(24), dp(24)));
+            navLabels[i] = text(titles[i], 11, Palette.MUTED, false);
+            navLabels[i].setPadding(0, dp(3), 0, dp(4));
+            item.addView(navLabels[i]);
+            navBars[i] = new View(this);
+            navBars[i].setBackground(rounded(Palette.ACCENT, 2));
+            item.addView(navBars[i], new LinearLayout.LayoutParams(dp(30), dp(3)));
+            item.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    show(page);
+                }
+            });
+            bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        column.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
+        column.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        return column;
+    }
+
+    private View buildHome() {
+        LinearLayout box = column();
+        box.setPadding(dp(18), dp(14), dp(18), dp(24));
+
+        LinearLayout header = row();
+        ImageView logo = icon(Icons.MONITOR, Palette.ACCENT_SOFT);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView title = text("PC Control", 25, Palette.TEXT, true);
+        title.setPadding(dp(12), 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        header.addView(iconButton(Icons.GEAR, Palette.MUTED, new View.OnClickListener() {
+            public void onClick(View v) {
+                settings();
+            }
+        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        box.addView(header);
+
+        LinearLayout card = card();
+        LinearLayout top = row();
+        top.addView(text("Системный статус", 17, Palette.TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        homeDot = new View(this);
+        top.addView(homeDot, new LinearLayout.LayoutParams(dp(9), dp(9)));
+        homeOnline = text("", 14, Palette.MUTED, false);
+        homeOnline.setPadding(dp(6), 0, 0, 0);
+        top.addView(homeOnline);
+        card.addView(top);
+        LinearLayout body = row();
+        body.setPadding(0, dp(16), 0, dp(2));
+        ring = new Ring(this, "RAM");
+        body.addView(ring, new LinearLayout.LayoutParams(dp(124), dp(124)));
+        LinearLayout metrics = column();
+        metrics.setPadding(dp(16), 0, 0, 0);
+        cpuValue = metric(metrics, Icons.CPU, Palette.ACCENT_SOFT, "CPU");
+        memValue = metric(metrics, Icons.MEMORY, Palette.GREEN, "Память");
+        diskValue = metric(metrics, Icons.DISK, Palette.ACCENT_SOFT, "Диск");
+        body.addView(metrics, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(body);
+        box.addView(card, spaced(-1, 18));
+
+        box.addView(banner(), spaced(-1, 16));
+
+        TextView actions = text("Быстрые действия", 18, Palette.TEXT, true);
+        actions.setPadding(0, dp(22), 0, dp(2));
+        box.addView(actions);
+        LinearLayout first = row();
+        first.addView(tile(Icons.DOWNLOAD, "Загрузка\nфайлов", FILES), cell(true));
+        first.addView(tile(Icons.CHAT, "Сообщения", CHAT), cell(false));
+        box.addView(first, spaced(-1, 12));
+        LinearLayout second = row();
+        second.addView(tile(Icons.CHECK, "Задачи", TASKS), cell(true));
+        second.addView(tile(Icons.BARS, "Статистика", -1), cell(false));
+        box.addView(second, spaced(-1, 12));
+        LinearLayout third = row();
+        third.addView(powerTile(true), cell(true));
+        third.addView(powerTile(false), cell(false));
+        box.addView(third, spaced(-1, 12));
+        return scrolling(box);
+    }
+
+    private View banner() {
+        LinearLayout banner = row();
+        banner.setPadding(dp(14), dp(14), dp(14), dp(14));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {0xFF1F48B0, 0xFF142B6A, 0xFF0F1B42});
+        bg.setCornerRadius(dp(22));
+        bg.setStroke(dp(1), 0xFF2D52AA);
+        pressable(banner, bg);
+        ImageView bot = new ImageView(this);
+        bot.setImageDrawable(new Icons(Icons.ROBOT, 0));
+        banner.addView(bot, new LinearLayout.LayoutParams(dp(78), dp(78)));
+        LinearLayout words = column();
+        words.setPadding(dp(12), 0, dp(8), 0);
+        words.addView(text("Чат с Джарвисом", 18, Palette.TEXT, true));
+        TextView sub = text("Задай вопрос или\nотдай команду…", 14, 0xFFB8C6E6, false);
+        sub.setPadding(0, dp(4), 0, 0);
+        words.addView(sub);
+        banner.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        ImageView go = icon(Icons.ARROW, Palette.TEXT);
+        go.setBackground(oval(0x33FFFFFF));
+        go.setPadding(dp(11), dp(11), dp(11), dp(11));
+        banner.addView(go, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        banner.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                show(CHAT);
+            }
+        });
+        return banner;
+    }
+
+    /** page == -1 — «Статистика»: спросить Джарвиса в чате. */
+    private View tile(int kind, String label, final int page) {
+        LinearLayout tile = column();
+        tile.setGravity(Gravity.CENTER);
+        tile.setMinimumHeight(dp(104));
+        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
+        pressable(tile, stroked(Palette.CARD, 18));
+        tile.addView(icon(kind, Palette.ACCENT_SOFT), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView text = text(label, 14, Palette.TEXT, true);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, dp(8), 0, 0);
+        tile.addView(text);
+        tile.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (page < 0) {
+                    askStats();
+                } else {
+                    show(page);
+                }
+            }
+        });
+        return tile;
+    }
+
+    private View powerTile(final boolean on) {
+        LinearLayout tile = column();
+        tile.setGravity(Gravity.CENTER);
+        tile.setMinimumHeight(dp(104));
+        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
+        pressable(tile, stroked(Palette.CARD, 18));
+        tile.addView(icon(Icons.POWER, on ? Palette.GREEN : Palette.RED),
+                new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView text = text(on ? "Включить ПК" : "Выключить ПК", 14, Palette.TEXT, true);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, dp(8), 0, 0);
+        tile.addView(text);
+        tile.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (on) {
+                    wake();
+                } else {
+                    askShutdown();
+                }
+            }
+        });
+        return tile;
+    }
+
+    // ---------- питание ПК ----------
+
+    private void wake() {
+        new Thread() {
+            public void run() {
+                final String problem = Wake.send(prefs);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isDestroyed()) {
+                            return;
+                        }
+                        if (problem.isEmpty()) {
+                            wokenAt = System.currentTimeMillis();
+                            wakingUntil = wokenAt + 240000;
+                            setOnline(false);
+                        }
+                        notice(problem.isEmpty()
+                                ? "Сигнал включения отправлен. Загрузка и подключение займут 1–2 минуты." : problem);
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void askShutdown() {
+        new AlertDialog.Builder(this)
+                .setTitle("Выключить компьютер?")
+                .setMessage("Все программы закроются принудительно, несохранённое пропадёт.")
+                .setNegativeButton("Нет", null)
+                .setPositiveButton("Выключить", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        power("shutdown");
+                    }
+                })
+                .show();
+    }
+
+    private void power(final String action) {
+        new Thread() {
+            public void run() {
+                String problem = "";
+                int delay = 0;
+                try {
+                    Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+                    Api.Reply reply = api.send("POST", "/api/power", "{\"action\":\"" + action + "\"}");
+                    JSONObject data = reply.body.startsWith("{") ? new JSONObject(reply.body) : new JSONObject();
+                    if (reply.status == 200) {
+                        delay = data.optInt("delay");
+                    } else {
+                        problem = data.optString("detail", "Сервер ответил " + reply.status + ".");
+                    }
+                } catch (Exception e) {
+                    problem = "Нет связи с компьютером: " + e.getMessage();
+                }
+                final String text = problem;
+                final int seconds = delay;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isDestroyed()) {
+                            return;
+                        }
+                        if (!text.isEmpty()) {
+                            notice(text);
+                        } else if (action.equals("shutdown")) {
+                            shutdownPlanned(seconds);
+                        } else {
+                            notice("Выключение отменено.");
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void shutdownPlanned(int seconds) {
+        new AlertDialog.Builder(this)
+                .setMessage("ПК выключится через " + seconds + " секунд.")
+                .setNegativeButton("Отменить выключение", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        power("cancel");
+                    }
+                })
+                .setPositiveButton("ОК", null)
+                .show();
+    }
+
+    private void notice(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+    }
+
+    private TextView metric(LinearLayout parent, int kind, int color, String label) {
+        LinearLayout line = row();
+        line.setPadding(0, dp(6), 0, dp(6));
+        line.addView(icon(kind, color), new LinearLayout.LayoutParams(dp(22), dp(22)));
+        TextView name = text(label, 15, 0xFFD5DDEE, false);
+        name.setPadding(dp(10), 0, dp(6), 0);
+        line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = text("—", 14, Palette.TEXT, true);
+        value.setGravity(Gravity.CENTER);
+        value.setMinWidth(dp(48));
+        value.setPadding(dp(8), dp(4), dp(8), dp(4));
+        value.setBackground(rounded(Palette.CARD_HI, 8));
+        line.addView(value);
+        parent.addView(line);
+        return value;
+    }
+
+    private View buildFiles() {
+        LinearLayout box = column();
+        box.setPadding(dp(18), dp(18), dp(18), dp(24));
+        LinearLayout head = row();
+        head.addView(pageTitle("Файлы", "Файлы, которые Джарвис прислал с ПК"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        box.addView(head);
+        filesList = column();
+        box.addView(filesList, spaced(-1, 8));
+        return scrolling(box);
+    }
+
+    private View buildTasks() {
+        LinearLayout box = column();
+        box.setPadding(dp(18), dp(18), dp(18), dp(24));
+        LinearLayout head = row();
+        head.addView(pageTitle("Задачи", "Напоминания с компьютера"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        ImageView plus = iconButton(Icons.PLUS, Palette.TEXT, new View.OnClickListener() {
+            public void onClick(View v) {
+                remind();
+            }
+        });
+        plus.setBackground(oval(Palette.ACCENT));
+        head.addView(plus, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        box.addView(head);
+        tasksList = column();
+        box.addView(tasksList, spaced(-1, 8));
+        return scrolling(box);
+    }
+
+    private View buildChat() {
+        LinearLayout page = column();
+
+        LinearLayout head = row();
+        head.setPadding(dp(6), dp(8), dp(6), dp(8));
+        head.addView(iconButton(Icons.BACK, Palette.TEXT, new View.OnClickListener() {
+            public void onClick(View v) {
+                onBackPressed();
+            }
+        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        head.addView(avatar(), new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout who = column();
+        who.setPadding(dp(10), 0, 0, 0);
+        who.addView(text("Чат с Джарвисом", 17, Palette.TEXT, true));
+        LinearLayout line = row();
+        chatDot = new View(this);
+        line.addView(chatDot, new LinearLayout.LayoutParams(dp(7), dp(7)));
+        chatOnline = text("", 12, Palette.MUTED, false);
+        chatOnline.setPadding(dp(5), 0, 0, 0);
+        line.addView(chatOnline);
+        who.addView(line);
+        head.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        head.addView(iconButton(Icons.MORE, Palette.TEXT, new View.OnClickListener() {
+            public void onClick(View v) {
+                chatMenu();
+            }
+        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        page.addView(head);
+        View divider = new View(this);
+        divider.setBackgroundColor(Palette.STROKE);
+        page.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+
+        feed = column();
+        feed.setPadding(dp(14), dp(6), dp(14), dp(14));
+        scroll = new ScrollView(this);
+        scroll.addView(feed);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        status = text("", 13, Palette.MUTED, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(16), dp(4), dp(16), dp(2));
+        page.addView(status);
+
+        LinearLayout composer = new LinearLayout(this);
+        composer.setGravity(Gravity.BOTTOM);
+        composer.setPadding(dp(12), dp(8), dp(12), dp(14));
+        LinearLayout field = row();
+        field.setPadding(dp(18), 0, dp(2), 0);
+        field.setBackground(stroked(Palette.CARD, 24));
+        input = new EditText(this);
+        input.setHint("Написать сообщение…");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setMaxLines(5);
+        input.setTextSize(15);
+        input.setTextColor(Palette.TEXT);
+        input.setHintTextColor(Palette.MUTED);
+        input.setBackground(null);
+        input.setPadding(0, dp(12), 0, dp(12));
+        field.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        mic = iconButton(Icons.MIC, Palette.MUTED, new View.OnClickListener() {
+            public void onClick(View v) {
+                if (recorder == null) {
+                    startRecording();
+                } else {
+                    stopRecording(true);
+                }
+            }
+        });
+        mic.setContentDescription("Записать голос");
+        field.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        composer.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
+        sendButton = icon(Icons.SEND, Palette.TEXT);
+        sendButton.setPadding(dp(13), dp(13), dp(11), dp(13));
+        pressable(sendButton, oval(Palette.ACCENT));
+        sendButton.setContentDescription("Отправить");
+        sendButton.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                sendText();
+            }
+        });
+        LinearLayout.LayoutParams send = new LinearLayout.LayoutParams(dp(48), dp(48));
+        send.leftMargin = dp(8);
+        composer.addView(sendButton, send);
+        page.addView(composer);
+        return page;
+    }
+
+    // ---------- элементы интерфейса ----------
+
+    private void settings() {
+        startActivity(new Intent(this, SettingsActivity.class));
+    }
+
+    private void ready() {
+        busy = false;
+        enable(mic, true);
+        mic.setImageDrawable(new Icons(Icons.MIC, Palette.MUTED));
+        enable(sendButton, true);
+        setStatus("Готов");
+    }
+
+    private void setStatus(String text) {
+        status.setText(text);
+        status.setVisibility(text.isEmpty() || text.equals("Готов") ? View.GONE : View.VISIBLE);
+    }
+
+    private void enable(View view, boolean on) {
+        view.setEnabled(on);
+        view.setAlpha(on ? 1f : 0.45f);
+    }
+
+    private void error(String text) {
+        errors.add(text);
+        bubble(text, false, Palette.ERROR_BUBBLE);
+    }
+
+    private void bubble(String text, boolean mine, int color) {
+        TextView view = text(text, 15, Palette.TEXT, false);
+        view.setTextIsSelectable(true);
+        view.setLineSpacing(dp(2), 1f);
+        view.setPadding(dp(14), dp(10), dp(14), dp(10));
+        view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 74 / 100);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        float r = dp(18);
+        float s = dp(5);
+        shape.setCornerRadii(mine ? new float[] {r, r, s, s, r, r, r, r} : new float[] {s, s, r, r, r, r, r, r});
+        view.setBackground(shape);
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(mine ? Gravity.END : Gravity.START | Gravity.TOP);
+        if (!mine) {
+            LinearLayout.LayoutParams face = new LinearLayout.LayoutParams(dp(32), dp(32));
+            face.rightMargin = dp(8);
+            line.addView(avatar(), face);
+        }
+        line.addView(view);
+        feed.addView(line, spaced(-1, 10));
+        scrollDown();
+    }
+
+    /** Кнопки под сообщением — с отступом под аватар. */
+    private void add(View view) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.leftMargin = dp(40);
+        params.topMargin = dp(6);
+        feed.addView(view, params);
+        scrollDown();
+    }
+
+    private void scrollDown() {
+        scroll.post(new Runnable() {
+            public void run() {
+                scroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    private TextView pill(String label, boolean primary, View.OnClickListener listener) {
+        TextView view = text(label, 14, Palette.TEXT, true);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 60 / 100);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(16), dp(9), dp(16), dp(9));
+        GradientDrawable shape = rounded(primary ? Palette.ACCENT : Palette.CARD_HI, 20);
+        if (!primary) {
+            shape.setStroke(dp(1), Palette.STROKE);
+        }
+        pressable(view, shape);
+        view.setOnClickListener(listener);
+        return view;
+    }
+
+    /** Строка списка: иконка, заголовок и подпись; кнопку добавляет вызывающий. */
+    private LinearLayout listItem(int kind, int color, String title, String note) {
+        LinearLayout item = row();
+        item.setPadding(dp(14), dp(14), dp(14), dp(14));
+        item.setBackground(stroked(Palette.CARD, 16));
+        ImageView image = icon(kind, color);
+        image.setPadding(dp(9), dp(9), dp(9), dp(9));
+        image.setBackground(rounded(Palette.CARD_HI, 12));
+        item.addView(image, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout words = column();
+        words.setPadding(dp(12), 0, dp(10), 0);
+        TextView name = text(title, 15, Palette.TEXT, true);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(name);
+        TextView small = text(note, 13, Palette.MUTED, false);
+        small.setPadding(0, dp(2), 0, 0);
+        words.addView(small);
+        item.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        return item;
+    }
+
+    private View empty(int kind, String title, String body, String action, View.OnClickListener listener) {
+        LinearLayout box = column();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(22), dp(28), dp(22), dp(24));
+        box.setBackground(stroked(Palette.CARD, 20));
+        ImageView image = icon(kind, Palette.ACCENT_SOFT);
+        image.setPadding(dp(14), dp(14), dp(14), dp(14));
+        image.setBackground(oval(Palette.CARD_HI));
+        box.addView(image, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        TextView head = text(title, 17, Palette.TEXT, true);
+        head.setPadding(0, dp(14), 0, dp(6));
+        box.addView(head);
+        TextView words = text(body, 14, Palette.MUTED, false);
+        words.setGravity(Gravity.CENTER);
+        box.addView(words);
+        box.addView(pill(action, true, listener), spaced(-2, 16));
+        return box;
+    }
+
+    private View pageTitle(String title, String note) {
+        LinearLayout box = column();
+        box.addView(text(title, 25, Palette.TEXT, true));
+        TextView small = text(note, 14, Palette.MUTED, false);
+        small.setPadding(0, dp(2), 0, 0);
+        box.addView(small);
+        return box;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(stroked(Palette.CARD, 22));
+        return card;
+    }
+
+    private ImageView avatar() {
+        ImageView face = new ImageView(this);
+        face.setImageDrawable(new Icons(Icons.ROBOT, 0));
+        face.setBackground(oval(Palette.CARD_HI));
+        int pad = dp(3);
+        face.setPadding(pad, pad, pad, pad);
+        return face;
+    }
+
+    private ImageView icon(int kind, int color) {
+        ImageView image = new ImageView(this);
+        image.setImageDrawable(new Icons(kind, color));
+        return image;
+    }
+
+    private ImageView iconButton(int kind, int color, View.OnClickListener listener) {
+        ImageView image = icon(kind, color);
+        image.setPadding(dp(10), dp(10), dp(10), dp(10));
+        image.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, null));
+        image.setOnClickListener(listener);
+        return image;
+    }
+
+    private void pressable(View view, Drawable shape) {
+        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null));
+        view.setClickable(true);
+    }
+
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    private GradientDrawable stroked(int color, int radius) {
+        GradientDrawable shape = rounded(color, radius);
+        shape.setStroke(dp(1), Palette.STROKE);
+        return shape;
+    }
+
+    private static GradientDrawable oval(int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setShape(GradientDrawable.OVAL);
+        shape.setColor(color);
+        return shape;
+    }
+
+    private TextView text(String value, float sp, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sp);
+        view.setTextColor(color);
+        if (bold) {
+            view.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        return view;
+    }
+
+    private View scrolling(View content) {
+        ScrollView view = new ScrollView(this);
+        view.setFillViewport(true);
+        view.addView(content);
+        return view;
+    }
+
+    /** Параметры с отступом сверху; width -1 — на всю ширину, -2 — по содержимому. */
+    private LinearLayout.LayoutParams spaced(int width, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, -2);
+        params.topMargin = dp(top);
+        return params;
+    }
+
+    private LinearLayout.LayoutParams cell(boolean left) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        if (left) {
+            params.rightMargin = dp(6);
+        } else {
+            params.leftMargin = dp(6);
+        }
+        return params;
+    }
+
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code != ASK_MIC) {
+            return;
+        }
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startRecording();
+        } else {
+            error("Без доступа к микрофону голос не записать. Разрешите его в настройках приложения.");
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        handler.removeCallbacks(poll);
+        stopRecording(false); // в фоне микрофон не слушаем
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        tts.shutdown();
+        super.onDestroy();
+    }
+}

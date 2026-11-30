@@ -1,0 +1,170 @@
+"""Список инструментов: что видит модель и какие правила действуют.
+Новый инструмент = функция в модуле tools/ и одна запись Tool здесь."""
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+from assistant.core import command
+from assistant.core.tool import FLAG, ID, NUMBER, TEXT, Args, Tool, always, choice
+from assistant.storage.notes import NoteStore, ReminderStore
+from assistant.tools import web
+from assistant.tools.apps import SEARCH_ENGINES, AppCatalog, AppTools
+from assistant.tools.download import DownloadTool
+from assistant.tools.fileops import FileOps
+from assistant.tools.files import FileTools
+from assistant.tools.hardware import HardwareTool
+from assistant.tools.info import WeatherTool, get_time
+from assistant.tools.volume import set_volume
+from assistant.tools.windows import ALLOWED_KEYS, KeyboardTools, WindowTools
+
+
+def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
+               hardware: HardwareTool) -> list[Tool]:
+    """Доступны всегда."""
+    return [
+        Tool("get_time", "Точные дата, время и день недели на компьютере", get_time, safe=True),
+        Tool("get_weather", "Погода сейчас и на 3 дня, либо на дату ГГГГ-ММ-ДД (прогноз до 16 дней)",
+             weather.get_weather,
+             {"city": {"type": "string", "description": "город в именительном падеже"}, "date": TEXT}, safe=True),
+        Tool("web_search", "Поиск в интернете; news=true для новостей. Нужную дату впиши в query",
+             web.web_search, {"query": TEXT, "news": FLAG, "period": choice("d", "w", "m", "y")}, ("query",),
+             untrusted=True, safe=True, found_urls=web.found_urls),
+        # Ходит в сеть по адресу от модели, поэтому под переключателем «Браузер».
+        Tool("read_page", "Прочитать текст и ссылки веб-страницы", web.read_page, {"url": TEXT}, ("url",),
+             permission="browser", untrusted=True, opens_url=True, title="Прочитать страницу",
+             render=_render_page),
+        Tool("add_note", "Создать заметку", notes.add_note, {"text": TEXT}, ("text",), title="Создать заметку"),
+        Tool("find_notes", "Найти заметки (без query — все)", notes.find_notes, {"query": TEXT},
+             private=True, safe=True),
+        Tool("delete_note", "Удалить заметку по номеру", notes.delete_note, {"note_id": ID}, ("note_id",),
+             title="Удалить заметку"),
+        Tool("add_reminder", "Напоминание: либо when (местное время ГГГГ-ММ-ДДTЧЧ:ММ), либо in_minutes",
+             reminders.add_reminder, {"text": TEXT, "when": TEXT, "in_minutes": NUMBER}, ("text",),
+             title="Поставить напоминание"),
+        Tool("list_reminders", "Активные напоминания", reminders.list_reminders, private=True, safe=True),
+        Tool("cancel_reminder", "Отменить напоминание по номеру", reminders.cancel_reminder,
+             {"reminder_id": ID}, ("reminder_id",), title="Отменить напоминание"),
+        Tool("get_pc_status", "Реальные температуры и загрузка процессора, видеокарты, памяти и дисков этого ПК",
+             hardware.get_pc_status, safe=True),
+    ]
+
+
+def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard: KeyboardTools, files: FileTools,
+             fileops: FileOps, downloader: DownloadTool) -> list[Tool]:
+    """Только если есть config.json."""
+
+    def check_input(args: Args) -> None:  # не предлагать кнопку для запрещённого
+        keyboard.check(args.get("name", ""), args.get("text"), args.get("keys"))
+
+    def freeze_window(args: Args) -> Args:  # закроется именно то окно, которое показано на кнопке
+        return {**args, "title": windows.resolve(args.get("title", "")), "exact": True}
+
+    def closes_foreign_window(args: Args) -> bool:  # окна разрешённых программ закрываются как close_app
+        return args.get("action") == "close" and not windows.belongs_to_allowed(args.get("title", ""))
+
+    def app(args: Args) -> list[list[str]]:
+        return [catalog.titles(args.get("name", ""))]
+
+    def check_app(args: Args) -> None:
+        catalog.get(args.get("name", ""))
+
+    return [
+        Tool("open_url", "Открыть страницу в основном браузере", apps.open_url, {"url": TEXT}, ("url",),
+             permission="browser", opens_url=True, title="Открыть страницу"),
+        Tool("browser_search", "Показать результаты поиска в браузере пользователя", apps.browser_search,
+             {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",),
+             permission="browser", title="Открыть поиск в браузере"),
+        Tool("open_app", "Запустить разрешённую программу или игру", apps.open_app, {"name": TEXT}, ("name",),
+             permission="apps", verbs=command.OPEN, targets=app, check=check_app, title="Запустить"),
+        Tool("close_app", "Закрыть разрешённую программу или игру", apps.close_app, {"name": TEXT}, ("name",),
+             permission="apps", verbs=command.CLOSE, targets=app, check=check_app, title="Закрыть программу"),
+        Tool("focus_app", "Вывести окно программы на передний план", windows.focus_app, {"name": TEXT}, ("name",),
+             permission="apps", verbs=command.FOCUS, targets=app, check=check_app, title="Переключиться на"),
+        Tool("type_text", "Вставить текст в активное поле программы; press_enter=true отправляет",
+             keyboard.type_text, {"name": TEXT, "text": TEXT, "press_enter": FLAG}, ("name", "text"),
+             permission="apps", confirm=always, check=check_input, describe=_describe_typing),
+        Tool("press_keys", "Нажать клавиши по очереди в окне программы", keyboard.press_keys,
+             {"name": TEXT, "keys": {"type": "array", "items": choice(*ALLOWED_KEYS)}}, ("name", "keys"),
+             permission="apps", confirm=always, check=check_input, title="Нажать клавиши"),
+        Tool("find_files", "Найти файлы по словам из имени", files.find_files, {"query": TEXT}, ("query",),
+             permission="files", untrusted=True, private=True, safe=True),
+        Tool("read_file", "Прочитать документ по пути из find_files", files.read_file, {"path": TEXT}, ("path",),
+             permission="files", untrusted=True, private=True, safe=True),
+        Tool("send_file", "Отправить файл пользователю", files.send_file, {"path": TEXT}, ("path",),
+             permission="files", confirm=always, title="Отправить файл", gives_file=True,
+             render=lambda file: f"Файл готов: {file['name']}"),
+        *_file_changes(fileops),
+        Tool("download_file", "Скачать файл по прямой ссылке https из белого списка пользователя; folder — папка "
+             "пользователя (без неё — папка загрузок)", downloader.download_file, {"url": TEXT, "folder": TEXT},
+             ("url",), permission="files", also_needs="browser", untrusted=True, opens_url=True,
+             verbs=command.DOWNLOAD, targets=lambda args: [[args.get("url", "")]], title="Скачать",
+             check=lambda args: downloader.check_source(args.get("url", "")),
+             render=lambda result: result["message"]),
+        Tool("list_windows", "Список открытых окон", windows.list_windows,
+             permission="apps", untrusted=True, private=True, safe=True),
+        Tool("window_action", "Действие с окном по части заголовка", windows.window_action,
+             {"title": TEXT, "action": choice("focus", "minimize", "maximize", "restore", "close")},
+             ("title", "action"), permission="apps", untrusted=True, private=True,
+             verbs=command.WINDOW, targets=lambda args: [[args.get("title", "")]],
+             confirm=closes_foreign_window, freeze=freeze_window, freezes=lambda args: args.get("action") == "close",
+             describe=lambda args: f"Окно «{args.get('title')}»: {args.get('action')}"),
+        Tool("set_volume", "Узнать или изменить громкость (0-100) и выключение звука", set_volume,
+             {"level": ID, "mute": FLAG}, permission="apps", title="Изменить громкость"),
+    ]
+
+
+def _file_changes(fileops: FileOps) -> list[Tool]:
+    """Изменения в папках пользователя: путь полный либо имя внутри первой папки."""
+
+    def tool(name: str, about: str, function: Callable[..., str], verbs: tuple[str, ...], title: str,
+             *more: str, also_needs: str = "", **props) -> Tool:
+        return Tool(name, about, function, {"path": TEXT, **props}, ("path", *more), permission="files",
+                    also_needs=also_needs, verbs=verbs, targets=_file_names, check=fileops.check_paths,
+                    describe=lambda args: _describe_file(title, args))
+
+    return [
+        # Открытие файла запускает программу, поэтому нужны оба переключателя.
+        tool("open_file", "Открыть файл программой по умолчанию или папку в Проводнике", fileops.open_file,
+             command.OPEN, "Открыть", also_needs="apps"),
+        tool("write_file", "Записать текст в файл .txt, .md, .csv или .log: create — новый файл, append — дописать "
+             "в конец, replace — заменить содержимое", fileops.write_file, command.WRITE, "Записать в файл",
+             "text", text=TEXT, mode=choice("create", "append", "replace")),
+        tool("make_folder", "Создать папку", fileops.make_folder, command.FOLDER, "Создать папку"),
+        tool("copy_file", "Скопировать файл; target — папка или новое имя", fileops.copy_file, command.COPY,
+             "Скопировать файл", "target", target=TEXT),
+        tool("move_file", "Переместить или переименовать файл; target — папка или новое имя", fileops.move_file,
+             command.MOVE, "Переместить файл", "target", target=TEXT),
+        tool("delete_file", "Удалить файл в корзину", fileops.delete_file, command.DELETE, "Удалить в корзину"),
+    ]
+
+
+def _describe_file(title: str, args: Args) -> str:
+    text = f"{title}: {args.get('path')}"
+    if "target" in args:
+        text += f" → {args['target']}"
+    if "text" in args:
+        text += f" ({args.get('mode', 'create')})\n{str(args['text'])[:500]}"
+    return text
+
+
+def _file_names(args: Args) -> list[list[str]]:
+    """Что должно прозвучать в команде: имя файла и, если есть, куда он попадёт."""
+    source = os.path.basename(str(args.get("path", "")).rstrip("\\/"))
+    targets = [[source, os.path.splitext(source)[0]]]
+    if "target" in args:
+        target = str(args["target"]).rstrip("\\/")
+        name = os.path.basename(target)
+        if name.lower() == source.lower():  # «перенеси план в Архив»: важна папка, имя прежнее
+            name = os.path.basename(os.path.dirname(target))
+        targets.append([name, os.path.splitext(name)[0]])
+    return targets
+
+
+def _render_page(page: dict[str, Any]) -> str:
+    return f"{page.get('title', '')}\n{page['text'][:1500]}"
+
+
+def _describe_typing(args: Args) -> str:
+    enter = " и нажать Enter (отправить)" if args.get("press_enter") else ""
+    return f"Ввести в «{args.get('name')}», в то место, что открыто сейчас{enter}:\n{args.get('text')}"

@@ -1,0 +1,21 @@
+google-genai==3.6.1
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
+python-dotenv==1.2.4
+ddgs==9.16.1
+# 6.2.1 не имеет готовой сборки для Windows + Python 3.14
+lxml==6.2.0
+pypdf==7.2.0
+python-docx==1.2.0
+pycaw==20260927; sys_platform == "win32"
+comtypes==1.5.0; sys_platform == "win32"
+psutil==7.2.2
+nvidia-ml-py==13.615.71
+vosk==0.3.41; sys_platform == "win32"
+sounddevice==0.5.6; sys_platform == "win32"
+pydantic==2.14.4
+httpx2==2.16.2
+# httpx нужен только тестам (fastapi.testclient)
+httpx==0.29.0

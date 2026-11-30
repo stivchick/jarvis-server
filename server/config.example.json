@@ -1,0 +1,18 @@
+{
+  "folders": ["~/Documents/Assistant"],
+  "downloads": {"allow": [], "folder": "", "max_mb": 500, "extra_types": []},
+  "apps": {
+    "браузер": {"aliases": ["хром", "chrome"], "command": "C:/Program Files/Google/Chrome/Application/chrome.exe", "process": "chrome.exe", "allow_input": true},
+    "steam": {"aliases": ["стим"], "command": "C:/Program Files (x86)/Steam/steam.exe", "process": "steam.exe", "force_close": true},
+    "discord": {"aliases": ["дискорд"], "command": "%LOCALAPPDATA%/Discord/Update.exe", "args": ["--processStart", "Discord.exe"], "process": "Discord.exe", "allow_input": true, "force_close": true},
+    "telegram": {"aliases": ["телеграм", "телега"], "command": "%APPDATA%/Telegram Desktop/Telegram.exe", "process": "Telegram.exe", "allow_input": true, "force_close": true},
+    "whatsapp": {"aliases": ["ватсап", "вацап"], "command": "whatsapp:", "process": ["WhatsApp.exe", "WhatsApp.Root.exe"], "allow_input": true, "force_close": true},
+    "counter-strike 2": {"aliases": ["кс", "кс2", "cs2"], "command": "steam://rungameid/730", "process": "cs2.exe"},
+    "apex legends": {"aliases": ["апекс"], "command": "steam://rungameid/1172470", "process": "r5apex_dx12.exe"},
+    "project zomboid": {"aliases": ["зомбоид"], "command": "steam://rungameid/108600", "process": "ProjectZomboid64.exe"},
+    "path of exile": {"aliases": ["пое"], "command": "steam://rungameid/238960", "process": "PathOfExileSteam.exe"},
+    "блокнот": {"command": "notepad.exe", "process": "notepad.exe", "allow_input": true},
+    "калькулятор": {"command": "calc.exe", "process": "CalculatorApp.exe"},
+    "paint": {"command": "mspaint.exe", "process": "mspaint.exe"}
+  }
+}

@@ -39,10 +39,12 @@ import httpx2
 import psutil
 from fastapi.testclient import TestClient
 from google.genai import types
+from youtube_transcript_api import _errors as yt_errors
 
 import main
 from assistant.config import AppSpec, PcConfig
 from assistant.core.agent import Agent
+from assistant.core.command import Command
 from assistant.core.pending import PendingAction
 from assistant.core.policy import Policy, Trust
 from assistant.errors import ToolError
@@ -51,7 +53,7 @@ from assistant.storage import notes as notes_module
 from assistant.storage.db import Database
 from assistant.storage.notes import AHEAD, ReminderStore
 from assistant.tools import files as file_tools
-from assistant.tools import hardware, info, web, win32
+from assistant.tools import hardware, info, web, win32, youtube
 from assistant.tools.apps import AppCatalog
 from assistant.tools.windows import WindowTools
 
@@ -101,6 +103,82 @@ class SafetyTests(unittest.TestCase):
         for url in ("file:///C:/x", "javascript:alert(1)", "C:/Windows"):
             with self.assertRaises(ToolError):
                 PC.apps.open_url(url)
+
+
+class YouTubeTests(unittest.TestCase):
+    """Сеть подменена: настоящий YouTube тесты не трогают."""
+
+    ID = "abcDEF12_-x"
+    URL = f"https://www.youtube.com/watch?v={ID}"
+
+    def setUp(self):
+        youtube._cache.clear()
+
+    def api(self, *texts, error=None):
+        track = Mock(language_code="ru", is_generated=True)
+        track.fetch.return_value = [Mock(text=text) for text in texts]
+        api = Mock()
+        api.return_value.list.return_value.find_transcript.return_value = track
+        api.return_value.list.side_effect = error
+        return patch.object(youtube, "YouTubeTranscriptApi", api)
+
+    def test_links(self):
+        for url in (self.URL, f"https://youtu.be/{self.ID}?si=1", f"https://m.youtube.com/shorts/{self.ID}",
+                    f"http://youtube.com/live/{self.ID}", f"https://www.youtube.com/embed/{self.ID}"):
+            self.assertEqual(youtube.video_id(url), self.ID, url)
+        for url in ("", self.ID, f"youtu.be/{self.ID}", f"https://evil.com/watch?v={self.ID}",
+                    f"https://youtube.com.evil.com/watch?v={self.ID}", f"https://youtube.com@evil.com/{self.ID}",
+                    "https://youtu.be/short", "https://www.youtube.com/playlist?list=x", "file:///C:/x", "https://[x"):
+            with self.assertRaises(ToolError, msg=url):
+                youtube.video_id(url)
+
+    def test_long_text_comes_in_parts(self):
+        words = [f"слово{i}" for i in range(4000)]
+        with self.api(*words) as api:
+            first = youtube.youtube_transcript(self.URL)
+            texts = [youtube.youtube_transcript(self.URL, n)["text"] for n in range(1, first["parts"] + 1)]
+            for bad in (0, first["parts"] + 1):
+                with self.assertRaisesRegex(ToolError, "частей"):
+                    youtube.youtube_transcript(self.URL, bad)
+            api.assert_called_once()  # части не стоят новых запросов
+        self.assertGreater(first["parts"], 1)
+        self.assertTrue(all(len(text) <= youtube.MAX_PART_CHARS for text in texts))
+        self.assertEqual(" ".join(texts).split(), words)
+        self.assertEqual([len(p) for p in youtube._split("a" * 25000)], [12000, 12000, 1000])
+
+    def test_refusals_are_honest(self):
+        for error, expected in ((yt_errors.TranscriptsDisabled(self.ID), "нет субтитров"),
+                                (yt_errors.IpBlocked(self.ID), "YouTube отказал"),
+                                (yt_errors.AgeRestricted(self.ID), "возрастное"),
+                                (yt_errors.VideoUnavailable(self.ID), "недоступно"),
+                                (youtube.requests.ConnectTimeout("x"), "не отвечает"),
+                                (ValueError("x"), "Не удалось получить субтитры")):
+            with self.api(error=error), self.assertRaisesRegex(ToolError, expected):
+                youtube.youtube_transcript(self.URL)
+        with self.api(" ", ""), self.assertRaisesRegex(ToolError, "нет субтитров"):
+            youtube.youtube_transcript(self.URL)
+        self.assertEqual(youtube._cache, {})
+
+    def test_timeout(self):
+        with patch.object(youtube.requests.Session, "request") as request:
+            youtube._Session().get("https://www.youtube.com/")
+        self.assertEqual(request.call_args.kwargs["timeout"], youtube.TIMEOUT)
+
+    def test_button_rules(self):
+        tool = AGENT.tools["youtube_transcript"]
+        self.assertEqual((tool.untrusted, tool.permission, tool.opens_url), (True, "browser", True))
+
+        def needs(url, said, trust, part=1):
+            return Policy.needs_confirmation(tool, {"url": url, "part": part}, trust, Command(said))
+
+        self.assertFalse(needs(self.URL, "что тут", Trust()))
+        for said in (f"перескажи {self.URL}", f"о чём это видео {self.URL}"):
+            self.assertFalse(needs(self.URL, said, Trust(tainted=True), part=2), said)
+        other = "https://youtu.be/zzzzzzzzzzz"  # адрес из самих субтитров
+        self.assertTrue(needs(other, f"перескажи {self.URL}", Trust(tainted=True)))
+        self.assertTrue(needs(self.URL + "&x=secret", f"перескажи {self.URL}", Trust(tainted=True)))
+        self.assertTrue(needs(self.URL, f"не пересказывай {self.URL}", Trust(tainted=True)))
+        self.assertTrue(needs(other, "перескажи", Trust(private=True)))
 
 
 def stamp(text):

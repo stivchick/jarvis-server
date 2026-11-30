@@ -7,6 +7,8 @@ python-dotenv==1.2.4
 ddgs==9.16.1
 # 6.2.1 не имеет готовой сборки для Windows + Python 3.14
 lxml==6.2.0
+# субтитры YouTube для пересказа; само видео не скачивается
+youtube-transcript-api==1.2.5
 pypdf==7.2.0
 python-docx==1.2.0
 pycaw==20260927; sys_platform == "win32"

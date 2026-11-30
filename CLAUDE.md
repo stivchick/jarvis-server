@@ -34,7 +34,7 @@ assistant/
     conversation.py  история чата, блокировки, голосовая команда
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
-                     download (белый список), info, web, hardware, volume
+                     download (белый список), info, web, youtube (только субтитры), hardware, volume
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
                      scheduler, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions

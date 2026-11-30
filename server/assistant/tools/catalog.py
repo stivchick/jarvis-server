@@ -17,6 +17,7 @@ from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool, get_time
 from assistant.tools.volume import set_volume
 from assistant.tools.windows import ALLOWED_KEYS, KeyboardTools, WindowTools
+from assistant.tools.youtube import video_id, youtube_transcript
 
 
 def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
@@ -35,6 +36,14 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
         Tool("read_page", "Прочитать текст и ссылки веб-страницы", web.read_page, {"url": TEXT}, ("url",),
              permission="browser", untrusted=True, opens_url=True, title="Прочитать страницу",
              render=_render_page, journal=("url",)),
+        Tool("youtube_transcript", "Субтитры видео YouTube по ссылке, чтобы пересказать его. url — ссылка ровно так, "
+             "как она дана. Длинный текст разбит на части: part — номер, с 1, всего частей — parts. Для пересказа "
+             "всего видео после первой части запроси все остальные сразу, одним ответом; прочитал не все — так и "
+             "скажи. Если инструмент отказал, назови причину и не пересказывай по памяти, названию или поиску",
+             youtube_transcript, {"url": TEXT, "part": ID}, ("url",), permission="browser", untrusted=True,
+             opens_url=True, verbs=command.RETELL, targets=lambda args: [[args.get("url", "")]],
+             check=lambda args: video_id(args.get("url", "")), title="Прочитать субтитры YouTube",
+             render=_render_transcript, journal=("url", "part")),
         Tool("add_note", "Создать заметку", notes.add_note, {"text": TEXT}, ("text",), title="Создать заметку"),
         Tool("find_notes", "Найти заметки (без query — все)", notes.find_notes, {"query": TEXT},
              private=True, safe=True),
@@ -182,6 +191,10 @@ def _describe_reminder(args: Args) -> str:
 
 def _render_page(page: dict[str, Any]) -> str:
     return f"{page.get('title', '')}\n{page['text'][:1500]}"
+
+
+def _render_transcript(result: dict[str, Any]) -> str:
+    return f"Субтитры, часть {result['part']} из {result['parts']}:\n{result['text'][:1500]}"
 
 
 def _describe_typing(args: Args) -> str:

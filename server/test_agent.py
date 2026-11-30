@@ -215,7 +215,7 @@ class VoiceAndTunnelTests(unittest.TestCase):
             self.assertEqual(TestClient(main.app).get(path).status_code, 404)
 
     def test_parallel_requests_keep_untrusted_mark(self):
-        async def run(self, generate, contents, system, trust, chat=""):
+        async def run(self, generate, contents, system, trust, chat="", log_to=None):
             if contents[-1].parts[0].text == "медленный":
                 await asyncio.sleep(0.05)
             else:

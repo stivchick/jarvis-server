@@ -61,6 +61,11 @@ class Tool:
     render: Callable[[Any], str] = str                # текст результата после кнопки
     gives_file: bool = False                          # результат — ссылка на файл
 
+    # Журнал действий: какие аргументы увидит модель в следующих сообщениях. Только пути, имена и параметры:
+    # не тексты, не запросы и не заголовки окон. По умолчанию — только название инструмента и итог.
+    journal: tuple[str, ...] = ()
+    unfinished: Callable[[Any], bool] = _never        # по результату: действие начато, но ещё идёт
+
     def declaration(self) -> types.FunctionDeclaration:
         return types.FunctionDeclaration(
             name=self.name, description=self.about,

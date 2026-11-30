@@ -7,6 +7,7 @@ from typing import Any
 
 from google.genai import types
 
+from assistant.core import journal
 from assistant.core.agent import Agent
 from assistant.core.policy import Trust
 from assistant.services.gemini import GeminiClient
@@ -38,6 +39,21 @@ def _content(role: str, text: str) -> types.Content:
     return types.Content(role="user" if role == "user" else "model", parts=[types.Part.from_text(text=text)])
 
 
+def _contents(history: list[tuple[str, str, list[journal.Entry]]]) -> list[types.Content]:
+    """Реплики и журнал действий. Журнал всегда от имени модели: Command берёт только слова пользователя."""
+    contents: list[types.Content] = []
+    for role, text, actions in history:
+        contents.append(_content(role, text))
+        if not actions:
+            continue
+        note = journal.render(actions)
+        if contents[-1].role == "model":
+            contents[-1].parts.append(types.Part.from_text(text=note))
+        else:
+            contents.append(_content("assistant", note))
+    return contents
+
+
 class Conversation:
     def __init__(self, agent: Agent, gemini: GeminiClient, chats: ChatStore, system_prompt: str,
                  history_limit: int) -> None:
@@ -62,24 +78,30 @@ class Conversation:
 
     async def _answer_in_chat(self, text: str, chat_id: str) -> tuple[str, list[dict[str, str]]]:
         history, trust = await asyncio.to_thread(self._open, chat_id)
-        contents = [*(_content(role, t) for role, t in history), _content("user", text)]
+        contents = [*_contents(history), _content("user", text)]
+        actions: list[journal.Entry] = []
         try:
-            reply, waiting = await self._run(contents, trust, chat_id)
+            reply, waiting = await self._run(contents, trust, chat_id, actions)
         finally:  # отметки о чужом тексте переживают перезапуск вместе с историей
             await asyncio.to_thread(self._chats.set_trust, chat_id, trust.dump())
-        await asyncio.to_thread(self._save, chat_id, text, reply, waiting)
+        await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions)
         return reply, waiting
 
-    async def _run(self, contents: list[types.Content], trust: Trust, chat_id: str):
-        return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id)
+    async def _run(self, contents: list[types.Content], trust: Trust, chat_id: str,
+                   actions: list[journal.Entry] | None = None):
+        return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions)
 
-    def _open(self, chat_id: str) -> tuple[list[tuple[str, str]], Trust]:
+    def _open(self, chat_id: str) -> tuple[list[tuple[str, str, list[journal.Entry]]], Trust]:
         self._chats.ensure(chat_id)
         return self._chats.history(chat_id, self._history_limit), Trust.load(self._chats.get_trust(chat_id))
 
-    def _save(self, chat_id: str, text: str, reply: str, waiting: list[dict[str, str]]) -> None:
+    def _save(self, chat_id: str, text: str, reply: str, waiting: list[dict[str, str]],
+              actions: list[journal.Entry]) -> None:
+        extra: dict[str, Any] = {"confirm": waiting} if waiting else {}
+        if actions:
+            extra["actions"] = actions
         self._chats.add(chat_id, "user", text)
-        self._chats.add(chat_id, "assistant", reply, {"confirm": waiting} if waiting else None)
+        self._chats.add(chat_id, "assistant", reply, extra)
 
     async def voice_command(self, wav: bytes) -> str:
         """Команда с микрофона ПК попадает в последний активный чат."""
@@ -91,7 +113,11 @@ class Conversation:
         return result["reply_text"] + (" Нужно подтверждение на экране." if result.get("confirm") else "")
 
     async def confirm(self, key: str, approve: bool) -> dict[str, Any]:
-        reply, files, chat = await self.agent.confirm(key, approve)
+        actions: list[journal.Entry] = []
+        reply, files, chat = await self.agent.confirm(key, approve, actions)
         if chat:
-            await asyncio.to_thread(self._chats.add, chat, "note", reply, {"files": files} if files else None)
+            extra: dict[str, Any] = {"files": files} if files else {}
+            if actions:
+                extra["actions"] = actions
+            await asyncio.to_thread(self._chats.add, chat, "note", reply, extra)
         return {"reply_text": reply, "files": files}

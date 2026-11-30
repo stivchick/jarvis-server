@@ -48,7 +48,7 @@ class ChatStore:
         db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
-        """role: user, assistant или note (служебное, в контекст модели не идёт)."""
+        """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions)."""
         with self._db.connect() as db:
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
                 return  # чат успели удалить
@@ -62,15 +62,27 @@ class ChatStore:
                        "WHERE chat_id = ? ORDER BY id DESC LIMIT ?)", (chat_id, chat_id, MAX_MESSAGES))
 
     def messages(self, chat_id: str, limit: int = 60) -> list[dict[str, Any]]:
+        """Для клиентов: журнал действий (actions) им не отдаётся."""
+        return [{k: v for k, v in m.items() if k != "actions"} for m in self._rows(chat_id, limit)]
+
+    def _rows(self, chat_id: str, limit: int) -> list[dict[str, Any]]:
         with self._db.connect() as db:
             rows = db.execute("SELECT * FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
                               (chat_id, limit)).fetchall()
         return [{"id": r["id"], "role": r["role"], "text": r["text"], **json.loads(r["extra"])}
                 for r in reversed(rows)]
 
-    def history(self, chat_id: str, limit: int) -> list[tuple[str, str]]:
-        """Последние реплики для модели; всегда начинаются с пользователя."""
-        items = [(m["role"], m["text"]) for m in self.messages(chat_id, MAX_MESSAGES) if m["role"] != "note"]
+    def history(self, chat_id: str, limit: int) -> list[tuple[str, str, list[dict[str, Any]]]]:
+        """Последние реплики для модели с записями о действиях; всегда начинаются с пользователя.
+
+        Действия из note (итог кнопки) относятся к предыдущей реплике и в limit не считаются."""
+        items: list[tuple[str, str, list[dict[str, Any]]]] = []
+        for message in self._rows(chat_id, MAX_MESSAGES):
+            actions = message.get("actions", [])
+            if message["role"] != "note":
+                items.append((message["role"], message["text"], list(actions)))
+            elif items:
+                items[-1][2].extend(actions)
         items = items[-limit:] if limit > 0 else []
         while items and items[0][0] != "user":
             items.pop(0)

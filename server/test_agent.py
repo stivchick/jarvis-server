@@ -5,13 +5,16 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -44,6 +47,9 @@ from assistant.core.pending import PendingAction
 from assistant.core.policy import Policy, Trust
 from assistant.errors import ToolError
 from assistant.services import child_process, tunnel, wake
+from assistant.storage import notes as notes_module
+from assistant.storage.db import Database
+from assistant.storage.notes import AHEAD, ReminderStore
 from assistant.tools import files as file_tools
 from assistant.tools import hardware, info, web, win32
 from assistant.tools.apps import AppCatalog
@@ -95,6 +101,183 @@ class SafetyTests(unittest.TestCase):
         for url in ("file:///C:/x", "javascript:alert(1)", "C:/Windows"):
             with self.assertRaises(ToolError):
                 PC.apps.open_url(url)
+
+
+def stamp(text):
+    return datetime.fromisoformat(text).astimezone().timestamp()
+
+
+class RepeatTests(unittest.TestCase):
+    """Своя база и свои часы. 2026-03-02 — понедельник."""
+
+    def setUp(self):
+        self.path = Path(tempfile.mkdtemp(dir=TMP)) / "reminders.db"
+        self.store = ReminderStore(Database(self.path))
+        self.now = stamp("2026-03-02T08:00")
+        patcher = patch.object(notes_module, "time", Mock(time=lambda: self.now))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def go(self, when):
+        self.now = stamp(when)
+
+    def add(self, repeat, when="2026-03-02T09:00", text="зарядка"):
+        return self.store.add_reminder(text, when=when, repeat=repeat)
+
+    def days(self, items=None):
+        return [r["due"] for r in (self.store.occurrences() if items is None else items)]
+
+    def test_schedules(self):
+        for repeat, expected in (
+                ("daily", ["03-02", "03-03", "03-04", "03-05", "03-06", "03-07", "03-08"]),
+                ("weekdays", ["03-02", "03-03", "03-04", "03-05", "03-06", "03-09", "03-10"]),
+                ("weekly", ["03-02", "03-09", "03-16", "03-23", "03-30", "04-06", "04-13"])):
+            self.add(repeat)
+            items = self.store.occurrences()
+            self.assertEqual(self.days(items)[:AHEAD], [f"2026-{day} 09:00" for day in expected], repeat)
+            self.assertEqual({r["repeat"] for r in items}, {repeat})
+            self.assertEqual({r["series"] for r in items}, {items[0]["id"]})
+            self.assertEqual(len({r["id"] for r in items}), len(items))
+            self.assertEqual(self.store.occurrences(), items)  # повторный опрос ничего не добавляет
+            self.store.cancel_reminder(items[0]["id"])
+            self.assertEqual(self.store.occurrences(), [])
+
+    def test_first_time_is_moved_forward(self):
+        self.assertIn("2026-03-03 07:00", self.add("daily", "2026-03-02T07:00"))  # сегодня уже прошло
+        self.assertIn("2026-03-09 09:00", self.add("weekdays", "2026-03-07T09:00"))  # суббота
+        self.assertIn("2026-03-06 07:00", self.add("weekly", "2026-02-27T07:00"))
+        for bad in ({"repeat": "monthly", "when": "2026-03-02T09:00"}, {"repeat": "daily", "when": "9999-12-31T09:00"},
+                    {"repeat": "", "when": "2026-03-02T07:00"}):
+            with self.assertRaises(ToolError, msg=bad):
+                self.store.add_reminder("x", **bad)
+
+    def test_done_closes_only_current_occurrence(self):
+        self.add("daily")
+        self.go("2026-03-02T09:00:05")
+        current = self.store.due_reminders()[0]
+        self.assertEqual([r["id"] for r in self.store.take_new_due()], [current["id"]])
+        self.assertEqual(self.store.take_new_due(), [])
+        self.store.complete(current["id"])
+        self.store.complete(current["id"])  # то же «Готово» со второго устройства серию не трогает
+        self.assertEqual(self.store.due_reminders(), [])
+        self.assertEqual(self.days()[0], "2026-03-03 09:00")
+        self.assertEqual(len(self.store.occurrences()), AHEAD)
+        self.go("2026-03-03T09:00:05")
+        self.assertEqual(self.days(self.store.take_new_due()), ["2026-03-03 09:00"])
+        self.assertEqual(len(self.store.occurrences()), AHEAD + 1)
+
+    def test_new_occurrence_replaces_unmarked_one(self):
+        self.add("daily")
+        self.go("2026-03-02T10:00")
+        old = self.store.due_reminders()[0]
+        self.go("2026-03-03T10:00")
+        self.assertEqual(self.days(self.store.due_reminders()), ["2026-03-03 09:00"])
+        self.store.complete(old["id"])  # запоздалая кнопка не закрывает новое срабатывание
+        self.assertEqual(self.days(self.store.due_reminders()), ["2026-03-03 09:00"])
+
+    def test_missed_occurrences_do_not_pile_up(self):
+        self.add("daily")
+        self.add("weekdays", text="работа")
+        self.add("weekly", text="отчёт")
+        self.go("2026-04-05T12:00")  # воскресенье, компьютер был выключен больше месяца
+        due = {r["text"]: r["due"] for r in self.store.take_new_due()}
+        self.assertEqual(due, {"зарядка": "2026-04-05 09:00", "работа": "2026-04-03 09:00",
+                               "отчёт": "2026-03-30 09:00"})
+        self.assertEqual(len(self.store.occurrences()), 3 * (AHEAD + 1))
+        self.assertEqual([r["due"] for r in self.store.list_reminders()], sorted(due.values()))
+
+    def test_cancel_removes_series_by_any_number(self):
+        self.add("daily")
+        self.store.add_reminder("разовое", when="2026-03-20T09:00")
+        first = self.store.occurrences()[0]
+        self.go("2026-03-04T10:00")  # первое срабатывание давно заменено
+        self.assertIn("повторами", self.store.cancel_reminder(first["id"]))
+        self.assertEqual([r["text"] for r in self.store.occurrences()], ["разовое"])
+        self.go("2026-05-01T10:00")
+        self.assertEqual([r["text"] for r in self.store.occurrences()], ["разовое"])  # серия не воскресает
+        with self.assertRaises(ToolError):
+            self.store.cancel_reminder(first["id"])
+
+    def test_done_on_future_occurrence_is_old_clients_cancel(self):
+        self.add("daily")
+        self.go("2026-03-02T10:00")
+        self.store.complete(self.store.occurrences()[3]["id"])  # прежний телефон: «Отменить»
+        self.assertEqual(self.store.occurrences(), [])
+
+    def test_time_of_day_survives_nonexistent_local_time(self):
+        """Срабатывание, сдвинутое переводом часов, не меняет время следующих."""
+        self.assertEqual(notes_module._following(stamp("2026-03-29T03:30"), "daily", "02:30:00"),
+                         stamp("2026-03-30T02:30"))
+
+    def test_old_database_is_migrated(self):
+        path = self.path.with_name("old.db")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, "
+                       "due REAL, notified INTEGER DEFAULT 0, done INTEGER DEFAULT 0)")
+            db.executemany("INSERT INTO reminders (text, due, notified, done) VALUES (?, ?, ?, ?)",
+                           [("закрыто", self.now - 100, 1, 1), ("наступило", self.now - 50, 1, 0),
+                            ("позже", self.now + 3600, 0, 0)])
+        for _ in range(2):  # повторный запуск ничего не меняет
+            store = ReminderStore(Database(path))
+            items = store.occurrences()
+            self.assertEqual([(r["id"], r["text"], r["repeat"], r["series"]) for r in items],
+                             [(2, "наступило", "", 0), (3, "позже", "", 0)])
+        self.assertEqual(store.take_new_due(), [])  # о прежних уже сигналили
+        store.add_reminder("новое", when="2026-03-02T09:00", repeat="daily")
+        with closing(sqlite3.connect(path)) as db, db:  # прежний сервер пишет в обновлённую базу
+            db.execute("INSERT INTO reminders (text, due) VALUES ('откат', ?)", (self.now + 60,))
+        self.assertIn(("откат", "", 0), [(r["text"], r["repeat"], r["series"]) for r in store.occurrences()])
+
+    def test_api(self):
+        client = TestClient(main.app)
+
+        def post(item, action):
+            response = client.post(f"/api/reminders/{item['id']}/{action}", headers=KEY)
+            self.assertEqual(response.json(), {"ok": True})
+
+        def state():
+            return client.get("/api/state", headers=KEY).json()["reminders"]
+
+        with patch.object(SERVICES, "reminders", self.store), \
+                patch("assistant.api.sync.time", Mock(time=lambda: self.now)):
+            for n in range(3):
+                self.add("daily", f"2026-03-02T09:0{n}", f"серия {n}")
+            for n in range(25):
+                self.store.add_reminder(f"разовое {n}", when=f"2026-06-{n + 1:02}T09:00")
+            self.add("weekly", "2026-03-05T09:00", "недельное")
+            upcoming = state()["upcoming"]
+            self.assertEqual(len(upcoming), 20 + 4 * (AHEAD - 1))  # 4 серии + 16 разовых и повторы серий
+            self.assertEqual(len({r["id"] for r in upcoming}), len(upcoming))
+            self.assertEqual([r["at"] for r in upcoming], sorted(r["at"] for r in upcoming))
+            self.assertEqual(sum(not r["series"] for r in upcoming), 16)
+            for n in range(6):
+                self.add("daily", "2026-03-02T09:30", f"ещё {n}")
+            self.assertEqual(len(state()["upcoming"]), 60)
+
+            self.go("2026-03-02T09:00:30")
+            item = state()["due"][0]
+            post(item, "done")
+            post(item, "done")
+            self.assertEqual(state()["due"], [])
+            following = next(r for r in state()["upcoming"] if r["series"] == item["series"])
+            self.assertEqual(following["due"], "2026-03-03 09:00")
+            self.assertEqual(client.post(f"/api/reminders/{following['id']}/cancel").status_code, 401)
+            post(item, "cancel")  # по номеру уже отмеченного
+            post(item, "cancel")
+            self.assertFalse([r for r in self.store.occurrences() if r["series"] == item["series"]])
+
+            self.go("2026-03-02T09:01:30")
+            item = state()["due"][0]
+            post(item, "cancel")  # отмена наступившего тоже снимает всю серию
+            self.assertFalse([r for r in self.store.occurrences() if r["series"] == item["series"]])
+
+    def test_model_tool(self):
+        tool = AGENT.tools["add_reminder"]
+        self.assertEqual(tool.props["repeat"]["enum"], ["daily", "weekdays", "weekly"])
+        text = tool.describe_call({"text": "зарядка", "when": "2026-03-02T09:00", "repeat": "weekdays"})
+        self.assertEqual(text, "Поставить напоминание: зарядка, 2026-03-02T09:00, повтор: по будням")
+        # После чужого текста новое напоминание, как и раньше, только по кнопке.
+        self.assertTrue(Policy.needs_confirmation(tool, {"text": "x"}, Trust(tainted=True)))
 
 
 class NewToolTests(unittest.TestCase):

@@ -8,19 +8,36 @@ from pathlib import Path
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created REAL)",
     "CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, "
-    "due REAL, notified INTEGER DEFAULT 0, done INTEGER DEFAULT 0)",
+    "due REAL, notified INTEGER DEFAULT 0, done INTEGER DEFAULT 0, "
+    "repeat TEXT DEFAULT '', series INTEGER, clock TEXT DEFAULT '')",
     "CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT, updated REAL, trust TEXT)",
     "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT, "
     "role TEXT, text TEXT, extra TEXT)",
 )
+
+# Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только
+# добавление и только с пустым значением по умолчанию: прежние строки и прежний сервер продолжают работать.
+ADDED_COLUMNS = {
+    "reminders": {"repeat": "TEXT DEFAULT ''", "series": "INTEGER", "clock": "TEXT DEFAULT ''"},
+}
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    for table, columns in ADDED_COLUMNS.items():
+        present = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in present:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = path
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")  # схема меняется целиком или не меняется вовсе
             for statement in SCHEMA:
                 db.execute(statement)
+            _migrate(db)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:

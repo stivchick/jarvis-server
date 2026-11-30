@@ -7,7 +7,7 @@ from typing import Any
 
 from assistant.core import command
 from assistant.core.tool import FLAG, ID, NUMBER, TEXT, Args, Tool, always, choice
-from assistant.storage.notes import NoteStore, ReminderStore
+from assistant.storage.notes import REPEATS, NoteStore, ReminderStore
 from assistant.tools import web
 from assistant.tools.apps import SEARCH_ENGINES, AppCatalog, AppTools
 from assistant.tools.download import DownloadTool
@@ -40,12 +40,16 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
              private=True, safe=True),
         Tool("delete_note", "Удалить заметку по номеру", notes.delete_note, {"note_id": ID}, ("note_id",),
              title="Удалить заметку", journal=("note_id",)),
-        Tool("add_reminder", "Напоминание: либо when (местное время ГГГГ-ММ-ДДTЧЧ:ММ), либо in_minutes",
-             reminders.add_reminder, {"text": TEXT, "when": TEXT, "in_minutes": NUMBER}, ("text",),
-             title="Поставить напоминание"),
+        Tool("add_reminder", "Напоминание: либо when (местное время ГГГГ-ММ-ДДTЧЧ:ММ), либо in_minutes. repeat — "
+             "только если пользователь просит повторять: daily — каждый день, weekdays — по будням (пн–пт), "
+             "weekly — раз в неделю в тот же день недели; when тогда — первый раз",
+             reminders.add_reminder,
+             {"text": TEXT, "when": TEXT, "in_minutes": NUMBER, "repeat": choice(*REPEATS)}, ("text",),
+             title="Поставить напоминание", describe=_describe_reminder),
         Tool("list_reminders", "Активные напоминания", reminders.list_reminders, private=True, safe=True),
-        Tool("cancel_reminder", "Отменить напоминание по номеру", reminders.cancel_reminder,
-             {"reminder_id": ID}, ("reminder_id",), title="Отменить напоминание", journal=("reminder_id",)),
+        Tool("cancel_reminder", "Отменить напоминание по номеру; повторяющееся отменяется целиком",
+             reminders.cancel_reminder, {"reminder_id": ID}, ("reminder_id",),
+             title="Отменить напоминание (повторяющееся — целиком)", journal=("reminder_id",)),
         Tool("get_pc_status", "Реальные температуры и загрузка процессора, видеокарты, памяти и дисков этого ПК",
              hardware.get_pc_status, safe=True),
     ]
@@ -167,6 +171,13 @@ def _file_names(args: Args) -> list[list[str]]:
             name = os.path.basename(os.path.dirname(target))
         targets.append([name, os.path.splitext(name)[0]])
     return targets
+
+
+def _describe_reminder(args: Args) -> str:
+    values = [str(value) for name, value in args.items() if name != "repeat"]
+    if args.get("repeat"):
+        values.append(f"повтор: {REPEATS.get(args['repeat'], args['repeat'])}")
+    return f"Поставить напоминание: {', '.join(values)}"
 
 
 def _render_page(page: dict[str, Any]) -> str:

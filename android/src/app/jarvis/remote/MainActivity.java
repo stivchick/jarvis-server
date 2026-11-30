@@ -42,8 +42,10 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
@@ -552,8 +554,8 @@ public class MainActivity extends Activity {
     }
 
     private void reminder(final JSONObject item) {
-        bubble("Напоминание (" + item.optString("due") + "): " + item.optString("text"), false,
-                Palette.REMINDER_BUBBLE);
+        bubble("Напоминание (" + item.optString("due") + repeatTitle(item, ", ") + "): " + item.optString("text"),
+                false, Palette.REMINDER_BUBBLE);
         add(pill("Готово", true, new View.OnClickListener() {
             public void onClick(View v) {
                 done(item.optInt("id"));
@@ -561,10 +563,15 @@ public class MainActivity extends Activity {
         }));
     }
 
-    private void done(final int id) {
-        request("Отмечаю...", new Job() {
+    private void done(int id) {
+        close(id, "done");
+    }
+
+    /** action: done — только это срабатывание, cancel — всё напоминание с повторами. */
+    private void close(final int id, final String action) {
+        request(action.equals("done") ? "Отмечаю..." : "Отменяю...", new Job() {
             public Api.Reply call(Api api) throws Exception {
-                return api.send("POST", "/api/reminders/" + id + "/done", null);
+                return api.send("POST", "/api/reminders/" + id + "/" + action, null);
             }
         }, new Done() {
             public void ok(JSONObject data) {
@@ -669,10 +676,11 @@ public class MainActivity extends Activity {
         tasksShown = signature;
         tasksList.removeAllViews();
         boolean any = false;
+        Set<Integer> listed = new HashSet<Integer>(); // серии, у которых ближайший раз уже показан
         for (int i = 0; due != null && i < due.length(); i++) {
             final JSONObject item = due.optJSONObject(i);
             LinearLayout row = listItem(Icons.CHECK, Palette.GREEN, item.optString("text"),
-                    "Пора · " + item.optString("due"));
+                    "Пора · " + item.optString("due") + repeatTitle(item, " · "));
             row.addView(pill("Готово", true, new View.OnClickListener() {
                 public void onClick(View v) {
                     done(item.optInt("id"));
@@ -683,8 +691,13 @@ public class MainActivity extends Activity {
         }
         for (int i = 0; upcoming != null && i < upcoming.length(); i++) {
             final JSONObject item = upcoming.optJSONObject(i);
+            // Повторы, заведённые вперёд, нужны будильникам; в списке серия стоит одной строкой.
+            int series = item.optInt("series");
+            if (series != 0 && !listed.add(series)) {
+                continue;
+            }
             LinearLayout row = listItem(Icons.CHECK, Palette.ACCENT_SOFT, item.optString("text"),
-                    item.optString("due"));
+                    item.optString("due") + repeatTitle(item, " · "));
             row.addView(pill("Отменить", false, new View.OnClickListener() {
                 public void onClick(View v) {
                     cancelReminder(item);
@@ -704,13 +717,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** «каждый день» и т. п. с разделителем впереди; пусто для разового и от сервера прежней версии. */
+    private static String repeatTitle(JSONObject item, String before) {
+        String repeat = item.optString("repeat");
+        String title = repeat.equals("daily") ? "каждый день" : repeat.equals("weekdays") ? "по будням"
+                : repeat.equals("weekly") ? "раз в неделю" : "";
+        return title.isEmpty() ? "" : before + title;
+    }
+
     private void cancelReminder(final JSONObject item) {
+        final boolean repeating = !item.optString("repeat").isEmpty();
         new AlertDialog.Builder(this)
-                .setMessage("Отменить напоминание «" + item.optString("text") + "»?")
+                .setMessage("Отменить напоминание «" + item.optString("text") + "»"
+                        + (repeating ? " и все его повторы?" : "?"))
                 .setNegativeButton("Нет", null)
                 .setPositiveButton("Отменить", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
-                        done(item.optInt("id"));
+                        // Адрес /cancel есть только у сервера с повторами; прежнему хватает /done.
+                        close(item.optInt("id"), repeating ? "cancel" : "done");
                     }
                 })
                 .show();

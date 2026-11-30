@@ -144,6 +144,7 @@
   }
 
   // Синхронизация: чаты, сообщения, напоминания и права приходят с сервера.
+  const REPEATS = { daily: 'каждый день', weekdays: 'по будням', weekly: 'раз в неделю' };
   let shownFeed = '';
   let state = null;
   let syncing = false;
@@ -206,7 +207,8 @@
       (m.files || []).forEach((file) => offerFile(file, box));
     }
     for (const r of due) {
-      const box = addMsg('bot', `Напоминание (${r.due}): ${r.text}`);
+      const again = REPEATS[r.repeat] ? `, ${REPEATS[r.repeat]}` : ''; // у прежнего сервера поля нет
+      const box = addMsg('bot', `Напоминание (${r.due}${again}): ${r.text}`);
       box.classList.add('reminder');
       const done = button('Готово', async () => {
         done.disabled = true;

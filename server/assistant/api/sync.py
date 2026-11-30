@@ -12,7 +12,22 @@ from assistant.tools import hardware
 
 router = APIRouter()
 
-MAX_UPCOMING = 20
+MAX_UPCOMING = 20  # разных напоминаний
+MAX_ALARMS = 60    # вместе с повторами, заведёнными вперёд
+
+
+def _upcoming(items: list[dict]) -> list[dict]:
+    """Сначала ближайший раз каждого напоминания, оставшееся место — следующим повторам: частая серия не
+    должна вытеснить остальные. items идут по времени, номера у всех разные."""
+    nearest, repeats, seen = [], [], set()
+    for item in items:
+        (repeats if item["series"] in seen else nearest).append(item)
+        if item["series"]:
+            seen.add(item["series"])
+    nearest = nearest[:MAX_UPCOMING]
+    shown = {item["series"] for item in nearest} - {0}
+    repeats = [item for item in repeats if item["series"] in shown][:MAX_ALARMS - len(nearest)]
+    return sorted(nearest + repeats, key=lambda item: (item["at"], item["id"]))
 
 
 @router.get("/health")
@@ -33,11 +48,11 @@ def state(services: Services, chat: str = ""):
         if "files" in message:
             message["files"] = [f for f in message["files"] if services.downloads.active(f["id"])]
     now = time.time()
-    reminders = services.reminders.list_reminders()
+    reminders = services.reminders.occurrences()
     return {
         "chats": chats, "chat": chat, "messages": messages,
         "reminders": {"due": [r for r in reminders if r["at"] <= now],
-                      "upcoming": [r for r in reminders if r["at"] > now][:MAX_UPCOMING]},
+                      "upcoming": _upcoming([r for r in reminders if r["at"] > now])},
         "permissions": services.permissions.get_all(), "permission_titles": TITLES,
         "pc_control": services.pc is not None, "jarvis": services.wake.status,
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
@@ -63,8 +78,14 @@ async def reminders(services: Services):
 
 @router.post("/api/reminders/{reminder_id}/done")
 async def reminder_done(reminder_id: int, services: Services):
+    await asyncio.to_thread(services.reminders.complete, reminder_id)  # уже закрытое — не ошибка
+    return {"ok": True}
+
+
+@router.post("/api/reminders/{reminder_id}/cancel")
+async def reminder_cancel(reminder_id: int, services: Services):
     try:
         await asyncio.to_thread(services.reminders.cancel_reminder, reminder_id)
     except ToolError:
-        pass  # уже закрыто с другого устройства
+        pass  # уже снято с другого устройства
     return {"ok": True}

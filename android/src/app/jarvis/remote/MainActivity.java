@@ -45,7 +45,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -56,6 +58,7 @@ public class MainActivity extends Activity {
     private static final int ASK_MIC = 1;
     private static final int SAVE_FILE = 2;
     private static final int ASK_NOTIFY = 3;
+    private static final int SAVE_SCREEN = 4;
     private static final int POLL_MS = 4000;
 
     // Экраны; порядок совпадает с кнопками нижней панели.
@@ -81,6 +84,8 @@ public class MainActivity extends Activity {
     private boolean syncing;
     private boolean visible;
     private boolean screening;     // идёт запрос снимка экрана
+    private byte[] screenshot;     // последний снимок экрана ПК, только в памяти; null — нет
+    private String screenshotName = "";
     private String shown = "";
     private String filesShown = "";
     private String tasksShown = "";
@@ -626,13 +631,16 @@ public class MainActivity extends Activity {
                 files.add(list.optJSONObject(j));
             }
         }
-        String signature = String.valueOf(files);
+        String signature = screenshotName + files;
         if (signature.equals(filesShown)) {
             return;
         }
         filesShown = signature;
         filesList.removeAllViews();
-        if (files.isEmpty()) {
+        if (screenshot != null) {
+            filesList.addView(screenshotItem(), spaced(-1, 10));
+        }
+        if (files.isEmpty() && screenshot == null) {
             filesList.addView(empty(Icons.FOLDER, "Пока нет файлов",
                     "Попросите Джарвиса прислать файл с компьютера — ссылка на скачивание появится здесь "
                             + "и будет действовать 10 минут.",
@@ -1036,6 +1044,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
+        if (code == SAVE_SCREEN && result == RESULT_OK && data != null) {
+            writeScreenshot(data.getData());
+            return;
+        }
         if (code != SAVE_FILE || result != RESULT_OK || data == null || pendingFileId == null) {
             return;
         }
@@ -1441,7 +1453,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Один снимок. Живёт только в памяти: ни в файл, ни в кэш телефона не пишется. */
+    /** Один снимок. Сам в файл и кэш телефона не пишется: только по кнопке «Сохранить» во «Файлах». */
     private void takeScreenshot(final int monitor) {
         if (screening) {
             return;
@@ -1452,12 +1464,14 @@ public class MainActivity extends Activity {
         new Thread() {
             public void run() {
                 Bitmap picture = null;
+                byte[] received = null;
                 String problem = "";
                 try {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     Api.Reply reply = api.screenshot(monitor, out);
                     if (reply == null) {
-                        picture = decode(out.toByteArray());
+                        received = out.toByteArray();
+                        picture = decode(received);
                         problem = picture == null ? "Компьютер прислал не картинку." : "";
                     } else {
                         problem = screenProblem(reply);
@@ -1466,6 +1480,7 @@ public class MainActivity extends Activity {
                     problem = "Нет связи с компьютером: " + e.getMessage();
                 }
                 final Bitmap result = picture;
+                final byte[] bytes = received;
                 final String text = problem;
                 runOnUiThread(new Runnable() {
                     public void run() {
@@ -1476,7 +1491,71 @@ public class MainActivity extends Activity {
                         if (result == null) {
                             notice(text);
                         } else {
+                            keepScreenshot(bytes);
                             showScreenshot(result);
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    /** Кладёт снимок во «Файлы» вместо прежнего. Живёт, пока приложение не закрыто. */
+    private void keepScreenshot(byte[] bytes) {
+        screenshot = bytes;
+        screenshotName = "Экран ПК " + new SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.US).format(new Date())
+                + ".jpg";
+        drawFiles();
+    }
+
+    private View screenshotItem() {
+        LinearLayout item = column();
+        LinearLayout row = listItem(Icons.MONITOR, Palette.ACCENT_SOFT, screenshotName, size(screenshot.length));
+        item.addView(row);
+        LinearLayout buttons = row();
+        buttons.addView(pill("Открыть", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                Bitmap picture = decode(screenshot);
+                if (picture != null) {
+                    showScreenshot(picture);
+                }
+            }
+        }));
+        View gap = new View(this);
+        buttons.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+        buttons.addView(pill("Сохранить", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("image/jpeg");
+                intent.putExtra(Intent.EXTRA_TITLE, screenshotName);
+                startActivityForResult(intent, SAVE_SCREEN);
+            }
+        }));
+        item.addView(buttons, spaced(-2, 8));
+        return item;
+    }
+
+    /** Пишет снимок туда, куда выбрал пользователь. */
+    private void writeScreenshot(final Uri target) {
+        final byte[] bytes = screenshot;
+        if (bytes == null) { // Android успел перезапустить приложение, пока выбирали папку
+            notice("Снимок не сохранён: приложение перезапускалось. Сделайте новый.");
+            return;
+        }
+        new Thread() {
+            public void run() {
+                String problem = "";
+                try (OutputStream out = getContentResolver().openOutputStream(target)) {
+                    out.write(bytes);
+                } catch (Exception e) {
+                    problem = "Не удалось сохранить снимок: " + e.getMessage();
+                }
+                final String text = problem;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!isDestroyed()) {
+                            notice(text.isEmpty() ? "Снимок сохранён." : text);
                         }
                     }
                 });

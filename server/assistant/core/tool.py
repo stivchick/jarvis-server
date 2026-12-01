@@ -61,11 +61,15 @@ class Tool:
     title: str = ""
     describe: Callable[[Args], str] | None = None
     render: Callable[[Any], str] = str                # текст результата после кнопки
+    # Делит результат на часть для модели и текст только для пользователя: тот идёт в чат мимо модели.
+    for_user: Callable[[Any], tuple[Any, str]] | None = None
     gives_file: bool = False                          # результат — ссылка на файл
 
     # Журнал действий: какие аргументы увидит модель в следующих сообщениях. Только пути, имена и параметры:
     # не тексты, не запросы и не заголовки окон. По умолчанию — только название инструмента и итог.
     journal: tuple[str, ...] = ()
+    # Числа из результата (сколько найдено). Других данных результата в журнале не бывает.
+    journal_counts: Callable[[Any], dict[str, int]] | None = None
     unfinished: Callable[[Any], bool] = _never        # по результату: действие начато, но ещё идёт
 
     def declaration(self) -> types.FunctionDeclaration:

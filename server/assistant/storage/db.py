@@ -16,6 +16,9 @@ SCHEMA = (
     "role TEXT, text TEXT, extra TEXT)",
     "CREATE TABLE IF NOT EXISTS shelf (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, "
     "added REAL NOT NULL)",
+    # Поиск по смыслу: место отрывка в файле и его вектор (float32). Самого текста здесь нет.
+    "CREATE TABLE IF NOT EXISTS file_chunks (path TEXT NOT NULL, mtime REAL NOT NULL, model TEXT NOT NULL, "
+    "number INTEGER NOT NULL, start INTEGER, stop INTEGER, vector BLOB, PRIMARY KEY (path, number))",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

@@ -161,11 +161,15 @@ class FileTools:
         file = self.safe_file(path, TEXT_TYPES)
         if file.stat().st_size > MAX_READ_BYTES:
             raise ToolError("Файл слишком большой для чтения.")
+        return self.text(file)[:MAX_READ_CHARS] or "(текста в файле нет)"
+
+    @staticmethod
+    def text(file: Path) -> str:
+        """Весь текст файла, уже прошедшего safe_file."""
         try:
-            text = _extract_text(file)
+            return _extract_text(file)
         except Exception as exc:  # библиотеки форматов бросают разные типы
             raise ToolError(f"Не удалось прочитать файл: {exc}") from exc
-        return text[:MAX_READ_CHARS] or "(текста в файле нет)"
 
     def send_file(self, path: str) -> dict[str, Any]:
         file = self.safe_file(path, SEND_TYPES)

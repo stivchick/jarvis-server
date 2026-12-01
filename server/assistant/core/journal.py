@@ -42,7 +42,7 @@ def _address(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
 
 
-def entry(tool: Tool, args: Args, status: str) -> Entry:
+def entry(tool: Tool, args: Args, status: str, result: Any = None) -> Entry:
     kept: Args = {}
     for name in tool.journal:
         value = args.get(name)
@@ -52,6 +52,8 @@ def entry(tool: Tool, args: Args, status: str) -> Entry:
                 kept[name] = value
         elif isinstance(value, (bool, int, float)):
             kept[name] = value
+    if tool.journal_counts and result is not None:
+        kept.update({name: int(value) for name, value in tool.journal_counts(result).items()})
     return {"tool": tool.name, "args": kept, "status": status}
 
 

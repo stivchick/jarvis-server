@@ -139,29 +139,31 @@ class Conversation:
         existed, history, trust = await asyncio.to_thread(self._read, chat_id)
         contents = [*_contents(history), _content("user", text)]
         actions: list[journal.Entry] = []
+        shown: list[str] = []
         if existed:
             try:
-                reply, waiting = await self._run(contents, trust, chat_id, actions)
+                reply, waiting = await self._run(contents, trust, chat_id, actions, shown)
             finally:  # отметки о чужом тексте переживают перезапуск вместе с историей
                 await asyncio.to_thread(self._chats.set_trust, chat_id, trust.dump())
             # Чат, удалённый за время ответа, не воскресает: add() в него ничего не пишет.
-            await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions)
+            await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions, shown)
             return reply, waiting
         # Новый чат появляется только с первым ответом: после ошибки пустышки не остаётся.
         with self._chats.pending(chat_id):
             answered = False
             try:
-                reply, waiting = await self._run(contents, trust, chat_id, actions)
+                reply, waiting = await self._run(contents, trust, chat_id, actions, shown)
                 answered = True
             finally:
                 if not answered:
                     await asyncio.to_thread(self._keep_marks, chat_id, trust)
-            await asyncio.to_thread(self._create, chat_id, trust, text, reply, waiting, actions)
+            await asyncio.to_thread(self._create, chat_id, trust, text, reply, waiting, actions, shown)
         return reply, waiting
 
     async def _run(self, contents: list[types.Content], trust: Trust, chat_id: str,
-                   actions: list[journal.Entry] | None = None):
-        return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions)
+                   actions: list[journal.Entry] | None = None, shown: list[str] | None = None):
+        return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions,
+                                    shown)
 
     def _read(self, chat_id: str) -> tuple[bool, History, Trust]:
         """Есть ли чат, его история и отметки. Ничего не создаёт."""
@@ -173,10 +175,10 @@ class Conversation:
         return Trust.load(self._chats.get_trust(chat_id))
 
     def _create(self, chat_id: str, trust: Trust, text: str, reply: str, waiting: list[dict[str, str]],
-                actions: list[journal.Entry]) -> None:
+                actions: list[journal.Entry], shown: list[str]) -> None:
         self._chats.ensure(chat_id)
         self._chats.set_trust(chat_id, trust.dump())
-        self._save(chat_id, text, reply, waiting, actions)
+        self._save(chat_id, text, reply, waiting, actions, shown)
         self._chats.release(chat_id)
 
     def _keep_marks(self, chat_id: str, trust: Trust) -> None:
@@ -186,12 +188,14 @@ class Conversation:
             self._chats.set_trust(chat_id, trust.dump())
 
     def _save(self, chat_id: str, text: str, reply: str, waiting: list[dict[str, str]],
-              actions: list[journal.Entry]) -> None:
+              actions: list[journal.Entry], shown: list[str]) -> None:
         extra: dict[str, Any] = {"confirm": waiting} if waiting else {}
         if actions:
             extra["actions"] = actions
         self._chats.add(chat_id, "user", text)
         self._chats.add(chat_id, "assistant", reply, extra)
+        for note in shown:  # обычный note: в контекст модели его текст не попадает никогда
+            self._chats.add(chat_id, "note", note)
 
     async def voice_command(self, wav: bytes) -> str:
         """Команда с микрофона ПК попадает в последний активный чат."""

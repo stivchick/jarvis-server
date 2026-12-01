@@ -40,7 +40,7 @@ for folder in (ALLOWED, SECOND, OUTSIDE, FAKE_SYSTEM):
     "downloads": {"allow": ["files.example.com", "*.cdn.example", "github.com/me/", "http://bad.example", "*.com", 5],
                   "folder": str(ALLOWED / "Загрузки"), "max_mb": 1, "extra_types": ["exe", ".bat"]},
 }), encoding="utf-8")
-os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, TTS_RATE="",
+os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, TTS_RATE="", SEMANTIC_MODEL="off",
                   ASSISTANT_CONFIG=str(HOME / "config.json"), ASSISTANT_DB=str(HOME / "data.db"),
                   ASSISTANT_PERMISSIONS=str(HOME / "permissions.json"))
 
@@ -57,11 +57,11 @@ from assistant.core.command import Command
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.instance import SingleInstance
-from assistant.services import screen, speech, wake
+from assistant.services import ollama, screen, speech, wake
 from assistant.storage.chats import ChatStore
 from assistant.storage import permissions
 from assistant.storage.db import Database
-from assistant.tools import download, fileops, guard, recycle, web, win32
+from assistant.tools import download, fileops, guard, recycle, semantic, web, win32
 from assistant.tools.files import Folders
 
 KEY = {"X-API-Key": "k" * 32}
@@ -935,7 +935,7 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('open_app {"name": "блокнот"}: выполнено', entries[0][1])
 
     def test_marks_survive_when_first_answer_fails(self):
-        async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None):
+        async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None, shown=None):
             trust.tainted = True
             raise RuntimeError("сбой")
 
@@ -2352,6 +2352,225 @@ class AppWindowTests(unittest.TestCase):
             window.close()
         self.assertTrue(browser.call_args.args[0].startswith("http://localhost:8000/"))
         self.popen.assert_not_called()
+
+
+class FakeOllama:
+    """Вектор = какие темы есть в тексте. Считает, что у неё спрашивали."""
+
+    TOPICS = ("аренд", "кот", "рецепт")
+
+    def __init__(self):
+        self.model, self.enabled, self.awake, self.seen = "fake", True, True, []
+
+    def ready(self):
+        return self.awake
+
+    def embed(self, texts, timeout=0):
+        if not self.awake:
+            raise ollama.OllamaError("нет связи")
+        self.seen += texts
+        return [[float(t in text.lower()) for t in self.TOPICS] + [0.01] for text in texts]
+
+
+@WINDOWS
+class SemanticSearchTests(unittest.TestCase):
+    def setUp(self):
+        clean(ALLOWED, SECOND)
+        self.addCleanup(clean, ALLOWED, SECOND, OUTSIDE)
+        self.ollama = FakeOllama()
+        self.search = PC.semantic
+        self.store = self.search._store
+        patcher = patch.object(self.search, "_embedder", self.ollama)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: self.store.forget_other_models(""))
+        self.addCleanup(PERMISSIONS.update, {"files": True})
+        PERMISSIONS.update({"files": True})
+
+    def put(self, name, text, folder=ALLOWED):
+        file = folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        return file
+
+    def indexed(self):
+        return sorted(Path(p).name for p in self.store.known("fake"))
+
+    def ask(self, question, *replies, chat="sem"):
+        generate = AsyncMock(side_effect=list(replies))
+        with patch.object(S.gemini, "generate", new=generate):
+            answer = TestClient(main.app).post("/api/chat", headers=KEY, json={"message": question,
+                                                                               "session_id": chat})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        self.addCleanup(CHATS.delete, chat)
+        return answer.json(), generate
+
+    def test_finds_by_meaning_not_by_name(self):
+        wanted = self.put("разное.txt", "Квартира. Аренда до мая, оплата по пятым числам.")
+        self.put("аренда.txt", "Мой кот любит рыбу.")
+        self.assertTrue(self.search.refresh())
+        found = self.search.search_files_by_meaning("где про аренду")
+        self.assertEqual(found["files"], [str(wanted)])
+        self.assertIn("оплата по пятым числам", found["shown"])
+        self.assertEqual(PC.files.read_file(found["files"][0])[:8], "Квартира")
+
+    def test_only_changed_files_are_indexed_again(self):
+        file = self.put("a.txt", "про кота")
+        self.put("b.txt", "рецепт")
+        self.search.refresh()
+        self.ollama.seen.clear()
+        self.search.refresh()
+        self.assertEqual(self.ollama.seen, [])
+        file.write_text("про аренду", encoding="utf-8")
+        os.utime(file, (1, 1))
+        self.search.refresh()
+        self.assertEqual(self.ollama.seen, ["про аренду"])
+        self.assertEqual(self.search.search_files_by_meaning("аренда")["files"], [str(file)])
+        self.assertEqual(self.search.search_files_by_meaning("кот")["files"], [])
+        file.unlink()
+        self.search.refresh()
+        self.assertEqual(self.indexed(), ["b.txt"])
+
+    def test_changed_file_shows_no_stale_fragment(self):
+        file = self.put("a.txt", "про аренду")
+        self.search.refresh()
+        file.write_text("совсем другое", encoding="utf-8")
+        os.utime(file, (1, 1))
+        self.assertIn("файл изменился", self.search.search_files_by_meaning("аренда")["shown"])
+
+    def test_without_ollama_nothing_is_built_and_search_says_so(self):
+        self.put("a.txt", "аренда")
+        self.ollama.awake = False
+        self.assertFalse(self.search.refresh())
+        self.assertEqual(self.indexed(), [])
+        with self.assertRaisesRegex(ToolError, "Модель поиска спит"):
+            self.search.search_files_by_meaning("аренда")
+        self.ollama.awake = True
+        with self.assertRaisesRegex(ToolError, "ещё не построен"):
+            self.search.search_files_by_meaning("аренда")
+
+    def test_closed_files_never_reach_the_index(self):
+        for name in ("passwords.txt", ".env", ".git/a.txt", "AppData/a.txt", "node_modules/a.txt", "пароли/a.txt",
+                     "run.exe", "page.html", "wallet.csv"):
+            self.put(name, "аренда")
+        hidden = self.put("hidden.txt", "аренда")
+        subprocess.run(["attrib", "+h", str(hidden)], check=True)
+        self.put("чужой.txt", "аренда", OUTSIDE)
+        try:
+            (ALLOWED / "link.txt").symlink_to(OUTSIDE / "чужой.txt")
+        except OSError:
+            pass
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(ALLOWED / "joint"), str(OUTSIDE)], check=True,
+                       capture_output=True)
+        self.addCleanup(lambda: os.path.lexists(ALLOWED / "joint") and os.rmdir(ALLOWED / "joint"))
+        self.put("можно.txt", "аренда")
+        self.search.refresh()
+        os.rmdir(ALLOWED / "joint")
+        self.assertEqual(self.indexed(), ["можно.txt"])
+        self.assertEqual(self.ollama.seen, ["аренда"])
+
+    def test_system_folder_in_config_is_not_indexed(self):
+        self.put("a.txt", "аренда", FAKE_SYSTEM)
+        self.addCleanup(clean, FAKE_SYSTEM)
+        drive, parts = guard._parts(str(FAKE_SYSTEM))
+        with patch.object(self.search._folders, "roots", [FAKE_SYSTEM]), \
+                patch.object(guard, "_VARIABLE_ROOTS", ((drive, parts),)):
+            self.search.refresh()
+        self.assertEqual((self.indexed(), self.ollama.seen), ([], []))
+
+    def test_path_closed_after_indexing_is_not_returned(self):
+        self.put("a.txt", "аренда")
+        self.search.refresh()
+        with patch.object(self.search._folders, "roots", [SECOND]):
+            self.assertEqual(self.search.search_files_by_meaning("аренда")["files"], [])
+        file = self.put("b.txt", "аренда")
+        self.search.refresh()
+        subprocess.run(["attrib", "+h", str(file)], check=True)
+        self.assertEqual(len(self.search.search_files_by_meaning("аренда")["files"]), 1)
+
+    def test_permission_stops_indexing_and_search(self):
+        self.put("a.txt", "аренда")
+        PERMISSIONS.update({"files": False})
+        self.search.refresh()
+        self.assertEqual(self.ollama.seen, [])
+        with self.assertRaisesRegex(ToolError, "выключено"):
+            asyncio.run(AGENT.execute("search_files_by_meaning", {"query": "аренда"}))
+
+    def test_limits(self):
+        self.assertEqual(semantic.split_text(" \n "), [])
+        parts = semantic.split_text("слово " * 100_000)
+        self.assertEqual(len(parts), semantic.MAX_FILE_CHUNKS)
+        self.assertTrue(all(0 < b - a <= semantic.CHUNK_CHARS for a, b in parts))
+        self.assertTrue(all(b[0] < a[1] for a, b in zip(parts, parts[1:])))
+        for n in range(8):
+            self.put(f"{n}.txt", "аренда")
+        with patch.object(semantic, "MAX_CHUNKS", 6):
+            self.search.refresh()
+        self.assertEqual(self.store.count(), 6)
+        self.assertEqual(len(self.search.search_files_by_meaning("аренда")["files"]), semantic.MAX_FILES)
+        big = self.put("big.txt", "аренда")
+        with patch.object(semantic, "MAX_READ_BYTES", 5):
+            self.assertIsNone(self.search._document(big))
+
+    def test_model_gets_paths_only_and_user_gets_fragments(self):
+        self.put("a.txt", "аренда СЕКРЕТНЫЙ-ОТРЫВОК ```# **")
+        self.search.refresh()
+        _, generate = self.ask("найди про аренду",
+                               reply(call=("search_files_by_meaning", {"query": "аренда"})), reply("Нашёл"))
+        _, again = self.ask("спасибо", reply("Пожалуйста"))
+        for call in (*generate.call_args_list, *again.call_args_list):
+            self.assertNotIn("СЕКРЕТНЫЙ", str(call.args[0]))
+        notes = [m["text"] for m in CHATS.messages("sem") if m["role"] == "note"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("СЕКРЕТНЫЙ-ОТРЫВОК", notes[0])
+        self.assertNotIn("`", notes[0])
+        trust = CHATS.get_trust("sem")
+        self.assertTrue(trust["tainted"] and trust["private"])
+        actions = [a for _, _, found in CHATS.history("sem", 50) for a in found]
+        self.assertEqual(actions, [{"tool": "search_files_by_meaning", "args": {"найдено": 1},
+                                    "status": journal.DONE}])
+
+    def test_sending_found_file_still_needs_button(self):
+        file = self.put("a.txt", "аренда")
+        self.search.refresh()
+        answer, _ = self.ask("найди про аренду и отправь", reply(call=("search_files_by_meaning", {"query": "аренда"})),
+                             reply(call=("send_file", {"path": str(file)})), reply("Нажмите"))
+        self.assertEqual(len(answer["confirm"]), 1)
+
+    def test_text_goes_only_to_this_computer(self):
+        for url in ("http://example.com:11434", "https://127.0.0.1:11434", "http://127.0.0.1.evil.com", "http://10.0.0.2",
+                    "http://127.0.0.1@evil.com", "http://evil.com#127.0.0.1", ""):
+            self.assertFalse(ollama.OllamaEmbedder(url, "bge-m3").enabled, url)
+        for model in ("off", "", "qwen3-embed:cloud", "x-cloud"):
+            self.assertFalse(ollama.OllamaEmbedder("http://127.0.0.1:11434", model).enabled, model)
+        embedder = ollama.OllamaEmbedder("http://localhost:11434/", "bge-m3")
+        with patch.object(ollama.httpx2, "request") as request:
+            request.return_value.json.return_value = {"embeddings": [[1.0, 2.0]]}
+            self.assertEqual(embedder.embed(["а"]), [[1.0, 2.0]])
+            for bad in ({}, [], {"embeddings": [[]]}, {"embeddings": [[1], [2]]}, {"embeddings": [["x"]]}):
+                request.return_value.json.return_value = bad
+                with self.assertRaises(ollama.OllamaError):
+                    embedder.embed(["а"])
+            self.assertEqual(request.call_args.args[1], "http://localhost:11434/api/embed")
+            self.assertIs(request.call_args.kwargs["trust_env"], False)
+            self.assertIs(request.call_args.kwargs["follow_redirects"], False)
+            self.assertIsNotNone(request.call_args.kwargs["timeout"])
+            request.return_value.json.return_value = {"models": [{"name": "bge-m3:latest"}]}
+            self.assertTrue(embedder.ready())
+            request.return_value.json.return_value = {"models": [{"name": "qwen3:8b"}]}
+            self.assertFalse(embedder.ready())
+            request.side_effect = httpx2.ConnectError("нет")
+            self.assertFalse(embedder.ready())
+
+    def test_thread_stops(self):
+        with patch.object(semantic, "FIRST_DELAY", 0), patch.object(self.search, "refresh", return_value=True) as pass_:
+            self.search.start()
+            thread = self.search._thread
+            time.sleep(0.2)
+            self.search.stop()
+        self.assertFalse(thread.is_alive())
+        pass_.assert_called_once()
+        self.assertIsNone(self.search._thread)
 
 
 if __name__ == "__main__":

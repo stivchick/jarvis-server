@@ -35,6 +35,7 @@ class _Turn:
         self.waiting: list[Confirmation] = []
         self.done: list[str] = []
         self.log: list[journal.Entry] = []
+        self.shown: list[str] = []
 
 
 class Agent:
@@ -87,8 +88,10 @@ class Agent:
             raise ToolError(f"Действие не выполнено: {exc}") from exc
 
     async def run(self, generate: Generate, contents: list[types.Content], system: str, trust: Trust,
-                  chat: str = "", log_to: list[journal.Entry] | None = None) -> tuple[str, list[Confirmation]]:
-        """Возвращает текст ответа и действия, ждущие подтверждения. Обновляет contents, trust и log_to."""
+                  chat: str = "", log_to: list[journal.Entry] | None = None,
+                  shown: list[str] | None = None) -> tuple[str, list[Confirmation]]:
+        """Возвращает текст ответа и действия, ждущие подтверждения. Обновляет contents, trust, log_to и shown
+        (тексты только для пользователя: модели они не передаются)."""
         config = types.GenerateContentConfig(
             system_instruction=self.instructions(system),
             tools=[types.Tool(function_declarations=[t.declaration() for t in self.tools.values()])],
@@ -97,6 +100,8 @@ class Agent:
         turn = _Turn(trust, chat, Command.of(contents))
         if log_to is not None:
             turn.log = log_to
+        if shown is not None:
+            turn.shown = shown
         for _ in range(MAX_STEPS):
             try:
                 response = await generate(contents, config)
@@ -128,10 +133,11 @@ class Agent:
             self._record(turn.log, call.name, args, journal.FAILED)
         return types.Part(function_response=types.FunctionResponse(id=call.id, name=call.name, response=result))
 
-    def _record(self, log_to: list[journal.Entry] | None, name: str, args: Args, status: str) -> None:
+    def _record(self, log_to: list[journal.Entry] | None, name: str, args: Args, status: str,
+                result: Any = None) -> None:
         """Выдуманные моделью названия инструментов в журнал не попадают."""
         if log_to is not None and name in self.tools:
-            log_to.append(journal.entry(self.tools[name], args, status))
+            log_to.append(journal.entry(self.tools[name], args, status, result))
 
     async def _handle(self, name: str, args: Args, turn: _Turn) -> dict[str, Any]:
         tool = self._tool(name)
@@ -152,9 +158,13 @@ class Agent:
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
         turn.done.append(name)
-        self._record(turn.log, name, args, journal.STARTED if tool.unfinished(output) else journal.DONE)
+        self._record(turn.log, name, args, journal.STARTED if tool.unfinished(output) else journal.DONE, output)
         if tool.found_urls:
             turn.trust.found.update(tool.found_urls(output))
+        if tool.for_user:
+            output, text = tool.for_user(output)
+            if text:
+                turn.shown.append(text)
         return {"result": output}
 
     async def confirm(self, key: str, approve: bool,

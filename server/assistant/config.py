@@ -49,6 +49,8 @@ class Settings:
     jarvis_debug: bool
     vosk_model_path: str
     tts_rate: float
+    ollama_url: str
+    semantic_model: str
     pc_config_path: Path
     db_path: Path
     permissions_path: Path
@@ -113,6 +115,8 @@ def get_settings() -> Settings:
         jarvis_debug=_text("JARVIS_DEBUG") == "1",
         vosk_model_path=_text("VOSK_MODEL_PATH"),
         tts_rate=min(3.0, max(0.5, _number("TTS_RATE", DEFAULT_TTS_RATE, float))),
+        ollama_url=_text("OLLAMA_URL", "http://127.0.0.1:11434"),
+        semantic_model=_text("SEMANTIC_MODEL", "bge-m3"),
         pc_config_path=Path(os.getenv("ASSISTANT_CONFIG") or SERVER_DIR / "config.json"),
         db_path=Path(os.getenv("ASSISTANT_DB") or SERVER_DIR / "data.db"),
         permissions_path=Path(os.getenv("ASSISTANT_PERMISSIONS") or SERVER_DIR / "permissions.json"),

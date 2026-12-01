@@ -12,6 +12,7 @@ from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
 from assistant.services import scheduler
 from assistant.services.gemini import GeminiClient
+from assistant.services.ollama import OllamaEmbedder
 from assistant.services.speech import Speaker
 from assistant.services.tunnel import Tunnel
 from assistant.services.wake import WakeListener
@@ -20,6 +21,7 @@ from assistant.storage.db import Database
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
 from assistant.storage.shelf import ShelfStore
+from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
 from assistant.tools.catalog import base_tools, pc_tools
@@ -28,6 +30,7 @@ from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool
+from assistant.tools.semantic import SemanticSearch
 from assistant.tools.shelf import FileShelf
 from assistant.tools.windows import KeyboardTools, WindowTools
 
@@ -49,6 +52,7 @@ class PcControl:
     downloader: DownloadTool
     shelf: FileShelf
     browser: FolderBrowser
+    semantic: SemanticSearch
 
 
 @dataclass
@@ -80,6 +84,7 @@ class Container:
 
         if self.pc:
             self.pc.downloader.start()
+            self.pc.semantic.start()
         self._scheduler = asyncio.create_task(scheduler.run(self.reminders))
         self.wake.start(handle)
         self.tunnel.start()
@@ -95,7 +100,7 @@ class Container:
         for command in list(self._commands):
             command.cancel()
         self.speaker.stop()  # иначе микрофон не освободится, пока не договорит длинный ответ
-        services = [self.wake, self.tunnel, *([self.pc.downloader] if self.pc else [])]
+        services = [self.wake, self.tunnel, *([self.pc.downloader, self.pc.semantic] if self.pc else [])]
         results = await asyncio.gather(*(asyncio.to_thread(service.stop) for service in services),
                                        return_exceptions=True)
         for result in results:
@@ -119,8 +124,10 @@ def build(settings: Settings) -> Container:
     tools = base_tools(notes, reminders, WeatherTool(settings.default_city), HardwareTool(settings.lhm_url))
     pc = None
     if pc_config is not None:
-        pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db))
-        tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader)
+        embedder = OllamaEmbedder(settings.ollama_url, settings.semantic_model)
+        pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder)
+        tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
+                          pc.semantic)
 
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
                   pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)
@@ -139,7 +146,7 @@ def _short(folder: Path) -> str:
 
 
 def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads,
-                listed: ShelfStore) -> PcControl:
+                listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder) -> PcControl:
     catalog, folders = AppCatalog(config), Folders(config.folders)
     windows = WindowTools(catalog, permissions)
     downloader = DownloadTool(
@@ -147,6 +154,8 @@ def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, do
         allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
         notify=lambda chat, text: chats.add(chat, "note", text), saved=listed.remember)
     files, ops = FileTools(folders, downloads, on_sent=listed.remember), FileOps(folders)
+    browser = FolderBrowser(folders, files, ops, _short)
+    semantic = SemanticSearch(folders, browser, files, vectors, embedder, lambda: permissions.allowed("files"))
     return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
                      files, ops, downloader, FileShelf(listed, folders, files, ops, downloader, _short),
-                     FolderBrowser(folders, files, ops, _short))
+                     browser, semantic)

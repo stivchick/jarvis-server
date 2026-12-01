@@ -31,7 +31,7 @@ for file in (ALLOWED / "план.txt", ALLOWED / ".env", ALLOWED / "passwords.tx
     "чат": {"command": "tg:", "process": "Telegram.exe", "allow_input": True},
     "игра": {"command": "steam://rungameid/730", "process": "cs2.exe"},
     "плохая ссылка": {"command": "steam://run/730//-console"}}}), encoding="utf-8")
-os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, ASSISTANT_CONFIG=str(TMP / "config.json"),
+os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off", ASSISTANT_CONFIG=str(TMP / "config.json"),
                   ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"))
 
@@ -476,7 +476,7 @@ class VoiceAndTunnelTests(unittest.TestCase):
             self.assertEqual(TestClient(main.app).get(path).status_code, 404)
 
     def test_parallel_requests_keep_untrusted_mark(self):
-        async def run(self, generate, contents, system, trust, chat="", log_to=None):
+        async def run(self, generate, contents, system, trust, chat="", log_to=None, shown=None):
             if contents[-1].parts[0].text == "медленный":
                 await asyncio.sleep(0.05)
             else:

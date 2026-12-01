@@ -95,6 +95,10 @@ class FolderBrowser:
         return {"root": number, "path": "/".join(parts), "entries": found[offset:offset + PAGE],
                 "total": len(found), "next": offset + PAGE if offset + PAGE < len(found) else None}
 
+    def reachable(self, number: int, parts: list[str]) -> Path:
+        """Настоящий путь, если до него можно дойти в проводнике; иначе отказ."""
+        return self._locate(number, parts)
+
     def link(self, number: int, path: str) -> dict[str, Any]:
         """Одноразовая ссылка на выбранный файл."""
         parts = _split(path)

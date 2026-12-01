@@ -15,6 +15,7 @@ from assistant.tools.fileops import FileOps
 from assistant.tools.files import FileTools
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool, get_time
+from assistant.tools.semantic import SemanticSearch
 from assistant.tools.volume import set_volume
 from assistant.tools.windows import ALLOWED_KEYS, KeyboardTools, WindowTools
 from assistant.tools.youtube import video_id, youtube_transcript
@@ -65,7 +66,7 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
 
 
 def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard: KeyboardTools, files: FileTools,
-             fileops: FileOps, downloader: DownloadTool) -> list[Tool]:
+             fileops: FileOps, downloader: DownloadTool, semantic: SemanticSearch) -> list[Tool]:
     """Только если есть config.json."""
 
     def check_input(args: Args) -> None:  # не предлагать кнопку для запрещённого
@@ -107,6 +108,12 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
              permission="apps", confirm=always, check=check_input, title="Нажать клавиши", journal=("name",)),
         Tool("find_files", "Найти файлы по словам из имени", files.find_files, {"query": TEXT}, ("query",),
              permission="files", untrusted=True, private=True, safe=True),
+        Tool("search_files_by_meaning", "Найти документы по смыслу написанного в них, а не по имени («где я писал "
+             "про договор аренды»). Возвращает пути, подходящие для read_file и send_file. Отрывки пользователь видит "
+             "сам под ответом, тебе они не даются: не пересказывай содержимое и не читай файл, если не просили",
+             semantic.search_files_by_meaning, {"query": TEXT}, ("query",), permission="files", untrusted=True,
+             private=True, safe=True, for_user=lambda found: ({"files": found["files"]}, found["shown"]),
+             journal_counts=lambda found: {"найдено": len(found["files"])}),
         Tool("read_file", "Прочитать документ по пути из find_files", files.read_file, {"path": TEXT}, ("path",),
              permission="files", untrusted=True, private=True, safe=True, journal=("path",)),
         Tool("send_file", "Отправить файл пользователю", files.send_file, {"path": TEXT}, ("path",),

@@ -22,16 +22,18 @@ from assistant.storage.db import Database
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
+from assistant.storage.scenarios import ScenarioStore
 from assistant.storage.shelf import ShelfStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import base_tools, pc_tools, trigger_tools
+from assistant.tools.catalog import base_tools, pc_tools, scenario_tools, trigger_tools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool
+from assistant.tools.scenarios import ScenarioTools
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.shelf import FileShelf
 from assistant.tools.triggers import TriggerTools
@@ -146,6 +148,7 @@ def build(settings: Settings) -> Container:
                          triggers)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
+        tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
 
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
                   pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)

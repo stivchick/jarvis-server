@@ -28,6 +28,9 @@ RETELL = ("переска", "расскаж", "кратк", "вкратц", "с�
           "summar", "retell", "continue")
 DOWNLOAD = ("скача", "загруз", "загружа", "выкача", "download")
 
+RUN = (*OPEN, "начн", "начин", "активир", "перейд", "переключ")
+POLITE = {"джарвис", "пожалуйста", "давай"}
+
 NEGATIONS = {"не", "ни", "нельзя", "никогда", "not", "never", "don"}  # «don» — от don't
 WORD = re.compile(r"[^\W_]+")
 ENDINGS = "аеиоуыэюяьй"
@@ -81,6 +84,14 @@ class Command:
         verbs, words = tuple(verbs), _words(self.text)
         return any(word.startswith(verbs) and not NEGATIONS.intersection(words[max(0, i - 2):i])
                    for i, word in enumerate(words)) if verbs else False
+
+    def calls(self, verbs: Iterable[str], name: str) -> bool:
+        """Названо ли это в самом последнем сообщении: с глаголом («включи режим игры») или одно имя («режим игры»)."""
+        if not _mentioned(name, self.text):
+            return False
+        words, own = [w for w in _words(self.text) if w not in POLITE], _words(name)
+        alone = bool(words) and all(any(_same(o, w) for o in own) for w in words)
+        return alone or self.orders(verbs)
 
     def names(self, targets: Iterable[Iterable[str]]) -> bool:
         """Названы ли все цели; для каждой достаточно одного из вариантов названия."""

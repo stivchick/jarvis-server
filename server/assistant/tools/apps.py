@@ -18,6 +18,7 @@ BROWSERS = {"chrome", "msedge", "firefox", "opera", "brave", "browser", "vivaldi
 BROWSER_APP = "браузер"  # особое название в config.json: в нём открываются сайты
 APP_LINKS = ("tg:", "whatsapp:", "discord:")
 STEAM_LINK = re.compile(r"steam://(rungameid/\d+|open/main)")
+LINKS_ONLY = "Из ссылок разрешены только steam://rungameid/..., tg:, whatsapp:, discord:."
 SEARCH_ENGINES = {
     "google": "https://www.google.com/search?q=",
     "youtube": "https://www.youtube.com/results?search_query=",
@@ -83,6 +84,15 @@ class AppTools:
     def _check_launch(self, app: AppSpec) -> None:
         guard.check_program(app.command, app.args, self._catalog.config.folders)
 
+    def check_open(self, name: str) -> None:
+        """Можно ли это запускать: те же проверки, что у open_app, без запуска."""
+        app = self._catalog.get(name)
+        command = os.path.expandvars(app.command)
+        if not (command in APP_LINKS or STEAM_LINK.fullmatch(command)):
+            if "://" in command or command.lower().startswith((*APP_LINKS, "steam:")):
+                raise ToolError(LINKS_ONLY)
+            self._check_launch(app)
+
     def open_app(self, name: str) -> str:
         app = self._catalog.get(name)
         command = os.path.expandvars(app.command)
@@ -90,7 +100,7 @@ class AppTools:
             if command in APP_LINKS or STEAM_LINK.fullmatch(command):
                 os.startfile(command)  # ссылка из config.json, а не от модели
             elif "://" in command or command.lower().startswith((*APP_LINKS, "steam:")):
-                raise ToolError("Из ссылок разрешены только steam://rungameid/..., tg:, whatsapp:, discord:.")
+                raise ToolError(LINKS_ONLY)
             else:
                 self._check_launch(app)
                 args = [os.path.expandvars(a) for a in app.args]

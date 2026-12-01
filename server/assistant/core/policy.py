@@ -52,6 +52,8 @@ class Policy:
     def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:
         if tool.confirm(args):
             return True
+        if tool.must_be_named:
+            return not command.calls(tool.verbs, tool.must_be_named(args))
         if not trust.tainted and not (trust.private and tool.opens_url):
             return False
         # В чате уже был чужой текст. Без кнопки — только то, что пользователь назвал сам.

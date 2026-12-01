@@ -15,6 +15,7 @@ from assistant.tools.fileops import FileOps
 from assistant.tools.files import FileTools
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool, get_time
+from assistant.tools.scenarios import STEP_TOOLS, ScenarioTools
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.volume import set_volume
 from assistant.tools.windows import ALLOWED_KEYS, KeyboardTools, WindowTools
@@ -158,6 +159,31 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
         Tool("set_volume", "Узнать или изменить громкость (0-100) и выключение звука", set_volume,
              {"level": ID, "mute": FLAG}, permission="apps", title="Изменить громкость",
              journal=("level", "mute")),
+    ]
+
+
+def scenario_tools(scenarios: ScenarioTools) -> list[Tool]:
+    step = {"type": "object", "properties": {"tool": choice(*STEP_TOOLS), "name": TEXT, "url": TEXT, "level": ID,
+                                             "mute": FLAG}, "required": ["tool"]}
+
+    def check_run(args: Args) -> None:
+        scenarios.steps(args.get("name", ""))
+
+    return [
+        Tool("save_scenario", "Создать сценарий (несколько действий одной фразой) или заменить шаги существующего. "
+             "steps по порядку: open_app и focus_app с name, open_url с url, set_volume с level и/или mute. Другие "
+             "действия в сценарий не положить", scenarios.save_scenario,
+             {"name": TEXT, "steps": {"type": "array", "items": step}}, ("name", "steps"), permission="apps",
+             confirm=always, check=scenarios.check_save, describe=scenarios.describe_save, journal=("name",)),
+        Tool("remove_scenario", "Удалить сценарий", scenarios.remove_scenario, {"name": TEXT}, ("name",),
+             permission="apps", confirm=always, check=check_run, title="Удалить сценарий", journal=("name",)),
+        Tool("list_scenarios", "Сценарии и их шаги", scenarios.list_scenarios, permission="apps", private=True,
+             safe=True),
+        Tool("run_scenario", "Запустить сценарий, который пользователь назвал сам. В ответе — итог каждого шага",
+             scenarios.steps, {"name": TEXT}, ("name",), permission="apps", verbs=command.RUN,
+             must_be_named=lambda args: args.get("name", ""), check=check_run, freeze=scenarios.freeze,
+             freezes=always, expand=scenarios.expand, check_step=scenarios.check_step,
+             describe=scenarios.describe_run, journal=("name",)),
     ]
 
 

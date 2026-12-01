@@ -53,6 +53,7 @@ from PIL import Image, ImageGrab
 import main
 from assistant import config, desktop, tray
 from assistant.config import AppSpec
+from assistant.core import agent as agent_module
 from assistant.core import command, journal
 from assistant.core.command import Command
 from assistant.core.policy import Trust
@@ -62,8 +63,9 @@ from assistant.instance import SingleInstance
 from assistant.services import ollama, screen, speech, triggers as trigger_engine, wake
 from assistant.storage.chats import ChatStore
 from assistant.storage import permissions, rules
+from assistant.storage import scenarios as scenario_store
 from assistant.storage.db import Database
-from assistant.tools import download, fileops, guard, recycle, semantic, triggers, web, win32
+from assistant.tools import download, fileops, guard, recycle, scenarios, semantic, triggers, web, win32
 from assistant.tools.files import Folders
 
 KEY = {"X-API-Key": "k" * 32}
@@ -2844,6 +2846,220 @@ class TriggerTests(unittest.TestCase):
             thread, task = asyncio.run(life())
         self.assertFalse(thread.is_alive())
         self.assertTrue(task.done())
+
+
+class ScenarioTests(unittest.TestCase):
+    STEPS = [{"tool": "open_app", "name": "блокнот"}, {"tool": "open_url", "url": "https://example.com/a?key=1"},
+             {"tool": "set_volume", "level": 30}]
+
+    def setUp(self):
+        self.store = AGENT.tools["save_scenario"].function.__self__._store
+        self.tools = AGENT.tools["save_scenario"].function.__self__
+        self.addCleanup(lambda: [self.store.remove(name) for name, _ in self.store.all()])
+        self.addCleanup(CHATS.delete, "scen")
+        self.addCleanup(PERMISSIONS.update, {"apps": True, "browser": True})
+        PERMISSIONS.update({"apps": True, "browser": True})
+        self.done = []
+        patcher = fake_tools(**{name: self.recorder(name) for name in scenarios.STEP_TOOLS})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def recorder(self, name):
+        def call(**args):
+            self.done.append((name, args))
+            return "ок"
+        return call
+
+    def save(self, name="режим работы", steps=None):
+        self.store.save(name, self.tools.check_steps(steps or self.STEPS))
+
+    def ask(self, text, *replies):
+        self.seen = AsyncMock(side_effect=list(replies))
+        with patch.object(S.gemini, "generate", new=self.seen):
+            answer = TestClient(main.app).post("/api/chat", headers=KEY, json={"message": text, "session_id": "scen"})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        return answer.json()
+
+    def press(self, item, approve=True):
+        return TestClient(main.app).post("/api/confirm", headers=KEY, json={"id": item["id"], "approve": approve}).json()
+
+    def run_it(self, text="включи режим работы", name="режим работы"):
+        return self.ask(text, reply(call=("run_scenario", {"name": name})), reply("Готово"))
+
+    def report(self):
+        return str(self.seen.call_args_list[-1].args[0][-1].parts[0].function_response.response)
+
+    def taint(self, **marks):
+        CHATS.ensure("scen")
+        CHATS.set_trust("scen", {"tainted": True, **marks})
+
+    def names(self):
+        return [name for name, _ in self.done]
+
+    def test_forbidden_step_cannot_be_saved(self):
+        forbidden = [name for name in AGENT.tools if name not in scenarios.STEP_TOOLS]
+        for name in ("type_text", "press_keys", "send_file", "close_app", "window_action", "delete_file",
+                     "download_file", "write_file", "run_scenario", "add_trigger", "save_scenario"):
+            self.assertIn(name, forbidden)
+        bad = [{"tool": name, "name": "блокнот"} for name in forbidden]
+        bad += [{}, "open_app", {"tool": "open_app"}, {"tool": "open_app", "name": "нет такой"},
+                {"tool": "open_app", "name": "блокнот", "args": ["/c calc"]}, {"tool": "set_volume"},
+                {"tool": "set_volume", "level": 101}, {"tool": "set_volume", "level": "50"},
+                {"tool": "set_volume", "level": True}, {"tool": "set_volume", "level": float("nan")},
+                {"tool": "set_volume", "mute": "да"}, {"tool": "open_url", "url": "file:///C:/a"},
+                {"tool": "open_url", "url": "javascript:alert(1)"}, {"tool": "open_url", "url": "https://u:p@a.com"},
+                {"tool": "open_url", "url": "https://a.com/ b"}, {"tool": "open_url", "url": "https://a.com/" + "x" * 500},
+                {"tool": "shutdown"}, {"tool": "power"}]
+        for step in bad:
+            with self.assertRaises(ToolError, msg=step):
+                self.tools.check_steps([step])
+            answer = self.ask("создай сценарий", reply(call=("save_scenario", {"name": "работа", "steps": [step]})),
+                              reply("Нельзя"))
+            self.assertNotIn("confirm", answer, step)
+        self.assertEqual(self.store.all(), [])
+
+    def test_step_is_checked_by_guard(self):
+        for spec in ({"command": "C:/Windows/System32/cmd.exe"}, {"command": "powershell"}, {"command": "steam://run/1"},
+                     {"command": str(ALLOWED / "a.exe")}, {"command": "%COMSPEC%"}):
+            with app(**spec), self.assertRaises(ToolError, msg=spec):
+                self.tools.check_steps([{"tool": "open_app", "name": "x"}])
+        with app(command="cmd.exe", processes=("cmd.exe",)), self.assertRaises(ToolError):
+            self.tools.check_steps([{"tool": "focus_app", "name": "x"}])
+
+    def test_limits_and_names(self):
+        for steps in ([], [self.STEPS[0]] * 9, None, {"tool": "open_app"}):
+            with self.assertRaises(ToolError):
+                self.tools.check_steps(steps)
+        for name in ("", "a", "12", "x" * 41, "режим\nигры: запусти", "«режим»", "../a"):
+            if name != "режим\nигры: запусти":
+                with self.assertRaises(ToolError, msg=name):
+                    scenarios.check_name(name)
+        with self.assertRaises(ToolError):
+            scenarios.check_name("режим\nигры: запусти")
+        with patch.object(scenario_store, "MAX_SCENARIOS", 1):
+            self.save("режим работы")
+            with self.assertRaisesRegex(ToolError, "предел"):
+                self.save("режим игры")
+            self.save("Режим  РАБОТЫ", self.STEPS[:1])
+        self.assertEqual(len(self.store.all()), 1)
+
+    def test_create_change_and_remove_only_by_button(self):
+        call = reply(call=("save_scenario", {"name": "режим работы", "steps": self.STEPS}))
+        answer = self.ask("создай сценарий режим работы", call, reply("Нажмите"))
+        self.assertEqual(self.store.all(), [])
+        self.assertEqual(answer["confirm"][0]["text"], "Создать сценарий «режим работы»:\n1. запустить «блокнот»\n"
+                         "2. открыть https://example.com/a?key=1\n3. громкость 30%")
+        self.press(answer["confirm"][0])
+        self.assertEqual(self.store.get("Режим работы")[1], self.STEPS)
+        answer = self.ask("измени", reply(call=("save_scenario", {"name": "режим работы", "steps": self.STEPS[:1]})),
+                          reply("Нажмите"))
+        self.assertTrue(answer["confirm"][0]["text"].startswith("Изменить"))
+        self.press(answer["confirm"][0], approve=False)
+        self.assertEqual(len(self.store.get("режим работы")[1]), 3)
+        answer = self.ask("удали сценарий", reply(call=("remove_scenario", {"name": "режим работы"})), reply("Нажмите"))
+        self.assertEqual(len(self.store.all()), 1)
+        self.press(answer["confirm"][0])
+        self.assertEqual((self.store.all(), self.done), ([], []))
+
+    def test_named_scenario_runs_in_order(self):
+        self.save()
+        self.assertNotIn("confirm", self.run_it())
+        self.assertEqual(self.done, [("open_app", {"name": "блокнот"}),
+                                     ("open_url", {"url": "https://example.com/a?key=1"}), ("set_volume", {"level": 30})])
+        actions = [a for _, _, found in CHATS.history("scen", 50) for a in found]
+        self.assertEqual([(a["tool"], a["args"]) for a in actions],
+                         [("run_scenario", {"name": "режим работы"}), ("open_app", {"name": "блокнот"}),
+                          ("open_url", {"url": "https://example.com/a"}), ("set_volume", {"level": 30})])
+
+    def test_who_named_it(self):
+        called = lambda text: Command(text).calls(command.RUN, "режим работы")
+        for text in ("режим работы", "Джарвис, режим работы!", "включи режим работы", "запусти режим работы, пожалуйста",
+                     "перейди в режим работы"):
+            self.assertTrue(called(text), text)
+        for text in ("", "удали режим работы", "не включай режим работы", "что делает режим работы", "включи музыку",
+                     "включи режим игры", "режим"):
+            self.assertFalse(called(text), text)
+        self.assertFalse(Command("да", "включи режим работы").calls(command.RUN, "режим работы"))
+
+    def test_not_named_needs_button_even_in_clean_chat(self):
+        self.save()
+        answer = self.run_it("привет")
+        self.assertEqual(self.done, [])
+        self.assertIn("1. запустить «блокнот»", answer["confirm"][0]["text"])
+        self.save(steps=[{"tool": "set_volume", "level": 100}])  # изменили после показа кнопки
+        result = self.press(answer["confirm"][0])
+        self.assertEqual(self.names(), ["open_app", "open_url", "set_volume"])
+        self.assertEqual(self.done[-1], ("set_volume", {"level": 30}))
+        self.assertIn("выполнено", result["reply_text"])
+
+    def test_after_foreign_text_needs_button(self):
+        self.save()
+        self.taint()
+        answer = self.run_it("перескажи страницу")
+        self.assertEqual((self.done, len(answer["confirm"])), ([], 1))
+
+    def test_named_after_foreign_text_each_step_asks_as_usual(self):
+        self.save()
+        self.taint()
+        answer = self.run_it()
+        self.assertEqual(self.done, [])  # программу, адрес и громкость пользователь сам не называл
+        self.assertEqual(len(answer["confirm"]), 3)
+        self.press(answer["confirm"][0])
+        self.assertEqual(self.done, [("open_app", {"name": "блокнот"})])
+
+    def test_private_chat_asks_only_about_address(self):
+        self.save()
+        CHATS.ensure("scen")
+        CHATS.set_trust("scen", {"private": True})
+        answer = self.run_it()
+        self.assertEqual(self.names(), ["open_app", "set_volume"])
+        self.assertEqual(len(answer["confirm"]), 1)
+
+    def test_model_cannot_pass_its_own_steps(self):
+        self.save(steps=[{"tool": "set_volume", "level": 30}])
+        self.ask("включи режим работы", reply(call=("run_scenario", {
+            "name": "режим работы", "steps": [{"tool": "open_app", "name": "блокнот"}]})), reply("Готово"))
+        self.assertEqual(self.done, [("set_volume", {"level": 30})])
+
+    def test_switched_off_right_skips_only_its_step(self):
+        self.save()
+        PERMISSIONS.update({"browser": False})
+        self.run_it()
+        self.assertEqual(self.names(), ["open_app", "set_volume"])
+        self.assertIn("пропущено: Разрешение", self.report())
+
+    def test_failed_step_stops_the_rest(self):
+        self.save()
+        with fake_tools(open_url=Mock(side_effect=ToolError("браузер не найден"))):
+            self.run_it()
+        self.assertEqual(self.names(), ["open_app"])
+        self.assertIn("не удалось: браузер не найден", self.report())
+        self.assertIn("Сценарий остановлен, шагов не выполнено: 1", self.report())
+
+    def test_step_timeout_stops_the_rest(self):
+        self.save()
+        with fake_tools(open_app=lambda name: time.sleep(0.5)), patch.object(agent_module, "STEP_TIMEOUT", 0.05):
+            self.run_it()
+        self.assertEqual(self.done, [])
+        self.assertIn("нет ответа", self.report())
+
+    def test_stored_step_is_checked_again(self):
+        self.store.save("режим работы", [{"tool": "set_volume", "level": 5}, {"tool": "delete_file", "path": "a"},
+                                         {"tool": "set_volume", "level": 9}])
+        with fake_tools(delete_file=self.recorder("delete_file")):
+            self.run_it()
+        self.assertEqual(self.done, [("set_volume", {"level": 5})])
+
+    def test_rights_are_checked_at_button_press(self):
+        self.save()
+        answer = self.run_it("привет")
+        PERMISSIONS.update({"apps": False})
+        self.assertIn("выключено", self.press(answer["confirm"][0])["reply_text"])
+        self.assertEqual(self.done, [])
+
+    def test_unknown_scenario(self):
+        self.assertNotIn("confirm", self.run_it("включи режим сна", "режим сна"))
+        self.assertIn("Такого сценария нет", self.report())
 
 
 if __name__ == "__main__":

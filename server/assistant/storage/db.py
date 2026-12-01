@@ -19,6 +19,8 @@ SCHEMA = (
     # Триггеры «если… то…»: условие и текст в spec (JSON).
     "CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, spec TEXT NOT NULL, "
     "created REAL NOT NULL, fired REAL DEFAULT 0, armed INTEGER DEFAULT 1)",
+    "CREATE TABLE IF NOT EXISTS scenarios (key TEXT PRIMARY KEY, name TEXT NOT NULL, steps TEXT NOT NULL, "
+    "updated REAL NOT NULL)",
     # Поиск по смыслу: место отрывка в файле и его вектор (float32). Самого текста здесь нет.
     "CREATE TABLE IF NOT EXISTS file_chunks (path TEXT NOT NULL, mtime REAL NOT NULL, model TEXT NOT NULL, "
     "number INTEGER NOT NULL, start INTEGER, stop INTEGER, vector BLOB, PRIMARY KEY (path, number))",

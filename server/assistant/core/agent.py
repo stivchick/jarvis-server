@@ -9,7 +9,7 @@ from google.genai import types
 
 from assistant.core import journal, style
 from assistant.core.command import Command
-from assistant.core.pending import PendingActions
+from assistant.core.pending import PendingAction, PendingActions
 from assistant.core.policy import Policy, Trust
 from assistant.core.tool import Args, Tool, current_chat
 from assistant.errors import ToolError
@@ -18,6 +18,7 @@ from assistant.tools.info import get_time
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
+STEP_TIMEOUT = 20  # один шаг сценария, секунд
 WAITING = {"status": "ждёт подтверждения пользователя кнопкой, ещё НЕ выполнено"}
 
 Generate = Callable[[list[types.Content], types.GenerateContentConfig],
@@ -142,6 +143,8 @@ class Agent:
     async def _handle(self, name: str, args: Args, turn: _Turn) -> dict[str, Any]:
         tool = self._tool(name)
         args.pop("exact", None)  # служебный аргумент window_action, модели недоступен
+        if tool.expand:
+            args.pop("steps", None)  # шаги берутся только из сохранённого сценария
         self.policy.check_permission(tool, args)
         if tool.check:
             tool.check(args)
@@ -154,6 +157,9 @@ class Agent:
             self._record(turn.log, name, args, journal.WAITING)
             return dict(WAITING)
         turn.trust.observe(tool)
+        if tool.expand:
+            self._record(turn.log, name, args, journal.STARTED)
+            return {"result": await self._run_steps(tool, args, turn)}
         output = await self.execute(name, args, turn.chat)
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
@@ -167,6 +173,46 @@ class Agent:
                 turn.shown.append(text)
         return {"result": output}
 
+    async def _run_steps(self, scenario: Tool, args: Args, turn: _Turn, approved: bool = False) -> str:
+        """Шаги по порядку, каждый через те же права и кнопки, что и отдельная просьба. Выключенное право — шаг
+        пропускается; отказ, сбой или таймаут — дальше не идём; нужна кнопка — шаг ждёт её, остальные выполняются.
+        approved — пользователь уже нажал кнопку, на которой были перечислены именно эти шаги."""
+        report: list[str] = []
+        steps = scenario.expand(args)
+        for number, raw in enumerate(steps, 1):
+            label = f"{number}. {raw.get('tool', '')}"
+            step_args: Args = {}
+            try:
+                checked = scenario.check_step(raw)
+                tool = self._tool(checked["tool"])
+                step_args = {key: value for key, value in checked.items() if key != "tool"}
+                label = f"{number}. {tool.describe_call(step_args)}"
+                try:
+                    self.policy.check_permission(tool, step_args)
+                except ToolError as exc:
+                    self._record(turn.log, tool.name, step_args, journal.SKIPPED)
+                    report.append(f"{label} — пропущено: {exc}")
+                    continue
+                if not approved and self.policy.needs_confirmation(tool, step_args, turn.trust, turn.command):
+                    key = self.pending.add(tool.name, step_args, turn.chat)
+                    turn.waiting.append({"id": key, "text": tool.describe_call(step_args)})
+                    self._record(turn.log, tool.name, step_args, journal.WAITING)
+                    report.append(f"{label} — {WAITING['status']}")
+                    continue
+                turn.trust.observe(tool)
+                await asyncio.wait_for(self.execute(tool.name, step_args, turn.chat), STEP_TIMEOUT)
+            except (ToolError, TimeoutError) as exc:
+                why = str(exc) if isinstance(exc, ToolError) else "нет ответа, итог неизвестен"
+                self._record(turn.log, str(raw.get("tool", "")), step_args, journal.FAILED)
+                report.append(f"{label} — не удалось: {why}")
+                if number < len(steps):
+                    report.append(f"Сценарий остановлен, шагов не выполнено: {len(steps) - number}.")
+                break
+            turn.done.append(tool.name)
+            self._record(turn.log, tool.name, step_args, journal.DONE)
+            report.append(f"{label} — выполнено")
+        return "\n".join(report)
+
     async def confirm(self, key: str, approve: bool,
                       log_to: list[journal.Entry] | None = None) -> tuple[str, list[dict[str, Any]], str]:
         """Возвращает текст, файлы и чат, из которого пришла просьба. Дописывает итог в log_to."""
@@ -179,12 +225,26 @@ class Agent:
         if not approve:
             self._record(log_to, action.tool, action.args, journal.CANCELLED)
             return "Отменено.", [], action.chat
+        tool = self._tool(action.tool)
+        if tool.expand:
+            return await self._confirm_steps(tool, action, log_to)
         try:
             result = await self.execute(action.tool, action.args, action.chat)
         except ToolError as exc:
             self._record(log_to, action.tool, action.args, journal.FAILED)
             return str(exc), [], action.chat
-        tool = self.tools[action.tool]
         self._record(log_to, action.tool, action.args,
                      journal.STARTED if tool.unfinished(result) else journal.DONE)
         return tool.render(result), [result] if tool.gives_file else [], action.chat
+
+    async def _confirm_steps(self, tool: Tool, action: PendingAction,
+                             log_to: list[journal.Entry] | None) -> tuple[str, list[dict[str, Any]], str]:
+        turn = _Turn(Trust(), action.chat, Command())
+        if log_to is not None:
+            turn.log = log_to
+        self._record(turn.log, tool.name, action.args, journal.STARTED)
+        try:
+            self.policy.check_permission(tool, action.args)
+            return await self._run_steps(tool, action.args, turn, approved=True), [], action.chat
+        except ToolError as exc:
+            return str(exc), [], action.chat

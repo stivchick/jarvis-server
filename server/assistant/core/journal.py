@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from assistant.core.tool import Args, Tool
 
 DONE = "выполнено"
+SKIPPED = "пропущено: право выключено"
 STARTED = "начато, итог здесь не записан"
 FAILED = "не удалось"
 WAITING = "поставлено на кнопку, в тот момент не выполнено"

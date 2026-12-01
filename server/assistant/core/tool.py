@@ -52,6 +52,11 @@ class Tool:
     # После чужого текста — без кнопки, только если в команде пользователя есть и глагол, и все цели.
     verbs: tuple[str, ...] = ()
     targets: Callable[[Args], Iterable[Iterable[str]]] | None = None
+    # Имя из аргументов, которое пользователь обязан назвать сам в последнем сообщении. Иначе кнопка — всегда.
+    must_be_named: Callable[[Args], str] | None = None
+    # Инструмент из нескольких шагов [{"tool": имя, ...аргументы}]: агент проводит каждый через права и кнопки.
+    expand: Callable[[Args], list[Args]] | None = None
+    check_step: Callable[[Args], Args] | None = None  # проверка шага прямо перед выполнением
     check: Callable[[Args], None] | None = None       # отказать до показа кнопки
     freeze: Callable[[Args], Args] | None = None      # уточнить аргументы на момент показа кнопки...
     freezes: Callable[[Args], bool] = _never          # ...если для них это нужно

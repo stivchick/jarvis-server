@@ -1,9 +1,10 @@
-"""Фоновая проверка напоминаний: сигнал на ПК. Клиенты забирают их опросом."""
+"""Фоновая проверка напоминаний (сигнал на ПК; клиенты забирают их опросом) и триггеров."""
 
 import asyncio
 import logging
 
 from assistant.services.speech import alert
+from assistant.services.triggers import Triggers
 from assistant.storage.notes import ReminderStore
 
 log = logging.getLogger(__name__)
@@ -19,4 +20,14 @@ async def run(reminders: ReminderStore) -> None:
                 alert()
         except Exception:
             log.exception("Ошибка планировщика напоминаний")
+        await asyncio.sleep(PERIOD_SECONDS)
+
+
+async def run_triggers(triggers: Triggers) -> None:
+    """Отдельно от напоминаний: чтение датчиков занимает секунды и не должно их задерживать."""
+    while True:
+        try:
+            await asyncio.to_thread(triggers.tick)
+        except Exception:
+            log.exception("Ошибка проверки триггеров")
         await asyncio.sleep(PERIOD_SECONDS)

@@ -329,6 +329,10 @@ public class MainActivity extends Activity {
             Reminders.schedule(this, reminders.optJSONArray("upcoming"));
             announce(reminders.optJSONArray("due"));
         }
+        String alerts = Reminders.alerts(this, data.optJSONArray("alerts"));
+        if (!alerts.isEmpty()) {
+            notice(alerts);
+        }
         draw(false);
         drawFiles();
         drawTasks();

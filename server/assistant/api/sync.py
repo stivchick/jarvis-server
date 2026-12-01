@@ -60,7 +60,7 @@ def state(request: Request, services: Services, chat: str = ""):
         "permissions": services.permissions.get_all(), "permission_titles": TITLES,
         "local": is_local(request), "pc_control": services.pc is not None, "jarvis": services.wake.status,
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
-        "system": hardware.quick_status(), "wake": hardware.wake_targets(),
+        "alerts": services.triggers.alerts(), "system": hardware.quick_status(), "wake": hardware.wake_targets(),
     }
 
 

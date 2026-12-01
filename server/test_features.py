@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 import uuid
+from datetime import datetime
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -54,14 +55,15 @@ from assistant import config, desktop, tray
 from assistant.config import AppSpec
 from assistant.core import command, journal
 from assistant.core.command import Command
+from assistant.core.policy import Trust
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.instance import SingleInstance
-from assistant.services import ollama, screen, speech, wake
+from assistant.services import ollama, screen, speech, triggers as trigger_engine, wake
 from assistant.storage.chats import ChatStore
-from assistant.storage import permissions
+from assistant.storage import permissions, rules
 from assistant.storage.db import Database
-from assistant.tools import download, fileops, guard, recycle, semantic, web, win32
+from assistant.tools import download, fileops, guard, recycle, semantic, triggers, web, win32
 from assistant.tools.files import Folders
 
 KEY = {"X-API-Key": "k" * 32}
@@ -2571,6 +2573,241 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         pass_.assert_called_once()
         self.assertIsNone(self.search._thread)
+
+
+class TriggerTests(unittest.TestCase):
+    MORNING = {"kind": "time", "at": "08:00", "say": "briefing"}
+
+    def setUp(self):
+        self.engine = S.triggers
+        self.store = self.engine._store
+        self.tools = AGENT.tools
+        for rule in self.store.all():
+            self.store.remove(rule.id)
+        self.engine._alerts.clear()
+        self.engine._over.clear()
+        self.engine._sensors_at = self.engine._voiced_download = float("-inf")
+        while not self.engine._queue.empty():
+            self.engine._queue.get_nowait()
+        self.addCleanup(lambda: [self.store.remove(r.id) for r in self.store.all()])
+        self.addCleanup(self.engine._alerts.clear)
+        self.status = {"cpu_load_percent": 10, "ram": {"used_percent": 30}, "gpu": [{"temperature_c": 50}]}
+        patcher = patch.object(self.engine, "_status", Mock(side_effect=lambda: self.status))
+        self.read = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.now = time.time()
+
+    def add(self, **args):
+        spec = triggers.parse(**args)
+        number = self.store.add(args["kind"], spec)
+        with self.store._db.connect() as db:
+            db.execute("UPDATE rules SET created = 0 WHERE id = ?", (number,))
+        return number
+
+    def gpu(self, value, after=31):
+        self.status["gpu"] = [{"temperature_c": value}]
+        self.now += after
+        self.engine.tick(self.now)
+        return len(self.engine.alerts())
+
+    def at(self, clock, day=2):  # 2 декабря 2026 — среда, 5-е — суббота
+        return datetime(2026, 12, day, *map(int, clock.split(":"))).timestamp()
+
+    def test_threshold_fires_once_until_value_returns(self):
+        self.add(kind="sensor", metric="gpu_temp", value=80, text="Горячо")
+        self.assertEqual(self.gpu(80), 0)
+        self.assertEqual(self.gpu(85), 1)
+        self.assertEqual(self.engine.alerts()[0]["text"], "Горячо. Температура видеокарты 85°.")
+        for value in (90, 79, 85, 76, 90):  # ниже порога, но не на 5 градусов: ещё не норма
+            self.assertEqual(self.gpu(value, 700), 1, value)
+        self.assertEqual(self.gpu(75, 700), 1)
+        self.assertEqual(self.gpu(81, 700), 2)
+
+    def test_cooldown_between_alerts(self):
+        self.add(kind="sensor", metric="gpu_temp", value=80)
+        self.assertEqual(self.gpu(85), 1)
+        self.gpu(60)
+        self.assertEqual(self.gpu(85), 1)
+        self.assertEqual(self.gpu(86, 700), 2)
+
+    def test_below_and_missing_sensor(self):
+        self.add(kind="sensor", metric="ram", direction="below", value=20)
+        self.add(kind="sensor", metric="cpu_temp", value=80)
+        self.status["ram"] = {"used_percent": 10}
+        self.assertEqual(self.gpu(50), 1)
+        self.status = {}
+        self.now += 700
+        self.engine.tick(self.now)  # пропавший датчик — не «норма» и не авария
+        self.assertFalse(self.store.all()[0].armed)
+
+    def test_short_load_peak_is_not_a_reason(self):
+        self.add(kind="sensor", metric="cpu_load", value=90)
+        for load, expected in ((99, 0), (10, 0), (99, 0), (99, 1)):
+            self.status["cpu_load_percent"] = load
+            self.assertEqual(self.gpu(50), expected)
+
+    def test_sensors_are_read_rarely_and_only_when_needed(self):
+        for _ in range(10):
+            self.engine.tick(self.now)
+        self.read.assert_not_called()
+        self.add(kind="sensor", metric="gpu_temp", value=80)
+        for second in range(0, 60, 5):
+            self.engine.tick(self.now + second)
+        self.assertEqual(self.read.call_count, 2)
+
+    def test_processor_sensor_from_monitor(self):
+        status = {"sensors": [
+            {"kind": "Temperatures", "device": "Ryzen", "sensor": "Core (Tctl/Tdie)", "value": "71,5 °C"},
+            {"kind": "Temperatures", "device": "GPU", "sensor": "GPU Core", "value": "90 °C"},
+            {"kind": "Load", "device": "Ryzen", "sensor": "CPU Total", "value": "99 %"}],
+            "disks": [{"used_percent": 40}, {"used_percent": 91.5}]}
+        self.assertEqual(trigger_engine.readings(status), {"cpu_temp": 71.5, "disk": 91.5})
+
+    def test_time_rule_fires_once_a_day(self):
+        self.add(kind="time", at="08:00", days="weekdays", text="Подъём")
+        for clock, day, expected in (("07:59", 2, 0), ("08:00", 2, 1), ("08:05", 2, 1), ("08:00", 3, 2),
+                                     ("08:00", 5, 2), ("08:11", 7, 2)):
+            self.engine.tick(self.at(clock, day))
+            self.assertEqual(len(self.engine.alerts()), expected, (clock, day))
+
+    def test_rule_created_after_its_time_waits_for_tomorrow(self):
+        number = self.add(kind="time", at="08:00", text="x")
+        with self.store._db.connect() as db:
+            db.execute("UPDATE rules SET created = ? WHERE id = ?", (self.at("08:01"), number))
+        self.engine.tick(self.at("08:02"))
+        self.assertEqual(self.engine.alerts(), [])
+        self.engine.tick(self.at("08:00", 3))
+        self.assertEqual(len(self.engine.alerts()), 1)
+
+    def test_morning_briefing_uses_only_safe_tools(self):
+        self.assertEqual(set(self.engine._tools), {"get_weather", "list_reminders"})
+        self.assertTrue(all(self.tools[name].safe for name in self.engine._tools))
+        self.add(**self.MORNING, text="Доброе утро!")
+        weather = {"place": "Москва, Россия", "now": {"temp": -3.4, "sky": "снег"},
+                   "days": [{"max": -1, "rain_chance": 60}]}
+        items = [{"at": self.at("09:30"), "due": "2026-12-02 09:30", "text": "врач"},
+                 {"at": self.at("09:30", 3), "due": "2026-12-03 09:30", "text": "завтра"}]
+        with patch.dict(self.engine._tools, get_weather=Mock(return_value=weather),
+                        list_reminders=Mock(return_value=items)), \
+                patch.object(S.gemini, "generate", new=AsyncMock()) as gemini:
+            self.engine.tick(self.at("08:01"))
+        gemini.assert_not_called()
+        self.assertEqual(self.engine.alerts()[0]["text"],
+                         "Доброе утро! Погода, Москва: сейчас -3°, снег; днём до -1°, вероятность осадков 60%. "
+                         "Напоминания на сегодня: 09:30 врач.")
+
+    def test_briefing_survives_missing_weather(self):
+        self.add(**self.MORNING)
+        with patch.dict(self.engine._tools, get_weather=Mock(side_effect=ToolError("нет сети")),
+                        list_reminders=Mock(return_value=[])):
+            self.engine.tick(self.at("08:01"))
+        self.assertIn("Погоду узнать не удалось. Напоминаний на сегодня нет.", self.engine.alerts()[0]["text"])
+
+    def test_download_event(self):
+        self.add(kind="download", text="Скачалось")
+        LOADER._saved(ALLOWED / "a.zip")
+        LOADER._saved(ALLOWED / "b.zip")
+        self.assertEqual([a["text"] for a in self.engine.alerts()], ["Скачалось: a.zip.", "Скачалось: b.zip."])
+        self.assertEqual(self.engine._queue.qsize(), 1)  # голос не частит
+        with patch.object(self.store, "all", side_effect=RuntimeError("x")):
+            LOADER._saved(ALLOWED / "c.zip")  # сбой триггера загрузку не портит
+
+    def test_limit(self):
+        for _ in range(rules.MAX_RULES):
+            self.add(kind="download")
+        with self.assertRaisesRegex(ToolError, "предел"):
+            self.add(kind="download")
+
+    def test_bad_rules_are_refused(self):
+        for args in ({"kind": "run"}, {"kind": "time", "at": "25:00", "text": "x"}, {"kind": "time", "at": "8"},
+                     {"kind": "time", "at": "08:00"}, {"kind": "time", "at": "08:00", "text": "x", "days": "never"},
+                     {"kind": "sensor", "metric": "gpu_temp"}, {"kind": "sensor", "metric": "x", "value": 5},
+                     {"kind": "sensor", "metric": "ram", "value": 101}, {"kind": "sensor", "metric": "ram", "value": 0},
+                     {"kind": "sensor", "metric": "ram", "value": float("nan")},
+                     {"kind": "download", "text": "x" * 201}):
+            with self.assertRaises(ToolError, msg=args):
+                triggers.parse(**args)
+        with self.assertRaises(TypeError):  # действий, кроме слов, у правила нет
+            triggers.parse(kind="download", command="notepad.exe")
+
+    def ask(self, *replies):
+        with patch.object(S.gemini, "generate", new=AsyncMock(side_effect=list(replies))):
+            answer = TestClient(main.app).post("/api/chat", headers=KEY, json={
+                "message": "создай триггер", "session_id": "trig"})
+        self.addCleanup(CHATS.delete, "trig")
+        return answer.json()
+
+    def test_model_cannot_create_rule_without_button(self):
+        call = reply(call=("add_trigger", {"kind": "sensor", "metric": "gpu_temp", "value": 80, "text": "Горячо"}))
+        answer = self.ask(call, reply("Нажмите"))
+        self.assertEqual(self.store.all(), [])
+        self.assertEqual(answer["confirm"][0]["text"],
+                         "Создать триггер: температура видеокарты выше 80° → сообщить: «Горячо»")
+        key = answer["confirm"][0]["id"]
+        TestClient(main.app).post("/api/confirm", headers=KEY, json={"id": key, "approve": True})
+        self.assertEqual(len(self.store.all()), 1)
+        self.assertEqual(len(S.agent.tools["list_triggers"].function()), 1)
+        self.ask(reply(call=("remove_trigger", {"trigger_id": self.store.all()[0].id})), reply("Готово"))
+        self.assertEqual(self.store.all(), [])
+
+    def test_bad_rule_gets_no_button(self):
+        for args in ({"kind": "time", "at": "99:99"}, {"kind": "download", "command": "calc"}, {"kind": "sensor"}):
+            self.assertNotIn("confirm", self.ask(reply(call=("add_trigger", args)), reply("Нельзя")))
+
+    def test_remove_after_foreign_text_needs_button(self):
+        trust = Trust(tainted=True)
+        self.assertTrue(AGENT.policy.needs_confirmation(self.tools["remove_trigger"], {"trigger_id": 1}, trust))
+
+    def test_alerts_in_state(self):
+        self.add(kind="download")
+        self.engine.downloaded(ALLOWED / "a.zip")
+        alerts = TestClient(main.app).get("/api/state", headers=KEY).json()["alerts"]
+        self.assertEqual([a["text"] for a in alerts], ["Загрузка завершена: a.zip."])
+        self.assertGreater(alerts[0]["id"], 0)
+        with patch.object(trigger_engine.time, "time", return_value=time.time() + 25 * 3600):
+            self.assertEqual(self.engine.alerts(), [])
+
+    def test_silent_rule_and_conversation(self):
+        self.add(kind="download", speak=False)
+        self.engine.downloaded(ALLOWED / "a.zip")
+        self.assertTrue(self.engine._queue.empty())
+        with patch.object(S.speaker, "speak") as speak:
+            S.wake.pause("window-12345678")  # в окне идёт разговор
+            self.engine._say("Текст", S.speaker.ticket())
+            speak.assert_not_called()
+            S.wake.resume("window-12345678")
+
+            def speaking(*_):  # пока триггер говорит, «Джарвис» молчит, а окно разговора ждёт
+                self.assertTrue(S.wake.paused())
+                answer = local_client().post("/api/wake/pause", headers=KEY, json={"id": "window-12345678"})
+                self.assertFalse(answer.json()["ready"])
+                S.wake.resume("window-12345678")
+
+            speak.side_effect = speaking
+            with patch.object(trigger_engine, "TAIL_SECONDS", 0):
+                self.engine._say("Джарвис, открой браузер", S.speaker.ticket())
+            speak.assert_called_once()
+        self.assertFalse(S.wake.paused())
+        self.assertFalse(self.engine.speaking)
+
+    def test_trigger_does_not_cut_dictation(self):
+        with patch.object(S.wake, "status", wake.RECORDING), patch.object(trigger_engine, "VOICE_WAIT", 0), \
+                patch.object(S.speaker, "speak") as speak, patch.object(S.wake, "pause") as pause:
+            self.engine._say("Текст", S.speaker.ticket())
+        speak.assert_not_called()
+        pause.assert_not_called()
+
+    def test_stopped_with_the_container(self):
+        async def life():
+            await S.start()
+            thread, task = self.engine._thread, S._trigger_checks
+            await S.stop()
+            return thread, task
+
+        with patch.object(S.wake, "start"), patch.object(S.tunnel, "start"), patch.object(S.gemini, "close", AsyncMock()):
+            thread, task = asyncio.run(life())
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(task.done())
 
 
 if __name__ == "__main__":

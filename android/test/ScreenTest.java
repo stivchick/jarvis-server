@@ -461,6 +461,26 @@ public class ScreenTest {
         assertEquals("Напомни мне ", edit("Напишите Jarvis").getText().toString());
     }
 
+    @Test
+    public void alertsAreShownOnce() throws Exception {
+        JSONObject data = state(false, false);
+        state = new JSONObject(data.toString()).put("alerts", new JSONArray().put(alert(5, "старый"))).toString();
+        open();
+        assertNull("при первом запуске прежнее не показывается", ShadowToast.getLatestToast());
+        state = new JSONObject(data.toString()).put("alerts", new JSONArray().put(alert(5, "старый"))
+                .put(alert(9, "Температура видеокарты 85°."))).toString();
+        for (int i = 0; i < 2; i++) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5));
+            settle();
+        }
+        assertEquals("Температура видеокарты 85°.", ShadowToast.getTextOfLatestToast());
+        assertEquals("ровно один раз", 1, ShadowToast.shownToastCount());
+    }
+
+    private static JSONObject alert(long id, String text) throws Exception {
+        return new JSONObject().put("id", id).put("text", text).put("at", 0);
+    }
+
     // ---------- «Слушаю» ----------
 
     private VoiceActivity talk;

@@ -90,11 +90,40 @@ public class Reminders extends BroadcastReceiver {
         return true;
     }
 
+    /** Уведомления о сработавших триггерах: каждое один раз. Голосом их говорит компьютер. Возвращает новые тексты. */
+    static String alerts(Context context, JSONArray list) {
+        if (list == null) { // сервер прежней версии
+            return "";
+        }
+        SharedPreferences prefs = prefs(context);
+        long seen = prefs.getLong("alertSeen", -1);
+        long newest = Math.max(seen, 0);
+        StringBuilder fresh = new StringBuilder();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            long id = item == null ? 0 : item.optLong("id");
+            if (seen >= 0 && id > seen) { // при первом запуске прежнее не показываем
+                // Номера триггеров отрицательные: с номерами напоминаний не совпадут.
+                notify(context, -1 - (int) (id % 1000000), "Триггер", item.optString("text"));
+                fresh.append(fresh.length() == 0 ? "" : "\n").append(item.optString("text"));
+            }
+            newest = Math.max(newest, id);
+        }
+        if (newest != seen) {
+            prefs.edit().putLong("alertSeen", newest).apply();
+        }
+        return fresh.toString();
+    }
+
     static void notify(Context context, int id, String text) {
+        notify(context, id, "Напоминание", text);
+    }
+
+    private static void notify(Context context, int id, String title, String text) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         Notification.Builder builder = new Notification.Builder(context)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                .setContentTitle("Напоминание")
+                .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)

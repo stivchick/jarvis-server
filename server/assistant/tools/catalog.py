@@ -8,7 +8,7 @@ from typing import Any
 from assistant.core import command
 from assistant.core.tool import FLAG, ID, NUMBER, TEXT, Args, Tool, always, choice
 from assistant.storage.notes import REPEATS, NoteStore, ReminderStore
-from assistant.tools import web
+from assistant.tools import triggers, web
 from assistant.tools.apps import SEARCH_ENGINES, AppCatalog, AppTools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
@@ -62,6 +62,25 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
              title="Отменить напоминание (повторяющееся — целиком)", journal=("reminder_id",)),
         Tool("get_pc_status", "Реальные температуры и загрузка процессора, видеокарты, памяти и дисков этого ПК",
              hardware.get_pc_status, safe=True),
+    ]
+
+
+def trigger_tools(rules: triggers.TriggerTools) -> list[Tool]:
+    """Триггер только говорит и показывает уведомление; создаётся всегда кнопкой, на которой видно всё правило."""
+    return [
+        Tool("add_trigger", "Создать триггер «если… то сказать». kind: time — в at (ЧЧ:ММ) по дням days; sensor — "
+             "показатель metric выше (above) или ниже (below) value; download — когда скачается файл. text — что "
+             "сказать. say=briefing (только time) — погода (city) и напоминания на день. speak=false — без голоса. "
+             "Больше триггер ничего не умеет. Для разового напоминания есть add_reminder",
+             rules.add_trigger, {
+                 "kind": choice(*triggers.KINDS), "text": TEXT, "at": TEXT, "days": choice(*triggers.DAYS),
+                 "say": choice(*triggers.SAYS), "city": TEXT, "metric": choice(*triggers.METRICS),
+                 "direction": choice("above", "below"), "value": NUMBER, "speak": FLAG}, ("kind",),
+             confirm=always, check=lambda args: triggers.parse(**args), describe=triggers.describe,
+             title="Создать триггер", journal=("kind", "at", "days", "metric", "direction", "value")),
+        Tool("list_triggers", "Список триггеров", rules.list_triggers, private=True, safe=True),
+        Tool("remove_trigger", "Удалить триггер по номеру", rules.remove_trigger, {"trigger_id": ID}, ("trigger_id",),
+             title="Удалить триггер", journal=("trigger_id",)),
     ]
 
 

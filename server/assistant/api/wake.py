@@ -20,7 +20,8 @@ class PauseRequest(BaseModel):
 def pause(body: PauseRequest, request: Request, services: Services):
     """Взять или продлить паузу. ready — прослушивание уже отпустило микрофон и договорило."""
     require_local(request)
-    return {"ready": services.wake.pause(body.id), "seconds": PAUSE_SECONDS}
+    return {"ready": services.wake.pause(body.id) and not services.triggers.speaking,
+            "seconds": PAUSE_SECONDS}
 
 
 @router.post("/api/wake/resume")

@@ -201,6 +201,7 @@
       renderChats();
       renderFeed(force);
       remind(data.reminders.due);
+      showAlerts(data.alerts);
       renderRights();
       renderHome();
       renderTasks();
@@ -444,6 +445,20 @@
       try { if (window.Notification?.permission === 'granted') new Notification('Напоминание', { body: r.text }); } catch {}
       if (!talk.quiet) speak('Напоминание. ' + r.text); // микрофон принял бы это за слова пользователя
     }
+  }
+
+  // Сработавшие триггеры. Голосом их говорит компьютер, здесь — только уведомление, каждое один раз.
+  function showAlerts(list) {
+    if (!list) return; // прежний сервер
+    const seen = Number(store.get('alertSeen', '-1'));
+    const newest = Math.max(seen, 0, ...list.map((a) => a.id));
+    if (newest !== seen) store.set('alertSeen', String(newest));
+    if (seen < 0) return; // первый запуск: прежнее не показываем
+    const fresh = list.filter((a) => a.id > seen);
+    for (const a of fresh) {
+      try { if (window.Notification?.permission === 'granted') new Notification('Триггер', { body: a.text }); } catch {}
+    }
+    if (fresh.length) toast(fresh.map((a) => a.text).join('\n'));
   }
 
   // Права на ПК и сведения для телефона.

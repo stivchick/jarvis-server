@@ -14,17 +14,19 @@ from assistant.services import scheduler
 from assistant.services.gemini import GeminiClient
 from assistant.services.ollama import OllamaEmbedder
 from assistant.services.speech import Speaker
+from assistant.services.triggers import Triggers
 from assistant.services.tunnel import Tunnel
 from assistant.services.wake import WakeListener
 from assistant.storage.chats import ChatStore
 from assistant.storage.db import Database
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
+from assistant.storage.rules import RuleStore
 from assistant.storage.shelf import ShelfStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import base_tools, pc_tools
+from assistant.tools.catalog import base_tools, pc_tools, trigger_tools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
@@ -32,11 +34,13 @@ from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.shelf import FileShelf
+from assistant.tools.triggers import TriggerTools
 from assistant.tools.windows import KeyboardTools, WindowTools
 
 log = logging.getLogger(__name__)
 
 VOICE_COMMAND_TIMEOUT = 180
+BRIEFING = ("get_weather", "list_reminders")
 
 
 @dataclass
@@ -69,8 +73,10 @@ class Container:
     speaker: Speaker
     wake: WakeListener
     tunnel: Tunnel
+    triggers: Triggers
     pc: PcControl | None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
+    _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
     _commands: set = field(default_factory=set, repr=False)
 
     async def start(self) -> None:
@@ -86,6 +92,8 @@ class Container:
             self.pc.downloader.start()
             self.pc.semantic.start()
         self._scheduler = asyncio.create_task(scheduler.run(self.reminders))
+        self.triggers.start()
+        self._trigger_checks = asyncio.create_task(scheduler.run_triggers(self.triggers))
         self.wake.start(handle)
         self.tunnel.start()
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
@@ -93,14 +101,15 @@ class Container:
 
     async def stop(self) -> None:
         """Обратный порядок: сначала то, что создаёт новую работу, затем соединения."""
-        if self._scheduler:
-            self._scheduler.cancel()
-            await asyncio.gather(self._scheduler, return_exceptions=True)
+        tasks = [task for task in (self._scheduler, self._trigger_checks) if task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         self.wake.request_stop()  # раньше отмены: прерванная команда не должна озвучить ошибку
         for command in list(self._commands):
             command.cancel()
         self.speaker.stop()  # иначе микрофон не освободится, пока не договорит длинный ответ
-        services = [self.wake, self.tunnel, *([self.pc.downloader, self.pc.semantic] if self.pc else [])]
+        services = [self.wake, self.triggers, self.tunnel, *([self.pc.downloader, self.pc.semantic] if self.pc else [])]
         results = await asyncio.gather(*(asyncio.to_thread(service.stop) for service in services),
                                        return_exceptions=True)
         for result in results:
@@ -121,11 +130,20 @@ def build(settings: Settings) -> Container:
     gemini = GeminiClient(settings.gemini_api_key, settings.gemini_model, settings.gemini_timeout_seconds)
     speaker = Speaker(settings.tts_rate)
 
-    tools = base_tools(notes, reminders, WeatherTool(settings.default_city), HardwareTool(settings.lhm_url))
+    wake = WakeListener(settings, permissions, speaker)
+    hardware = HardwareTool(settings.lhm_url)
+
+    tools = base_tools(notes, reminders, WeatherTool(settings.default_city), hardware)
+    rules = RuleStore(db)
+    # Сводка собирается без модели и только из безопасных инструментов: другие движку недоступны.
+    safe = {tool.name: tool.function for tool in tools if tool.safe and tool.name in BRIEFING}
+    triggers = Triggers(rules, speaker, wake, safe, hardware.get_pc_status)
+    tools += trigger_tools(TriggerTools(rules))
     pc = None
     if pc_config is not None:
         embedder = OllamaEmbedder(settings.ollama_url, settings.semantic_model)
-        pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder)
+        pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
+                         triggers)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
 
@@ -136,7 +154,7 @@ def build(settings: Settings) -> Container:
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
-        wake=WakeListener(settings, permissions, speaker), tunnel=Tunnel(settings), pc=pc)
+        wake=wake, triggers=triggers, tunnel=Tunnel(settings), pc=pc)
 
 
 def _short(folder: Path) -> str:
@@ -146,13 +164,18 @@ def _short(folder: Path) -> str:
 
 
 def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads,
-                listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder) -> PcControl:
+                listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder, triggers: Triggers) -> PcControl:
     catalog, folders = AppCatalog(config), Folders(config.folders)
     windows = WindowTools(catalog, permissions)
+
+    def saved(file: Path) -> None:
+        listed.remember(file)
+        triggers.downloaded(file)
+
     downloader = DownloadTool(
         config.downloads, folders,
         allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
-        notify=lambda chat, text: chats.add(chat, "note", text), saved=listed.remember)
+        notify=lambda chat, text: chats.add(chat, "note", text), saved=saved)
     files, ops = FileTools(folders, downloads, on_sent=listed.remember), FileOps(folders)
     browser = FolderBrowser(folders, files, ops, _short)
     semantic = SemanticSearch(folders, browser, files, vectors, embedder, lambda: permissions.allowed("files"))

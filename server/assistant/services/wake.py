@@ -30,6 +30,7 @@ PAUSE_SECONDS = 15      # пауза без продления истекает 
 PAUSE_WAIT = 2.0        # сколько ждать, пока освободится микрофон
 MAX_PAUSES = 8          # окон с разговором
 PAUSED = "на паузе: идёт разговор в окне"
+RECORDING, EXECUTING = "записывает команду", "выполняет команду"
 
 Handler = Callable[[bytes], str]
 
@@ -150,10 +151,15 @@ class WakeListener:
         with self._pause_lock:
             self._pauses.pop(name, None)
 
-    def paused(self) -> bool:
+    def paused(self, besides: str = "") -> bool:
+        """besides — чью паузу не считать."""
         with self._pause_lock:
             self._expire()
-            return bool(self._pauses)
+            return any(name != besides for name in self._pauses)
+
+    def busy(self) -> bool:
+        """Сейчас записывается или выполняется команда: пауза оборвала бы её."""
+        return self.status in (RECORDING, EXECUTING)
 
     def _expire(self) -> None:
         now = time.monotonic()
@@ -239,13 +245,13 @@ class WakeListener:
                 levels.append(loudness(block))
                 if not self._recognized(recognizer, block):
                     continue
-                self.status = "записывает команду"
+                self.status = RECORDING
                 threshold = max(300.0, sorted(levels)[len(levels) // 5] * 3)
                 threading.Thread(target=beep, daemon=True).start()
                 command = record_command(next_block, list(recent), threshold)
                 if not self._active():
                     break
-                self.status = "выполняет команду"
+                self.status = EXECUTING
                 self._execute(handler, to_wav(command))
                 while not blocks.empty():  # не слушать собственный ответ
                     blocks.get_nowait()

@@ -3,36 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<title>Голосовой ассистент</title>
-<link rel="stylesheet" href="style.css?v=3">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0D1424">
+<title>Джарвис</title>
+<link rel="stylesheet" href="style.css?v=4">
 </head>
-<body data-state="idle">
-<header>
-  <h1>Голосовой ассистент</h1>
-  <div class="tools">
-    <button class="chip" id="ttsBtn" aria-pressed="true">Озвучка</button>
-    <button class="chip" id="settingsBtn">Настройки</button>
-  </div>
-</header>
-<nav id="chats" aria-label="Чаты"></nav>
+<body data-state="idle" data-view="home">
+<nav id="menu" aria-label="Разделы">
+  <div class="brand">Джарвис</div>
+  <button type="button" data-view="home" data-icon="home"><span>Главная</span></button>
+  <button type="button" data-view="files" data-icon="folder"><span>Файлы</span></button>
+  <button type="button" data-view="chat" data-icon="chat"><span>Чат</span></button>
+  <button type="button" data-view="tasks" data-icon="check"><span>Задачи</span></button>
+</nav>
+<div id="page">
+  <header>
+    <h1 id="title">Главная</h1>
+    <span class="online"><span class="dot"></span><span id="linkText">Подключаюсь…</span></span>
+    <div class="tools">
+      <button class="chip" type="button" id="stopTts" data-icon="silence" title="Остановить озвучку на всех устройствах (Esc)"><span class="wide">Стоп озвучка</span></button>
+      <button class="chip" type="button" id="settingsBtn" data-icon="gear" title="Настройки"><span class="wide">Настройки</span></button>
+    </div>
+  </header>
+  <section id="offline" class="card" role="status" hidden>
+    <div><b id="offlineTitle">Нет связи</b><p id="offlineText"></p></div>
+    <button type="button" class="btn primary" id="retry">Повторить</button>
+  </section>
 
-<main id="feed" aria-live="polite">
-  <p class="empty" id="empty">Напишите сообщение или нажмите на микрофон.</p>
-</main>
+  <section class="view" data-view="home">
+    <div class="talk">
+      <button type="button" id="talk" aria-label="Поговорить с Джарвисом"><span class="core" data-icon="mic"></span></button>
+      <h2>Поговорить</h2>
+      <p class="muted" id="jarvis"></p>
+    </div>
+    <div class="card" id="metrics">
+      <div class="metric" data-icon="cpu"><span>Процессор</span><b id="cpu">—</b><progress id="cpuBar" max="100" value="0" aria-label="Процессор"></progress></div>
+      <div class="metric" data-icon="memory"><span>Память</span><b id="ram">—</b><progress id="ramBar" max="100" value="0" aria-label="Память"></progress></div>
+      <div class="metric" data-icon="disk"><span>Диск</span><b id="disk">—</b><progress id="diskBar" max="100" value="0" aria-label="Диск"></progress></div>
+    </div>
+  </section>
 
-<footer>
-  <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span>
-    <button class="chip" type="button" id="stopTts" title="Остановить озвучку на всех устройствах (Esc)">■ Стоп озвучка</button></div>
-  <div class="composer">
-    <textarea id="text" rows="1" maxlength="4000" placeholder="Сообщение..." aria-label="Сообщение" enterkeyhint="send"></textarea>
-  <button class="mic" type="button" id="rec" aria-label="Начать запись">
-    <svg class="m" viewBox="0 0 24 24"><path d="M12 15a4 4 0 0 0 4-4V6a4 4 0 0 0-8 0v5a4 4 0 0 0 4 4Zm6-4a6 6 0 0 1-12 0H4a8 8 0 0 0 7 7.94V22h2v-3.06A8 8 0 0 0 20 11h-2Z"/></svg>
-    <svg class="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-  </button>
-    <button class="btn primary" type="button" id="sendBtn">Отправить</button>
-  </div>
-</footer>
+  <section class="view" data-view="files"><div class="list" id="shelf"></div></section>
+
+  <section class="view" data-view="chat">
+    <div class="bar"><div id="chats" role="group" aria-label="Чаты"></div><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
+    <main id="feed" aria-live="polite"></main>
+    <footer>
+      <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
+      <div class="composer">
+        <textarea id="text" rows="1" maxlength="4000" placeholder="Сообщение…" aria-label="Сообщение" enterkeyhint="send"></textarea>
+        <button class="mic" type="button" id="rec" aria-label="Начать запись"><span class="m" data-icon="mic"></span><span class="stop" data-icon="stop"></span></button>
+        <button class="btn primary" type="button" id="sendBtn" data-icon="send" aria-label="Отправить"><span class="wide">Отправить</span></button>
+      </div>
+    </footer>
+  </section>
+
+  <section class="view" data-view="tasks"><div class="list" id="tasks"></div></section>
+</div>
+<div id="toast" role="alert" hidden></div>
 
 <dialog id="dlg">
   <form id="form">
@@ -53,7 +81,8 @@
     </div>
   </form>
 </dialog>
-<script src="markup.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="icons.js?v=4"></script>
+<script src="markup.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>

@@ -51,7 +51,27 @@
   }
   // Ошибки не хранятся на сервере и переживают перерисовку ленты.
   const errors = [];
-  const err = (t) => { errors.push(t); addMsg('err', t); };
+  const err = (t) => { errors.push(t); addMsg('err', t); if (document.body.dataset.view !== 'chat') toast(t); };
+  let toastTimer = null;
+  function toast(text) {
+    $('toast').textContent = text;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 7000);
+  }
+
+  // Разделы
+  const TITLES = { home: 'Главная', files: 'Файлы', chat: 'Чат', tasks: 'Задачи' };
+  function show(view) {
+    document.body.dataset.view = view;
+    $('title').textContent = TITLES[view];
+    document.querySelectorAll('#menu button').forEach((b) => {
+      if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    if (view === 'chat') $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
+  }
+  document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
 
   function pickMime() {
     if (!window.MediaRecorder) return null;
@@ -152,11 +172,13 @@
   let syncing = false;
 
   async function sync(force) {
-    if (!serverUrl() || !store.get('apiKey') || (syncing && !force)) return;
+    if (!serverUrl() || !store.get('apiKey')) return link('Нужен ключ', 'Укажите API Key в настройках.');
+    if (syncing && !force) return;
     syncing = true;
     try {
       const asked = chatId;
       const data = await (await api('/api/state?chat=' + encodeURIComponent(asked), { signal: AbortSignal.timeout(15000) })).json();
+      link();
       noticeStop(data.speech);
       if (asked !== chatId) return; // пока ждали, переключили чат
       state = data;
@@ -167,9 +189,129 @@
       renderFeed(force);
       remind(data.reminders.due);
       renderRights();
+      renderHome();
+      renderTasks();
+      renderShelf();
     } catch (e) {
+      const same = serverUrl() === location.origin; // страницу отдал сам ассистент
+      const why = !e.status && same ? 'Проверьте, что ассистент на компьютере запущен.' : explain(e.status ? e : { network: true });
+      if (e.status === 401) link('Неверный ключ', 'Проверьте API Key в настройках.');
+      else link(e.status ? 'Сервер ответил ошибкой' : 'Нет связи', why);
       if (force) err(explain(e.status ? e : { network: true }));
     } finally { syncing = false; }
+  }
+
+  // Связь: точка в шапке и карточка с «Повторить». Без аргументов — связь есть.
+  let lost = null;
+  function link(title = '', text = '') {
+    document.body.dataset.link = title ? 'off' : 'on';
+    $('linkText').textContent = title || 'На связи';
+    $('metrics').hidden = Boolean(title);
+    if (title) $('jarvis').textContent = '';
+    $('offline').hidden = !title;
+    if (lost === title + text) return;
+    lost = title + text;
+    $('offlineTitle').textContent = title;
+    $('offlineText').textContent = text;
+  }
+  $('retry').onclick = async () => {
+    if (!store.get('apiKey')) return openSettings();
+    $('retry').disabled = true;
+    $('retry').textContent = 'Проверяю…';
+    await sync();
+    $('retry').disabled = false;
+    $('retry').textContent = 'Повторить';
+  };
+
+  function renderHome() {
+    $('jarvis').textContent = '«Джарвис»: ' + state.jarvis;
+    for (const name of ['cpu', 'ram', 'disk']) {
+      const value = state.system?.[name + '_percent'];
+      $(name).textContent = value == null ? '—' : Math.round(value) + '%';
+      $(name + 'Bar').value = value ?? 0;
+    }
+  }
+
+  const card = (icon, name, note, ...buttons) => {
+    const box = document.createElement('div');
+    const what = document.createElement('div');
+    box.className = 'card item';
+    what.className = 'what';
+    for (const [kind, text] of [['name', name], ['muted', note]]) {
+      const line = document.createElement('div');
+      line.className = kind;
+      line.textContent = text;
+      what.append(line);
+    }
+    box.append(Icons.make(icon), what, ...buttons);
+    return box;
+  };
+  const heading = (text) => Object.assign(document.createElement('h2'), { textContent: text });
+  const emptyNote = (text) => Object.assign(document.createElement('p'), { className: 'empty', textContent: text });
+
+  // Перерисовка только при переменах: иначе кнопка пропадала бы из-под курсора.
+  const shown = {};
+  function changed(name, data) {
+    const signature = JSON.stringify(data);
+    if (shown[name] === signature) return false;
+    shown[name] = signature;
+    return true;
+  }
+
+  function renderTasks() {
+    const { due, upcoming = [] } = state.reminders;
+    if (!changed('tasks', [due, upcoming])) return;
+    const act = (label, r, path) => {
+      const b = button(label, async () => {
+        b.disabled = true;
+        try { await api(`/api/reminders/${r.id}/${path}`, { method: 'POST' }); await sync(true); }
+        catch (e) { err(explain(e.status ? e : { network: true })); }
+        b.disabled = false;
+      });
+      return b;
+    };
+    const when = (r) => r.due + (REPEATS[r.repeat] ? `, ${REPEATS[r.repeat]}` : '');
+    const seen = new Set();
+    const next = upcoming.filter((r) => !r.series || (!seen.has(r.series) && seen.add(r.series)));
+    const parts = [];
+    if (due.length) parts.push(heading('Пора'));
+    due.forEach((r) => { const c = card('check', r.text, when(r), act('Готово', r, 'done')); c.classList.add('due'); parts.push(c); });
+    if (next.length) parts.push(heading('Впереди'));
+    next.forEach((r) => {
+      const cancel = button('Отменить', async () => {
+        const whole = r.repeat ? 'Отменить все повторы напоминания?' : 'Отменить напоминание?';
+        if (!window.confirm(`${whole}\n${r.text}`)) return;
+        cancel.disabled = true;
+        // Прежний сервер отмены не знает: разовое снимается через «готово».
+        try { await api(`/api/reminders/${r.id}/${r.repeat ? 'cancel' : 'done'}`, { method: 'POST' }); await sync(true); }
+        catch (e) { err(explain(e.status ? e : { network: true })); }
+        cancel.disabled = false;
+      });
+      parts.push(card('check', r.text, when(r), cancel));
+    });
+    if (!parts.length) parts.push(emptyNote('Напоминаний нет. Попросите Джарвиса напомнить о чём-нибудь.'));
+    $('tasks').replaceChildren(...parts);
+  }
+
+  const fileSize = (n) => (n < 1024 ? `${n} Б` : n < 1048576 ? `${Math.round(n / 1024)} КБ` : `${(n / 1048576).toFixed(1).replace('.', ',')} МБ`);
+
+  function renderShelf() {
+    const list = state.shelf || []; // у прежнего сервера списка нет
+    if (!changed('shelf', [list, state.pc_control, state.permissions.files])) return;
+    if (!state.pc_control || !state.permissions.files) {
+      return $('shelf').replaceChildren(emptyNote(state.pc_control
+        ? 'Разрешение «Файлы» выключено в настройках.' : 'Файлы работают только с управлением ПК.'));
+    }
+    if (!list.length) return $('shelf').replaceChildren(emptyNote('Недавних файлов нет.'));
+    $('shelf').replaceChildren(heading('Недавние'), ...list.map((file) => {
+      const save = button('Скачать', async () => {
+        save.disabled = true;
+        try { await saveFile(await (await api(`/api/shelf/${file.id}/link`, { method: 'POST' })).json()); }
+        catch (e) { err(explain(e.status ? e : { network: true })); }
+        save.disabled = false;
+      });
+      return card('file', file.name, `${fileSize(file.size)} · ${file.folder}`, ...(file.sendable ? [save] : []));
+    }));
   }
 
   function renderChats() {
@@ -303,16 +445,18 @@
     parent.append(box);
   }
 
+  async function saveFile(file) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await (await api('/api/files/' + file.id)).blob());
+    a.download = file.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+
   function offerFile(file, parent) {
     const save = button('Скачать ' + file.name, async () => {
       save.disabled = true;
-      try {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(await (await api('/api/files/' + file.id)).blob());
-        link.download = file.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      } catch (e) { err(explain(e.status ? e : { network: true })); }
+      try { await saveFile(file); } catch (e) { err(explain(e.status ? e : { network: true })); }
     });
     parent.append(document.createElement('br'), save);
   }
@@ -433,12 +577,14 @@
   $('stopTts').onclick = stopSpeech; // работает всегда: и пока идёт ответ, и при выключенной озвучке
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open) stopSpeech(); });
 
+  $('talk').onclick = () => { if (S.busy) return; show('chat'); start(); };
   $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };
   $('sendBtn').onclick = sendText;
   $('text').onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
   };
   $('text').oninput = (e) => { e.target.style.height = 'auto'; e.target.style.height = e.target.scrollHeight + 2 + 'px'; };
+  show('home');
   setInterval(sync, 4000);
   sync();
   if (!serverUrl() || !store.get('apiKey')) setStatus('Укажите API Key в «Настройках»', 'idle');

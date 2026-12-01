@@ -1,0 +1,113 @@
+<!-- Проверка вида окна с выдуманным сервером: запускает test_features.py в Edge. Пользователю не отдаётся.
+     ?view=tasks (home, files, chat, voice) — только показать раздел, для снимка. -->
+<script>
+(() => {
+  localStorage.setItem('apiKey', 'test');
+  localStorage.setItem('serverUrl', 'http://localhost:1');
+  localStorage.setItem('session_id', 'c1');
+  localStorage.setItem('draft', '0');
+  localStorage.setItem('alertSeen', '1');
+  const now = Math.floor(Date.now() / 1000);
+  const state = {
+    chats: [{ id: 'c1', title: 'Компьютер', updated: now }], chat: 'c1', max_chats: 10,
+    messages: [{ id: 1, role: 'user', text: 'Как себя чувствует компьютер?' },
+      { id: 2, role: 'assistant', text: 'Всё спокойно. Вот нагрузка:\n- **Процессор:** 1%\n- **Память:** 26%\n- **Диск:** 40%' },
+      { id: 3, role: 'user', text: 'Удали старый отчёт' },
+      { id: 4, role: 'assistant', text: 'Нужно разрешение.', confirm: [{ id: 'x', text: 'Удалить файл отчёт.docx?' }] },
+      { id: 5, role: 'assistant', text: 'Процессор: 45 °C\nПамять: 26%\nДиск: 40%' }],
+    shelf: [{ id: 1, name: 'архив.zip', size: 5000, folder: '~\\Documents', sendable: true }],
+    reminders: { due: [{ id: 5, text: 'Проверить почту', due: '', at: now - 60, repeat: '', series: 0 }],
+      upcoming: [{ id: 6, text: 'Позвонить в сервис', due: '', at: now + 60, repeat: '', series: 0 },
+        { id: 7, text: 'Зарядка', due: '', at: now + 86400, repeat: 'daily', series: 3 },
+        { id: 8, text: 'Зарядка', due: '', at: now + 172800, repeat: 'daily', series: 3 }] },
+    permissions: { files: true, apps: true }, permission_titles: { files: 'Файлы', apps: 'Программы' }, local: true,
+    pc_control: true, jarvis: 'слушает', tunnel: { url: '', gist_id: '', error: '', enabled: false },
+    speech: { rate: 1.4, stop_id: 0, stopped_ago: null }, voice: { follow_up: 8 },
+    alerts: [{ id: 1, text: 'старое', at: 0 }, { id: 2, text: 'Температура видеокарты 85°.', at: 0 }],
+    system: { cpu_percent: 1.2, ram_percent: 26, disk_percent: 40 },
+  };
+  const calls = [];
+  window.fetch = async (url, options = {}) => {
+    const path = url.replace('http://localhost:1', '');
+    calls.push((options.method || 'GET') + ' ' + path);
+    const data = path.startsWith('/api/state') ? state
+      : path.startsWith('/api/browse?root') ? { root: 0, path: '', total: 2, next: null, entries: [
+        { name: 'Отчёты', folder: true, size: 0, modified: now, sendable: false },
+        { name: 'план.pdf', folder: false, size: 20480, modified: now, sendable: true, openable: true }] }
+        : path.startsWith('/api/browse') ? { roots: [{ root: 0, name: 'Assistant', folder: '~\\Documents' }] }
+          : { ok: true, ready: true, stop_id: 1 };
+    return { ok: true, status: 200, json: async () => data };
+  };
+  navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); // настоящий микрофон не трогаем
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $ = (id) => document.getElementById(id);
+  let total = 0;
+  const check = (name, ok) => { total++; if (!ok) throw new Error(name); };
+  const go = async (view) => { document.querySelector(`#menu [data-view=${view}]`).click(); await sleep(300); };
+  const visible = (el) => el.getClientRects().length > 0;
+  const fits = (view) => {
+    check(`${view}: страница шире окна`, document.documentElement.scrollWidth <= innerWidth);
+    for (const el of document.querySelectorAll('button, input, textarea, .card, h1')) {
+      if (!visible(el) || el.closest('#crumbs')) continue;
+      const box = el.getBoundingClientRect();
+      check(`${view}: вылезает ${el.id || el.className || el.tagName} ${box.left}..${box.right}`, box.left >= -1 && box.right <= innerWidth + 1);
+      if (el.tagName === 'BUTTON') check(`${view}: низкая кнопка ${el.id || el.textContent} ${box.height}`, box.height >= 43);
+    }
+  };
+  const run = async () => {
+    await sleep(800);
+    const only = new URLSearchParams(location.search).get('view');
+    if (only) { if (only === 'voice') $('talk').click(); else await go(only); return ''; }
+    await document.fonts.ready;
+    check('шрифт заголовков', document.fonts.check('700 34px Tektur') && [...document.fonts].some((f) => f.family === 'Tektur' && f.status === 'loaded'));
+    check('шрифт текста', [...document.fonts].some((f) => f.family.includes('Plex') && f.status === 'loaded'));
+    check('название', $('title').textContent === 'J.a.r.v.i.s.');
+    check('на связи', $('linkText').textContent === 'Компьютер в сети');
+    check('эмблема', $('talk').querySelector('svg') && getComputedStyle($('talk')).backgroundImage === 'none');
+    check('нагрузка', [$('cpu'), $('ram'), $('disk')].map((b) => b.textContent).join() === '1%,26%,40%');
+    check('триггер показан', $('toast').textContent === 'Температура видеокарты 85°.');
+    check('меню', (innerWidth > 720) === ($('menu').getBoundingClientRect().left === 0 && $('menu').clientHeight > innerHeight / 2));
+    fits('главная');
+    await go('tasks');
+    check('следующая', document.querySelector('.next b').textContent === 'Позвонить в сервис');
+    check('расписание', document.querySelectorAll('#tasks .item').length === 3);
+    check('пора', document.querySelector('#tasks .due .when').textContent === 'Пора');
+    fits('задачи');
+    const before = calls.filter((c) => c.startsWith('POST')).length;
+    [...document.querySelectorAll('.next .btn')][0].click();
+    check('изменить время только вписывает', $('text').value === 'Перенеси напоминание «Позвонить в сервис» на ');
+    $('text').value = 'моё';
+    await go('tasks');
+    [...document.querySelectorAll('.next .btn')][0].click();
+    check('набранное не затирается', $('text').value === 'моё');
+    check('ничего не отправлено', calls.filter((c) => c.startsWith('POST')).length === before);
+    $('text').value = '';
+    await go('chat');
+    check('карточка нагрузки одна', document.querySelectorAll('.load').length === 1);
+    check('цифры карточки', document.querySelector('.load').textContent === 'Процессор1%Память26%Диск40%');
+    check('кнопки подтверждения', document.querySelectorAll('.ask button').length === 2);
+    fits('чат');
+    await go('files');
+    await sleep(300);
+    check('папки', document.querySelector('#entries .name').textContent === 'Assistant');
+    document.querySelector('#entries .into').click();
+    await sleep(300);
+    check('файлы', document.querySelectorAll('#entries .item').length === 2);
+    fits('файлы');
+    await go('home');
+    $('talk').click();
+    await sleep(600);
+    check('экран разговора', visible($('voice')) && visible($('voiceDone')) && $('voiceIcon').querySelector('svg'));
+    fits('разговор');
+    $('voiceExit').click();
+    check('«Отменить» закрывает', $('voice').hidden);
+    $('settingsBtn').click();
+    check('прерывание включено', $('barge').checked);
+    fits('настройки');
+    return 'OK ' + total;
+  };
+  addEventListener('load', () => run().catch((e) => 'FAIL ' + e.message).then((text) => {
+    if (text) document.body.replaceChildren(Object.assign(document.createElement('pre'), { id: 'result', textContent: text }));
+  }));
+})();
+</script>

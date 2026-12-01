@@ -66,7 +66,7 @@
   }
 
   // Разделы
-  const TITLES = { home: 'Главная', files: 'Файлы', chat: 'Чат', tasks: 'Задачи' };
+  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи' };
   function show(view) {
     document.body.dataset.view = view;
     $('title').textContent = TITLES[view];
@@ -220,7 +220,7 @@
   let lost = null;
   function link(title = '', text = '') {
     document.body.dataset.link = title ? 'off' : 'on';
-    $('linkText').textContent = title || 'На связи';
+    $('linkText').textContent = title || 'Компьютер в сети';
     $('metrics').hidden = Boolean(title);
     if (title) $('jarvis').textContent = '';
     $('offline').hidden = !title;
@@ -273,39 +273,81 @@
     return true;
   }
 
+  // {время, день}: «23:00», «сегодня»; у напоминания без отметки времени — его собственная надпись.
+  function moment(r) {
+    if (!r.at) return [r.due, ''];
+    const at = new Date(r.at * 1000);
+    const day = (shift) => { const d = new Date(); d.setDate(d.getDate() + shift); return d.toDateString(); };
+    const near = ['сегодня', 'завтра'].find((_, i) => day(i) === at.toDateString());
+    const full = at.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+    return [at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }), near || full];
+  }
+
+  // Начало фразы в чат; отправляет её только сам пользователь. Набранное не теряется.
+  function compose(text) {
+    show('chat');
+    const box = $('text');
+    if (!box.value.trim() || box.value.startsWith('Перенеси напоминание «')) box.value = text;
+    else toast('В чате уже набрано сообщение. Отправьте или сотрите его.');
+    box.focus();
+  }
+
   function renderTasks() {
     const { due, upcoming = [] } = state.reminders;
-    if (!changed('tasks', [due, upcoming])) return;
-    const act = (label, r, path) => {
-      const b = button(label, async () => {
-        b.disabled = true;
-        try { await api(`/api/reminders/${r.id}/${path}`, { method: 'POST' }); await sync(true); }
-        catch (e) { err(explain(e.status ? e : { network: true })); }
-        b.disabled = false;
+    if (!changed('tasks', [due, upcoming, new Date().toDateString()])) return;
+    const send = async (control, path) => {
+      control.disabled = true;
+      try { await api(path, { method: 'POST' }); await sync(true); }
+      catch (e) { err(explain(e.status ? e : { network: true })); }
+      control.disabled = false;
+    };
+    const cancel = (r, label) => {
+      const b = button(label, () => {
+        const whole = r.repeat ? 'Отменить все повторы напоминания?' : 'Отменить напоминание?';
+        // Прежний сервер отмены не знает: разовое снимается через «готово».
+        if (window.confirm(`${whole}\n${r.text}`)) send(b, `/api/reminders/${r.id}/${r.repeat ? 'cancel' : 'done'}`);
       });
       return b;
     };
-    const when = (r) => r.due + (REPEATS[r.repeat] ? `, ${REPEATS[r.repeat]}` : '');
+    const row = (r, isDue) => {
+      const [time, day] = moment(r);
+      const when = Object.assign(document.createElement('span'), { className: 'when', textContent: isDue ? 'Пора' : `${day} ${time}`.trim() });
+      const control = isDue ? button('Готово', () => send(control, `/api/reminders/${r.id}/done`)) : cancel(r, 'Отменить');
+      const box = card('clock', r.text, REPEATS[r.repeat] || '', when, control);
+      box.classList.toggle('due', isDue);
+      return box;
+    };
     const seen = new Set();
     const next = upcoming.filter((r) => !r.series || (!seen.has(r.series) && seen.add(r.series)));
     const parts = [];
-    if (due.length) parts.push(heading('Пора'));
-    due.forEach((r) => { const c = card('check', r.text, when(r), act('Готово', r, 'done')); c.classList.add('due'); parts.push(c); });
-    if (next.length) parts.push(heading('Впереди'));
-    next.forEach((r) => {
-      const cancel = button('Отменить', async () => {
-        const whole = r.repeat ? 'Отменить все повторы напоминания?' : 'Отменить напоминание?';
-        if (!window.confirm(`${whole}\n${r.text}`)) return;
-        cancel.disabled = true;
-        // Прежний сервер отмены не знает: разовое снимается через «готово».
-        try { await api(`/api/reminders/${r.id}/${r.repeat ? 'cancel' : 'done'}`, { method: 'POST' }); await sync(true); }
-        catch (e) { err(explain(e.status ? e : { network: true })); }
-        cancel.disabled = false;
-      });
-      parts.push(card('check', r.text, when(r), cancel));
-    });
-    if (!parts.length) parts.push(emptyNote('Напоминаний нет. Попросите Джарвиса напомнить о чём-нибудь.'));
-    $('tasks').replaceChildren(...parts);
+    if (next.length) parts.push(nextTask(next[0], cancel));
+    const rows = [...due.map((r) => row(r, true)), ...next.map((r) => row(r, false))];
+    if (rows.length) {
+      rows[0].classList.add('first');
+      rows.at(-1).classList.add('last');
+      parts.push(heading('Расписание'), ...rows);
+    } else parts.push(emptyNote('Напоминаний нет. Попросите Jarvis напомнить о чём-нибудь.'));
+    const add = button('Добавить голосом', () => $('talk').click());
+    add.classList.add('primary');
+    add.prepend(Icons.make('mic'));
+    $('tasks').replaceChildren(...parts, add);
+  }
+
+  function nextTask(r, cancel) {
+    const make = (tag, text, className = '') => Object.assign(document.createElement(tag), { textContent: text, className });
+    const [time, day] = moment(r);
+    const box = make('div', '', 'card next');
+    const what = make('div', '', 'what');
+    what.append(make('small', 'Следующая'), make('b', r.text));
+    if (REPEATS[r.repeat]) what.append(make('small', REPEATS[r.repeat]));
+    const at = make('div', '', 'at');
+    at.append(make('b', time), make('small', day));
+    const acts = make('div', '', 'acts');
+    const off = cancel(r, 'Отменить задачу');
+    off.classList.add('danger');
+    acts.append(button('Изменить время', () => compose(`Перенеси напоминание «${r.text}» на `)), off);
+    box.append(what, at, acts);
+    return box;
   }
 
   const fileSize = (n) => (n < 1024 ? `${n} Б` : n < 1048576 ? `${Math.round(n / 1024)} КБ` : `${(n / 1048576).toFixed(1).replace('.', ',')} МБ`);
@@ -400,6 +442,24 @@
     return box;
   }
 
+  // Карточка нагрузки: цифры только из самого ответа, те же правила, что в Load.java.
+  function loadOf(text) {
+    const row = (name) => new RegExp(`^[\\s*•-]*${name}[\\s*:—–-]*(?:загрузка|занято)?[\\s*:—–-]*(\\d{1,3})(?:[.,]\\d+)?\\s?%`, 'imu');
+    const found = ['(?:процессор|cpu|цп)', '(?:оперативная память|память|ram|озу)', 'диск'].map((name) => Number(row(name).exec(text)?.[1] ?? NaN));
+    return found.every((n) => n <= 100) ? found : null;
+  }
+  function loadCard(values) {
+    const box = document.createElement('div');
+    box.className = 'card load';
+    ['Процессор', 'Память', 'Диск'].forEach((name, i) => {
+      const line = document.createElement('div');
+      line.append(Object.assign(document.createElement('span'), { textContent: name }),
+        Object.assign(document.createElement('b'), { textContent: values[i] + '%' }));
+      box.append(line);
+    });
+    return box;
+  }
+
   function renderFeed(force) {
     if (S.busy && !force) return;
     const messages = state.chat === chatId ? state.messages : [];
@@ -411,6 +471,8 @@
     $('feed').replaceChildren();
     for (const m of messages) {
       const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text, null, m.role !== 'user');
+      const load = m.role === 'user' ? null : loadOf(m.text);
+      if (load) box.append(loadCard(load));
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
     }

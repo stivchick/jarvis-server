@@ -22,7 +22,7 @@ class VoiceCapture {
       this.stream = stream;
       stream.getTracks().forEach((t) => { t.onended = () => this.fail('Микрофон отключился.'); });
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=8');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=9');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       this.vad = new Vad();
@@ -59,6 +59,22 @@ class VoiceCapture {
     this.on.failed(why);
   }
 
+  // «Готово»: отправить сказанное, не дожидаясь паузы.
+  finish() {
+    if (this.stopped || !this.vad) return;
+    const event = this.vad.finish();
+    if (event === 'finished') return this.ready();
+    if (event === 'discarded') this.phrase = [];
+    this.on.nothing();
+  }
+
+  ready() {
+    const extra = Math.max(0, this.vad.quiet - VoiceCapture.TAIL_FRAMES);
+    const wav = VoiceCapture.wav(this.phrase.slice(0, this.phrase.length - extra));
+    this.stop();
+    this.on.phrase(wav);
+  }
+
   frame(samples) {
     if (this.stopped) return;
     const level = Vad.level(samples) * VoiceCapture.BOOST;
@@ -69,12 +85,7 @@ class VoiceCapture {
     else if (this.before.push(samples) > VAD.LOOKBACK) this.before.shift();
     if (event === 'started') { this.phrase = this.before; this.before = []; }
     else if (event === 'discarded') this.phrase = [];
-    else if (event === 'finished') {
-      const extra = Math.max(0, this.vad.quiet - VoiceCapture.TAIL_FRAMES);
-      const wav = VoiceCapture.wav(this.phrase.slice(0, this.phrase.length - extra));
-      this.stop();
-      return this.on.phrase(wav);
-    }
+    else if (event === 'finished') return this.ready();
     // Счётчик идёт и во время шума, который окажется не речью.
     if (++this.total >= this.silence && !this.vad.speech) {
       this.stop();
@@ -111,7 +122,7 @@ class BargeIn {
       if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
       this.stream = stream;
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=8');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=9');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       const barge = new Barge();
@@ -220,13 +231,13 @@ const Voice = (app) => {
       display('speaking', 'Говорю', V.micOn && !V.failed && app.barge() ? 'Заговорите, чтобы перебить, или нажмите Esc.' : 'Клик или Esc — перебить.');
     } else if (V.failed) {
       stopCapture();
-      display('error', 'Ошибка', 'Микрофон выключен. Нажмите на круг, чтобы продолжить.');
+      display('error', 'Ошибка', 'Микрофон выключен. Нажмите на эмблему, чтобы продолжить.');
     } else if ($('voiceAsk').children.length) {
       stopCapture();
-      display('confirm', 'Нужно подтверждение', 'Нажмите кнопку. Голосом подтвердить нельзя.');
+      display('confirm', 'Жду кнопку', 'Нажмите кнопку. Голосом подтвердить нельзя.');
     } else if (!V.micOn) {
       stopCapture();
-      display('off', 'Микрофон выключен', V.offReason + ' Нажмите на круг, чтобы включить.');
+      display('off', 'Выключен', V.offReason + ' Нажмите на эмблему, чтобы включить.');
     } else if (!pause.ready) {
       stopCapture();
       display('wait', 'Готовлюсь', 'Жду, пока «Джарвис» на компьютере освободит микрофон.');
@@ -237,7 +248,8 @@ const Voice = (app) => {
     }
     const wanted = V.micOn && !V.failed;
     $('voiceMicIcon').replaceChildren(Icons.make(wanted ? 'mic' : 'micOff'));
-    $('voiceMicLabel').textContent = wanted ? 'Выключить микрофон' : 'Включить микрофон';
+    $('voiceMic').title = wanted ? 'Выключить микрофон' : 'Включить микрофон';
+    $('voiceMic').setAttribute('aria-label', $('voiceMic').title);
   }
 
   let face = '';
@@ -245,8 +257,9 @@ const Voice = (app) => {
     if (face !== state) {
       face = state;
       $('voice').dataset.voice = state;
-      const icon = { speaking: 'robot', thinking: 'robot', confirm: 'check', off: 'micOff', error: 'micOff' }[state] || 'mic';
-      $('voiceIcon').replaceChildren(Icons.make(icon));
+      const label = { listening: 'Готово', speaking: 'Перебить', thinking: 'Не озвучивать', off: 'Включить', error: 'Включить' }[state];
+      $('voiceDone').textContent = label || 'Готово';
+      $('voiceDone').disabled = !label; // ждут кнопки подтверждения: «Готово» ничего не подтверждает
       if (state !== 'listening') $('voiceOrb').style.setProperty('--loud', 0);
     }
     if ($('voiceTitle').textContent !== title) $('voiceTitle').textContent = title;
@@ -281,6 +294,7 @@ const Voice = (app) => {
       started: () => { V.live = true; next(); },
       level: (value) => $('voiceOrb').style.setProperty('--loud', value.toFixed(2)),
       phrase: (wav) => { forget(); send(wav); },
+      nothing: () => { $('voiceHint').textContent = 'Пока ничего не слышно. Скажите и нажмите «Готово».'; },
       silence: () => { forget(); turnOff('Долго было тихо.'); next(); },
       failed: (why) => { forget(); fail(why); next(); },
     }, V.follow ? app.followUp() : FIRST_SECONDS);
@@ -355,7 +369,7 @@ const Voice = (app) => {
         return;
       }
       V.unheard = 0;
-      $('voiceSaid').textContent = 'Вы: ' + data.transcript;
+      $('voiceSaid').textContent = data.transcript;
       $('voiceAsk').replaceChildren(...(data.confirm || []).map(ask));
       answer(data.reply_text, asked);
       $('voiceAsk').lastElementChild?.scrollIntoView({ block: 'nearest' }); // кнопки видны и под длинным ответом
@@ -529,6 +543,7 @@ const Voice = (app) => {
     else turnOn();
     next();
   };
+  $('voiceDone').onclick = (e) => { e.stopPropagation(); if (V.capture && V.live) V.capture.finish(); else tap(); };
   $('voiceExit').onclick = (e) => { e.stopPropagation(); close(); };
   document.addEventListener('keydown', (e) => {
     if (V.open && e.key === 'Escape' && !e.repeat && (V.speaking || V.busy)) tap();

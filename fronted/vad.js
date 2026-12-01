@@ -37,7 +37,13 @@ class Vad {
     this.quiet = level > Math.max(VAD.MIN_KEEP, floor * 2) ? 0 : this.quiet + 1;
     if (this.quiet < VAD.END_QUIET && this.levels.length < VAD.MAX_FRAMES) return '';
     // Окончательная проверка по фону, который виден уже после фразы: ровный шум её не пройдёт.
-    const threshold = Math.max(VAD.MIN_KEEP, floor * 2.5);
+    return this.close(Math.max(VAD.MIN_KEEP, floor * 2.5));
+  }
+
+  // Фразу закончил сам пользователь. Фон уже не уточнить, поэтому отсекаются только щелчки и тишина.
+  finish() { return this.speech ? this.close(VAD.MIN_KEEP) : ''; }
+
+  close(threshold) {
     const voiced = this.levels.filter((one) => one > threshold).length;
     this.speech = false;
     this.recent.fill(false);

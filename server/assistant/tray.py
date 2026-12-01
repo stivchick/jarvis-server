@@ -16,8 +16,11 @@ def _image():
 
     image = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.ellipse((2, 2, SIZE - 3, SIZE - 3), fill=(37, 99, 235, 255))
-    draw.ellipse((18, 18, SIZE - 19, SIZE - 19), fill=(255, 255, 255, 255))
+    # Малая эмблема: тёмный круг, голубое кольцо, янтарная дуга.
+    draw.ellipse((1, 1, SIZE - 2, SIZE - 2), fill=(15, 27, 51, 255))
+    draw.arc((8, 8, SIZE - 9, SIZE - 9), 0, 360, fill=(92, 194, 242, 255), width=9)
+    draw.arc((8, 8, SIZE - 9, SIZE - 9), 150, 205, fill=(245, 184, 61, 255), width=5)
+    draw.ellipse((22, 22, SIZE - 23, SIZE - 23), fill=(255, 255, 255, 255))
     return image
 
 

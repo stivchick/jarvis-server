@@ -67,6 +67,11 @@ const ended = async () => { fake.speaking = false; said.at(-1).onend?.(); await 
   check('в начале ответа не перебивает', run([25, 9000]), -1);
   check('речь поверх эха', run([25, 1500], [50, 100], [50, 6000]) > 75, true);
 
+  const vad = new Vad();
+  check('«Готово» в тишине', vad.finish(), '');
+  for (const l of [...Array(50).fill(60), ...Array(30).fill(4000)]) vad.add(l);
+  check('«Готово» без паузы', [vad.speech, vad.finish(), vad.speech], [true, 'finished', false]);
+
   const talk = Voice(app);
   talk.open();
   await sleep(500);
@@ -77,6 +82,11 @@ const ended = async () => { fake.speaking = false; said.at(-1).onend?.(); await 
   check('слушает только, не перебьют ли', barge().length, 1);
   await ended();
   check('после ответа открыто окно продолжения', [state(), mic().length, barge().length, mic()[0].seconds], ['listening', 1, 0, 8]);
+  let finished = 0;
+  mic()[0].finish = () => { finished++; };
+  check('надпись «Готово»', [$('voiceDone').textContent, $('voiceDone').disabled], ['Готово', false]);
+  $('voiceDone').click();
+  check('«Готово» просит микрофон закончить фразу', finished, 1);
   const quiet = mic()[0];
   quiet.stop(); // настоящий микрофон перед этим отпускает себя сам
   quiet.on.silence();
@@ -101,6 +111,7 @@ const ended = async () => { fake.speaking = false; said.at(-1).onend?.(); await 
   interrupt();
   await sleep(450);
   check('кнопка: после прерывания микрофон выключен', [state(), mic().length, barge().length], ['confirm', 0, 0]);
+  check('«Готово» не подтверждает', $('voiceDone').disabled, true);
   check('голосом ничего не подтверждено', calls.includes('/api/confirm'), false);
   reply = { reply_text: 'Отменено.' };
   $('voiceAsk').querySelector('button').click();

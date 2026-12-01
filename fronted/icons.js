@@ -2,30 +2,28 @@
 const Icons = (() => {
   const dot = (x, y, r = 1.3) => `<circle cx="${x}" cy="${y}" r="${r}" fill="currentColor" stroke="none"/>`;
   const SHAPES = {
-    home: '<path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4Z"/>',
-    folder: '<path d="M3 5.5h6.5l2 3H21v11H3Z"/>',
+    home: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     file: '<path d="M6 2.5h8l5 5v14H6ZM14 2.5v5h5"/>',
-    chat: `<rect x="3" y="4" width="18" height="13" rx="3.5"/><path d="M7.5 17v4l4.5-4"/>${dot(8, 10.5)}${dot(12, 10.5)}${dot(16, 10.5)}`,
+    chat: '<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 20 12z"/>',
     check: '<rect x="3" y="3" width="18" height="18" rx="3.5"/><path d="m7.5 12 3 3 6-6"/>',
-    gear: '<circle cx="12" cy="12" r="6.3"/><circle cx="12" cy="12" r="2.4"/>'
-      + [0, 45, 90, 135, 180, 225, 270, 315].map((a) =>
-        `<rect x="10.4" y="1.8" width="3.2" height="4.4" rx="1" fill="currentColor" stroke="none" transform="rotate(${a} 12 12)"/>`).join(''),
+    gear: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
     cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor" stroke="none"/>'
       + '<path d="M9 2.5V6m3-3.5V6m3-3.5V6M9 18v3.5m3-3.5v3.5m3-3.5v3.5M2.5 9H6m-3.5 3H6m-3.5 3H6m12-6h3.5M18 12h3.5M18 15h3.5"/>',
     memory: '<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13a8 3 0 0 0 16 0v-13M4 12a8 3 0 0 0 16 0"/>',
     disk: `<rect x="3" y="13" width="18" height="8" rx="2"/><path d="m5 13 2.5-9h9L19 13"/>${dot(17, 17)}`,
-    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-3.5 0h7"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     micOff: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21m-3.5 0h7M3.5 3l17 17"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
-    robot: '<rect x="4" y="5.5" width="16" height="14.5" rx="6"/><path d="M12 5.5V2.8M2 11v4M22 11v4"/><circle cx="9" cy="12.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12.5" r="1.5" fill="currentColor" stroke="none"/><path d="M10 16h4"/>',
-    back: '<path d="M20 12H4m6-6-6 6 6 6"/>',
-    refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9.4M20 4.5v4.9h-4.9"/>',
+    back: '<path d="m15 18-6-6 6-6"/>',
+    refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2.5"/>',
     trash: '<path d="M4 6.5h16M9 6.5l.5-3h5l.5 3m-9 0 1 14h10l1-14m-8 4 .3 6m3.7-6-.3 6"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>',
-    silence: '<path d="M3 9h4l5-4.5v15L7 15H3ZM15.5 9l5.5 6m0-6-5.5 6"/>',
+    silence: '<path d="M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6"/>',
     download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
-    send: '<path d="m3 3.5 18.5 8.5L3 20.5 6 12Z" fill="currentColor" stroke="none"/>',
+    send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
+    tasks: '<path d="M9 6h11M9 12h11M9 18h11M3 6l1.5 1.5L7 5m-4 7 1.5 1.5L7 11"/>',
   };
   function make(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

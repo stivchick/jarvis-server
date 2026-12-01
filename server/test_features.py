@@ -2298,7 +2298,7 @@ class VoiceClientTests(unittest.TestCase):
         front = self.ROOT / "fronted"
         page = re.sub(r"<script src=[^>]*></script>|<link[^>]*>", "", (front / "index.html").read_text(encoding="utf-8"))
         scripts = "".join(f"<script>{(front / name).read_text(encoding='utf-8')}</script>"
-                          for name in ("icons.js", "markup.js", "vad.js", "voice.js"))
+                          for name in ("emblem.js", "icons.js", "markup.js", "vad.js", "voice.js"))
         # Объявления классов в отдельных <script> общие, и заглушки могут их заменить.
         check = (self.ROOT / "server/voice_check.html").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -2311,6 +2311,40 @@ class VoiceClientTests(unittest.TestCase):
         self.assertIsNotNone(found, done.stderr.decode("utf-8", "replace")[-500:])
         self.assertTrue(found[1].startswith("OK "), found[1])
 
+    @WINDOWS
+    def test_window_looks_like_the_app(self):
+        """Настоящая страница с выдуманным сервером: разделы, задачи, карточка нагрузки, ширина."""
+        edge = desktop._edge_path()
+        if not edge:
+            self.skipTest("нет Edge")
+        for width, height in ((1280, 800), (760, 600), (500, 844)):
+            page = (self.ROOT / "fronted/index.html").read_text(encoding="utf-8")
+            check = (self.ROOT / "server/window_check.html").read_text(encoding="utf-8")
+            page = page.replace("<head>", f"<head><base href='{(self.ROOT / 'fronted').as_uri()}/'>", 1)
+            page = page.replace('<script src="emblem', check + '<script src="emblem', 1)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                file = Path(folder) / "check.html"
+                file.write_text(page, encoding="utf-8")
+                done = subprocess.run([str(edge), "--headless=new", "--disable-gpu", "--no-first-run",
+                                       f"--user-data-dir={folder}\\profile", f"--window-size={width},{height}",
+                                       "--virtual-time-budget=20000", "--dump-dom", file.as_uri()],
+                                      capture_output=True, timeout=90)
+            found = re.search(r'id="result">([^<]*)', done.stdout.decode("utf-8", "replace"))
+            self.assertIsNotNone(found, done.stderr.decode("utf-8", "replace")[-500:])
+            self.assertTrue(found[1].startswith("OK "), f"{width}: {found[1]}")
+
+    def test_colors_are_the_same_as_on_the_phone(self):
+        java = (self.ROOT / "android/src/app/jarvis/remote/Palette.java").read_text(encoding="utf-8")
+        style = (self.ROOT / "fronted/style.css").read_text(encoding="utf-8")
+        theirs = {name: value for name, value in re.findall(r"int (\w+) = 0xFF([0-9A-F]{6});", java)}
+        ours = dict(re.findall(r"--([\w-]+):#([0-9A-F]{6})\b", style))
+        pairs = {"ink": "INK", "muted": "MUTED", "accent": "ACCENT", "bg": "BG", "online": "ONLINE", "lime": "LIME",
+                 "online-text": "ONLINE_TEXT", "cpu": "CPU", "ram": "RAM", "disk": "DISK", "danger": "DANGER",
+                 "danger-text": "DANGER_TEXT", "err": "ERROR_BUBBLE", "remind": "REMINDER_BUBBLE",
+                 "ask": "CONFIRM_BUBBLE", "emblem": "EMBLEM", "amber": "EMBLEM_AMBER"}
+        for mine, phone in pairs.items():
+            self.assertEqual(ours[mine], theirs[phone], mine)
+
     def test_follow_up_seconds_are_told_to_clients(self):
         state = TestClient(main.app).get("/api/state", headers=KEY).json()
         self.assertEqual(state["voice"], {"follow_up": 8})
@@ -2318,7 +2352,7 @@ class VoiceClientTests(unittest.TestCase):
     def test_conversation_files_are_served(self):
         page = local_client().get("/").text
         self.assertIn('id="voice"', page)
-        for path in ("/vad.js", "/voice.js", "/mic-worklet.js", "/icons.js"):
+        for path in ("/vad.js", "/voice.js", "/mic-worklet.js", "/icons.js", "/emblem.js"):
             answer = local_client().get(path)
             self.assertEqual(answer.status_code, 200, path)
             self.assertIn("javascript", answer.headers["content-type"])

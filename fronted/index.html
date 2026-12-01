@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0D1424">
-<title>Джарвис</title>
-<link rel="stylesheet" href="style.css?v=8">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#C9D6F7">
+<title>J.a.r.v.i.s.</title>
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body data-state="idle" data-view="home">
 <nav id="menu" aria-label="Разделы">
-  <div class="brand">Джарвис</div>
+  <div class="brand">J.a.r.v.i.s.</div>
   <button type="button" data-view="home" data-icon="home"><span>Главная</span></button>
   <button type="button" data-view="files" data-icon="folder"><span>Файлы</span></button>
   <button type="button" data-view="chat" data-icon="chat"><span>Чат</span></button>
-  <button type="button" data-view="tasks" data-icon="check"><span>Задачи</span></button>
+  <button type="button" data-view="tasks" data-icon="tasks"><span>Задачи</span></button>
 </nav>
 <div id="page">
   <header>
@@ -32,8 +32,7 @@
 
   <section class="view" data-view="home">
     <div class="talk">
-      <button type="button" id="talk" aria-label="Поговорить с Джарвисом"><span class="core" data-icon="mic"></span></button>
-      <h2>Поговорить</h2>
+      <button type="button" id="talk" aria-label="Говорить с Jarvis"></button>
       <p class="muted" id="jarvis"></p>
     </div>
     <div class="card" id="metrics">
@@ -52,7 +51,7 @@
       <div class="bar">
         <button type="button" class="chip" id="up" data-icon="back" aria-label="Назад" title="На папку выше"></button>
         <div id="crumbs"></div>
-        <input type="text" id="find" maxlength="200" placeholder="Часть названия в этой папке" aria-label="Поиск в этой папке" autocomplete="off">
+        <input type="text" id="find" maxlength="200" placeholder="Найти в этой папке" aria-label="Поиск в этой папке" autocomplete="off">
         <button type="button" class="chip" id="reload" data-icon="refresh" aria-label="Обновить" title="Обновить"></button>
       </div>
       <div class="list" tabindex="-1"><div id="entries"></div></div>
@@ -68,7 +67,7 @@
     <footer>
       <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
       <div class="composer">
-        <textarea id="text" rows="1" maxlength="4000" placeholder="Сообщение…" aria-label="Сообщение" enterkeyhint="send"></textarea>
+        <textarea id="text" rows="1" maxlength="4000" placeholder="Напишите Jarvis" aria-label="Сообщение" enterkeyhint="send"></textarea>
         <button class="mic" type="button" id="rec" aria-label="Начать запись"><span class="m" data-icon="mic"></span><span class="stop" data-icon="stop"></span></button>
         <button class="btn primary" type="button" id="sendBtn" data-icon="send" aria-label="Отправить"><span class="wide">Отправить</span></button>
       </div>
@@ -77,18 +76,22 @@
 
   <section class="view" data-view="tasks"><div class="list" id="tasks"></div></section>
 </div>
-<div id="voice" role="dialog" aria-modal="true" aria-label="Разговор с Джарвисом" data-voice="wait" hidden>
-  <h2 id="voiceTitle" aria-live="polite"></h2>
-  <p class="muted" id="voiceHint"></p>
+<div id="voice" role="dialog" aria-modal="true" aria-label="Разговор с J.a.r.v.i.s." data-voice="wait" hidden>
+  <div id="voiceTop">
+    <b>J.a.r.v.i.s.</b>
+    <button type="button" class="chip" id="voiceMic"><span id="voiceMicIcon"></span></button>
+    <h2 id="voiceTitle" aria-live="polite"></h2>
+  </div>
   <button type="button" id="voiceOrb" aria-label="Состояние разговора"><span class="core" id="voiceIcon"></span></button>
+  <p class="muted" id="voiceHint"></p>
   <div id="voiceWords">
-    <p class="muted" id="voiceSaid"></p>
+    <p id="voiceSaid"></p>
     <div class="md" id="voiceAnswer" aria-live="polite"></div>
     <div id="voiceAsk"></div>
   </div>
   <div id="voiceButtons">
-    <button type="button" id="voiceMic"><span id="voiceMicIcon"></span><small id="voiceMicLabel"></small></button>
-    <button type="button" id="voiceExit" data-icon="close"><small>Выйти</small></button>
+    <button type="button" class="btn" id="voiceExit">Отменить</button>
+    <button type="button" class="btn primary" id="voiceDone">Готово</button>
   </div>
 </div>
 <div id="toast" role="alert" hidden></div>
@@ -114,11 +117,12 @@
     </div>
   </form>
 </dialog>
-<script src="icons.js?v=8"></script>
-<script src="markup.js?v=8"></script>
-<script src="vad.js?v=8"></script>
-<script src="voice.js?v=8"></script>
-<script src="files.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="emblem.js?v=9"></script>
+<script src="icons.js?v=9"></script>
+<script src="markup.js?v=9"></script>
+<script src="vad.js?v=9"></script>
+<script src="voice.js?v=9"></script>
+<script src="files.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

@@ -2,7 +2,8 @@
 
 Это не инструмент модели: сюда ведут только действия пользователя (api/browse.py). Наружу уходят названия и
 свойства, а сам файл — лишь по ссылке на выбранный. Клиент не присылает полных путей: только номер папки из
-folders и путь внутри неё. Видно то, что можно получить на телефон: папки и файлы типов SEND_TYPES. Скрытых
+folders и путь внутри неё. Видно то, что можно получить на телефон: папки и файлы типов SEND_TYPES, а
+в окне на самом ПК (local) ещё и то, что можно открыть, — OPEN_TYPES. Скрытых
 (точка или атрибут Windows), секретных, системных и ведущих за пределы folders не видно, и по пути в них не зайти."""
 
 import os
@@ -14,7 +15,8 @@ from typing import Any
 from assistant.config import PROJECT_DIR
 from assistant.errors import ToolError
 from assistant.tools import guard
-from assistant.tools.files import MAX_SEND_BYTES, SEND_TYPES, SKIPPED_DIRS, Folders, FileTools, check_secret
+from assistant.tools.fileops import FileOps
+from assistant.tools.files import MAX_SEND_BYTES, OPEN_TYPES, SEND_TYPES, SKIPPED_DIRS, Folders, FileTools, check_secret
 
 PAGE = 100
 MAX_PATH_CHARS = 1000
@@ -49,8 +51,10 @@ def _split(path: str) -> list[str]:
 class FolderBrowser:
     """short(папка) — как показать папку без имени пользователя Windows."""
 
-    def __init__(self, folders: Folders, files: FileTools, short: Callable[[Path], str]) -> None:
+    def __init__(self, folders: Folders, files: FileTools, ops: FileOps,
+                 short: Callable[[Path], str]) -> None:
         self._folders = folders
+        self._ops = ops
         self._files = files
         self._short = short
 
@@ -64,7 +68,8 @@ class FolderBrowser:
                 continue
         return found
 
-    def entries(self, number: int, path: str = "", query: str = "", offset: int = 0) -> dict[str, Any]:
+    def entries(self, number: int, path: str = "", query: str = "", offset: int = 0,
+                local: bool = False) -> dict[str, Any]:
         """Сначала папки, потом файлы, по PAGE штук. query — часть названия в этой папке, без вложенных."""
         parts = _split(path)
         folder = self._locate(number, parts)
@@ -78,7 +83,7 @@ class FolderBrowser:
                     if wanted and wanted not in item.name.casefold():
                         continue
                     try:
-                        entry = self._entry(number, parts, folder, item)
+                        entry = self._entry(number, parts, folder, item, local)
                     except (ToolError, OSError, ValueError):
                         continue  # закрытое или недоступное просто не показывается
                     if entry:
@@ -98,7 +103,25 @@ class FolderBrowser:
         file = self._locate(number, parts)
         return self._files.link(self._files.safe_file(str(file), SEND_TYPES))
 
-    def _entry(self, number: int, parts: list[str], folder: Path, item: os.DirEntry) -> dict[str, Any] | None:
+    def open(self, number: int, path: str) -> None:
+        """Открыть файл программой по умолчанию. Только из окна на ПК."""
+        self._ops.open_file(str(self._chosen_file(number, path)))
+
+    def reveal(self, number: int, path: str) -> None:
+        """Показать файл или папку в Проводнике. Только из окна на ПК."""
+        parts = _split(path)
+        if not parts:
+            raise ToolError(CLOSED)
+        self._ops.show_in_folder(str(self._locate(number, parts)))
+
+    def _chosen_file(self, number: int, path: str) -> Path:
+        parts = _split(path)
+        if not parts or Path(parts[-1]).suffix.lower() not in OPEN_TYPES:
+            raise ToolError(CLOSED)
+        return self._files.safe_file(str(self._locate(number, parts)), OPEN_TYPES)
+
+    def _entry(self, number: int, parts: list[str], folder: Path, item: os.DirEntry,
+               local: bool) -> dict[str, Any] | None:
         info = item.stat(follow_symlinks=False)
         if not _visible(item.name, info):
             return None
@@ -110,11 +133,13 @@ class FolderBrowser:
         elif guard.system_place(str(target)) or target.is_relative_to(PROJECT_DIR):
             return None
         is_folder = stat.S_ISDIR(info.st_mode)
-        if not is_folder and not (stat.S_ISREG(info.st_mode) and target.suffix.lower() in SEND_TYPES
-                                  and Path(item.name).suffix.lower() in SEND_TYPES):
+        kinds = {target.suffix.lower(), Path(item.name).suffix.lower()}  # и настоящее имя, и имя ссылки
+        if not is_folder and not (stat.S_ISREG(info.st_mode) and kinds <= (OPEN_TYPES if local else SEND_TYPES)):
             return None
-        return {"name": item.name, "folder": is_folder, "size": 0 if is_folder else info.st_size,
-                "modified": int(info.st_mtime), "sendable": not is_folder and info.st_size <= MAX_SEND_BYTES}
+        entry = {"name": item.name, "folder": is_folder, "size": 0 if is_folder else info.st_size,
+                 "modified": int(info.st_mtime),
+                 "sendable": not is_folder and kinds <= SEND_TYPES and info.st_size <= MAX_SEND_BYTES}
+        return {**entry, "openable": not is_folder} if local else entry
 
     def _locate(self, number: int, parts: list[str]) -> Path:
         """Настоящий путь: внутри folders, не системный, и на всём пути нет ничего скрытого и секретного."""

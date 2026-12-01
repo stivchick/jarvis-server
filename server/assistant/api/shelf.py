@@ -1,10 +1,12 @@
 """Вкладка «Файлы»: добавить файл или получить ссылку на него. Только явные действия пользователя."""
 
 import logging
+from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from assistant.api.browse import require_open
 from assistant.api.chat import MAX_MESSAGE_CHARS, check_session
 from assistant.api.deps import Services
 from assistant.container import Container
@@ -57,3 +59,16 @@ def link(number: int, services: Services):
         return shelf.link(number)
     except ToolError as exc:
         raise ApiError(400, str(exc)) from exc
+
+
+@router.post("/api/shelf/{number}/{action}")
+def use(number: int, action: Literal["open", "reveal"], request: Request, services: Services):
+    require_open(request, services)
+    shelf = _shelf(services, "files")
+    try:
+        (shelf.open if action == "open" else shelf.reveal)(number)
+    except ToolError as exc:
+        raise ApiError(400, str(exc)) from exc
+    except OSError as exc:
+        raise ApiError(400, "Не удалось открыть файл.") from exc
+    return {"ok": True}

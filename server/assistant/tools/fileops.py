@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from assistant.errors import ToolError
-from assistant.tools import guard, recycle
+from assistant.tools import guard, recycle, win32
 from assistant.tools.files import MAX_READ_BYTES, OPEN_TYPES, Folders, check_secret, decode
 
 WRITE_TYPES = {".txt", ".md", ".csv", ".log"}
@@ -105,6 +105,15 @@ class FileOps:
                 raise ToolError("Файл не найден или такой тип открывать нельзя.")
             os.startfile(str(place))
         return f"Открыт файл: {place}"
+
+    def show_in_folder(self, path: str) -> None:
+        """Не инструмент: кнопка «Показать в папке» в окне на ПК. Сам файл не открывается."""
+        place = guard.check(self._locate(path))
+        check_secret(place.name)
+        if guard.SHELL_FOLDER.search(place.name) or not (
+                place.is_dir() or place.is_file() and place.suffix.lower() in OPEN_TYPES):
+            raise ToolError("Файл не найден или такой тип показывать нельзя.")
+        win32.reveal(str(place))
 
     def write_file(self, path: str, text: str, mode: str = "create") -> str:
         text = str(text).replace("\r\n", "\n")

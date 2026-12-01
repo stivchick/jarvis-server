@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0D1424">
 <title>Джарвис</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body data-state="idle" data-view="home">
 <nav id="menu" aria-label="Разделы">
@@ -43,7 +43,24 @@
     </div>
   </section>
 
-  <section class="view" data-view="files"><div class="list" id="shelf"></div></section>
+  <section class="view" data-view="files">
+    <div class="bar" id="fileTabs" role="group" aria-label="Что показать">
+      <button type="button" class="chip" data-tab="explorer" aria-pressed="true">Проводник</button>
+      <button type="button" class="chip" data-tab="shelf" aria-pressed="false">Недавние</button>
+    </div>
+    <div id="explorer">
+      <div class="bar">
+        <button type="button" class="chip" id="up" data-icon="back" aria-label="Назад" title="На папку выше"></button>
+        <div id="crumbs"></div>
+        <input type="text" id="find" maxlength="200" placeholder="Часть названия в этой папке" aria-label="Поиск в этой папке" autocomplete="off">
+        <button type="button" class="chip" id="reload" data-icon="refresh" aria-label="Обновить" title="Обновить"></button>
+      </div>
+      <div class="list" tabindex="-1"><div id="entries"></div></div>
+    </div>
+    <div class="list" id="shelf" hidden></div>
+    <div class="card" id="downloads" aria-live="polite" hidden></div>
+    <div class="card" id="picked" hidden></div>
+  </section>
 
   <section class="view" data-view="chat">
     <div class="bar"><div id="chats" role="group" aria-label="Чаты"></div><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
@@ -95,10 +112,11 @@
     </div>
   </form>
 </dialog>
-<script src="icons.js?v=5"></script>
-<script src="markup.js?v=5"></script>
-<script src="vad.js?v=5"></script>
-<script src="voice.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="icons.js?v=6"></script>
+<script src="markup.js?v=6"></script>
+<script src="vad.js?v=6"></script>
+<script src="voice.js?v=6"></script>
+<script src="files.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

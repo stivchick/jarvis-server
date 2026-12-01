@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import threading
 import time
 
 from assistant.errors import ToolError
@@ -35,6 +36,42 @@ def _user32():
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
     user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
     return user32
+
+
+# ---------- Проводник ----------
+
+REVEAL_SECONDS = 10
+
+
+def reveal(path: str) -> None:
+    """Открывает папку и выделяет в ней файл. Через оболочку: ни программы, ни командной строки тут нет."""
+    if os.name != "nt":
+        raise ToolError("Эта функция работает только в Windows.")
+    result: list[int] = []
+    worker = threading.Thread(target=lambda: result.append(_select(path)), name="reveal", daemon=True)
+    worker.start()
+    worker.join(REVEAL_SECONDS)  # Проводник может зависнуть
+    if not result or result[0] < 0:
+        raise ToolError("Проводник не смог показать этот файл.")
+
+
+def _select(path: str) -> int:
+    shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    shell.SHParseDisplayName.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                                         ctypes.c_ulong, ctypes.c_void_p]
+    shell.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_ulong]
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoTaskMemFree.restype = None
+    ole.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    if (code := ole.CoInitializeEx(None, 0x2)) < 0:  # поток свой и новый
+        return code
+    item = ctypes.c_void_p()
+    try:
+        code = shell.SHParseDisplayName(path, None, ctypes.byref(item), 0, None)
+        return code if code < 0 else shell.SHOpenFolderAndSelectItems(item, 0, None, 0)
+    finally:
+        ole.CoTaskMemFree(item)
+        ole.CoUninitialize()
 
 
 # ---------- окна ----------

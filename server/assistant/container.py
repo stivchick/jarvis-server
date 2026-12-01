@@ -146,7 +146,7 @@ def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, do
         config.downloads, folders,
         allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
         notify=lambda chat, text: chats.add(chat, "note", text), saved=listed.remember)
-    files = FileTools(folders, downloads, on_sent=listed.remember)
+    files, ops = FileTools(folders, downloads, on_sent=listed.remember), FileOps(folders)
     return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
-                     files, FileOps(folders), downloader, FileShelf(listed, folders, files, downloader, _short),
-                     FolderBrowser(folders, files, _short))
+                     files, ops, downloader, FileShelf(listed, folders, files, ops, downloader, _short),
+                     FolderBrowser(folders, files, ops, _short))

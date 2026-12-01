@@ -19,8 +19,7 @@ assistant/
   config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json)
   container.py       build(): сборка и связи; Container.start/stop: жизненный цикл
   desktop.py         сервер в потоке + окно Edge; закрытие окна не выключает, выключает «Выход» в трее
-  tray.py, instance.py  значок (pystray); один экземпляр: повторный запуск лишь просит открыть окно
-  errors.py, logs.py ToolError (текст пользователю), ApiError (HTTP), журнал
+  tray.py, instance.py  значок, один экземпляр; errors.py, logs.py  ToolError (текст пользователю), ApiError (HTTP), журнал
   core/
     tool.py          Tool: описание и правила одного инструмента; current_chat. style.py — вид ответов, числа цифрами
     policy.py        Trust и Policy: права, когда нужна кнопка
@@ -72,6 +71,7 @@ assistant/
   Не на диск (на телефоне — лишь по кнопке «Сохранить»), не в чат, не в Gemini.
 - «Файлы» — не инструмент: `api/shelf.py`, `api/browse.py` по действию пользователя; `safe_file` (и заново для списка),
   `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
+  «Открыть» и «Показать в папке» — только `require_open` (этот ПК, права `files` и `apps`), типы `OPEN_TYPES`.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
 - Разговор — только `/api/voice`, подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.

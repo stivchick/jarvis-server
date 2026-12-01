@@ -13,14 +13,16 @@ from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.storage.shelf import ShelfStore
 from assistant.tools.download import DownloadTool
-from assistant.tools.files import MAX_SEND_BYTES, SEND_TYPES, Folders, FileTools, check_secret
+from assistant.tools.fileops import FileOps
+from assistant.tools.files import MAX_SEND_BYTES, OPEN_TYPES, SEND_TYPES, Folders, FileTools, check_secret
 
 
 class FileShelf:
     """short(папка) — как показать папку без имени пользователя Windows."""
 
-    def __init__(self, store: ShelfStore, folders: Folders, files: FileTools, downloader: DownloadTool,
-                 short: Callable[[Path], str]) -> None:
+    def __init__(self, store: ShelfStore, folders: Folders, files: FileTools, ops: FileOps,
+                 downloader: DownloadTool, short: Callable[[Path], str]) -> None:
+        self._ops = ops
         self._store = store
         self._folders = folders
         self._files = files
@@ -45,10 +47,21 @@ class FileShelf:
 
     def link(self, number: int) -> dict[str, Any]:
         """Новая одноразовая ссылка на файл из списка."""
+        return self._files.link(self._files.safe_file(self._path(number), SEND_TYPES))
+
+    def open(self, number: int) -> None:
+        """Открыть файл программой по умолчанию. Только из окна на ПК."""
+        self._ops.open_file(str(self._files.safe_file(self._path(number), OPEN_TYPES)))
+
+    def reveal(self, number: int) -> None:
+        """Показать файл в Проводнике. Только из окна на ПК."""
+        self._ops.show_in_folder(str(self._files.safe_file(self._path(number), OPEN_TYPES)))
+
+    def _path(self, number: int) -> str:
         path = next((path for found, path in self._store.all() if found == number), None)
         if path is None:
             raise ToolError("Этого файла уже нет в списке.")
-        return self._files.link(self._files.safe_file(path, SEND_TYPES))
+        return path
 
     def download(self, url: str, chat: str) -> dict[str, Any]:
         """В список файл попадёт сам, когда скачается. Долгая загрузка сообщит о результате в чат chat."""

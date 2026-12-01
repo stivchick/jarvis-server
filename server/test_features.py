@@ -1466,6 +1466,149 @@ class BrowseTests(unittest.TestCase):
                           if getattr(tool.function, "__self__", None) is PC.browser])
 
 
+@WINDOWS
+class BrowseOpenTests(BrowseTests):
+    """«Открыть» и «Показать в папке»: только окно на этом ПК. Заодно все проверки проводника — из этого окна."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = local_client()
+        for target, name in ((os, "startfile"), (win32, "reveal")):
+            patcher = patch.object(target, name, create=True)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        for target in ("subprocess.Popen", "subprocess.run"):
+            patcher = patch(target)
+            self.addCleanup(lambda mock=patcher.start(): mock.assert_not_called())
+            self.addCleanup(patcher.stop)
+        self.addCleanup(PERMISSIONS.update, {"files": True, "apps": True})
+
+    # Местное окно видит больше типов и поле openable: эти проверки ниже, по-своему.
+    test_roots_then_folders_and_download_only_after_choice = None
+
+    def act(self, what, path, root=0, client=None, headers=KEY):
+        return (client or self.client).post(f"/api/browse/{what}", headers=headers, json={"root": root, "path": path})
+
+    def nothing_happened(self):
+        self.startfile.assert_not_called()
+        self.reveal.assert_not_called()
+
+    def test_open_and_reveal(self):
+        self.assertEqual(self.act("open", "Отчёты/2026/итог.pdf").json(), {"ok": True})
+        self.startfile.assert_called_once_with(str(ALLOWED / "Отчёты" / "2026" / "итог.pdf"))
+        self.reveal.assert_not_called()
+        for path in ("план.txt", "Отчёты/2026"):
+            self.assertEqual(self.act("reveal", path).json(), {"ok": True})
+            self.reveal.assert_called_with(str(ALLOWED / path))
+        self.startfile.assert_called_once()  # показ сам файл не открывает
+
+    def test_this_window_sees_openable_types_and_phone_does_not(self):
+        self.make("фильм.mkv", "архив.rar", "таблица.xlsm", "документ.docm", "run.bat", "app.exe", "ярлык.lnk")
+        page = {e["name"]: e for e in self.browse().json()["entries"]}
+        self.assertEqual(set(page), {"Отчёты", "план.txt", "фильм.mkv", "архив.rar"})
+        self.assertEqual([page["фильм.mkv"][k] for k in ("openable", "sendable")], [True, False])
+        self.assertEqual([page["план.txt"][k] for k in ("openable", "sendable")], [True, True])
+        self.assertFalse(page["Отчёты"]["openable"])
+        self.assertEqual(self.get_link("фильм.mkv").status_code, 400)
+        for client in (TestClient(main.app), local_client("http://abc.trycloudflare.com")):
+            phone = client.get("/api/browse", headers=KEY, params={"root": 0}).json()["entries"]
+            self.assertEqual([e["name"] for e in phone], ["Отчёты", "план.txt"])
+            self.assertEqual(set(phone[0]), {"name", "folder", "size", "modified", "sendable"})
+
+    def test_only_this_computer(self):
+        for client, headers in ((TestClient(main.app), KEY), (local_client("http://abc.trycloudflare.com"), KEY),
+                                (local_client(), {**KEY, "CF-Connecting-IP": "1.2.3.4"}),
+                                (local_client(), {**KEY, "Origin": "https://evil.com"}),
+                                (local_client(host="192.168.0.5"), KEY)):
+            for what in ("open", "reveal"):
+                self.assertEqual(self.act(what, "план.txt", client=client, headers=headers).status_code, 400)
+        for what in ("open", "reveal"):
+            self.assertEqual(self.act(what, "план.txt", headers={}).status_code, 401)
+        self.nothing_happened()
+
+    def test_both_permissions_and_pc_control(self):
+        for missing in ("files", "apps"):
+            PERMISSIONS.update({"files": True, "apps": True, missing: False})
+            for what in ("open", "reveal"):
+                self.assertEqual(self.act(what, "план.txt").status_code, 400, missing)
+        PERMISSIONS.update({"files": True, "apps": True})
+        with patch.object(S, "pc", None):
+            self.assertEqual(self.act("open", "план.txt").status_code, 400)
+        self.nothing_happened()
+
+    def test_programs_scripts_and_closed_files_are_never_opened(self):
+        (OUTSIDE / "чужой.txt").write_text("x", encoding="utf-8")
+        closed = [f"файл{kind}" for kind in (*guard.SCRIPT_TYPES, ".exe", ".msi", ".docm", ".xlsm", ".html", ".svg", "")]
+        closed += ["пароли.txt", ".скрытый.txt", "passwords/a.txt", "AppData/a.txt", ".git/a.txt", "невидимый.txt",
+                   "тайный/a.txt", "фото.jpg.exe", "план.txt.lnk"]
+        self.make(*closed)
+        self.attribute(ALLOWED / "невидимый.txt", 0x2)
+        self.attribute(ALLOWED / "тайный", 0x2)
+        self.junction("наружу", OUTSIDE)
+        self.junction("обход", ALLOWED / "passwords")
+        self.junction("система", Path(os.environ.get("SystemRoot", r"C:\Windows")))
+        for path in (*closed, "наружу/чужой.txt", "наружу", "обход/a.txt", "система/win.ini", "система", "", "..",
+                     "../outside/чужой.txt", str(OUTSIDE / "чужой.txt"), r"C:\Windows\win.ini", "C:", "план.txt:s",
+                     "план.txt:s.txt", "план.txt.", "план.txt ", "//srv/a.txt", r"\\srv\a.txt", "нет.txt", "план.txt\0",
+                     "Отчёты/./2026", "a" * 1001):
+            for what in ("open", "reveal"):
+                self.assertEqual(self.act(what, path).status_code, 400, f"{what} {path!r}")
+        for root in (-1, 2, 99):
+            self.assertEqual(self.act("open", "план.txt", root=root).status_code, 400)
+        self.nothing_happened()
+
+    def test_folder_is_not_opened_as_a_file(self):
+        (ALLOWED / "папка.txt").mkdir()
+        for path in ("Отчёты", "папка.txt"):
+            self.assertEqual(self.act("open", path).status_code, 400, path)
+        self.make("вид.{20D04FE0-3AEA-1069-A2D8-08002B30309D}/a.txt")
+        self.assertEqual(self.act("reveal", "вид.{20D04FE0-3AEA-1069-A2D8-08002B30309D}").status_code, 400)
+        self.nothing_happened()
+
+    def test_system_folder_in_config_stays_closed_for_opening(self):
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        with patch.object(PC.browser._folders, "roots", [system, Path("C:\\")]):
+            for what in ("open", "reveal"):
+                self.assertEqual(self.act(what, "win.ini", root=0).status_code, 400)
+                self.assertEqual(self.act(what, "Windows/win.ini", root=1).status_code, 400)
+        self.nothing_happened()
+
+    def test_file_is_checked_again_at_the_moment_of_opening(self):
+        self.assertEqual(self.act("open", "план.txt").status_code, 200)
+        (ALLOWED / "план.txt").unlink()
+        self.assertEqual(self.act("open", "план.txt").status_code, 400)
+        self.startfile.assert_called_once()
+
+    def test_refusal_of_windows_is_explained(self):
+        self.startfile.side_effect = OSError(1155, "нет программы")
+        answer = self.act("open", "план.txt")
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn("Не удалось открыть", answer.json()["detail"])
+        self.reveal.side_effect = ToolError("Проводник не смог показать этот файл.")
+        self.assertEqual(self.act("reveal", "план.txt").status_code, 400)
+
+    def test_recent_files_open_by_the_same_rules(self):
+        self.client.post("/api/shelf", headers=KEY, json={"source": str(ALLOWED / "план.txt")})
+        listed = self.client.get("/api/state", headers=KEY).json()["shelf"]
+        number = next(f["id"] for f in listed if f["name"] == "план.txt")
+        tunnel = {**KEY, "CF-Connecting-IP": "1.2.3.4"}
+        for what, mock in (("open", self.startfile), ("reveal", self.reveal)):
+            url = f"/api/shelf/{number}/{what}"
+            self.assertEqual(self.client.post(url, headers=tunnel).status_code, 400)
+            PERMISSIONS.update({"apps": False})
+            self.assertEqual(self.client.post(url, headers=KEY).status_code, 400)
+            PERMISSIONS.update({"apps": True})
+            self.assertEqual(self.client.post(f"/api/shelf/999999/{what}", headers=KEY).status_code, 400)
+            mock.assert_not_called()
+            self.assertEqual(self.client.post(url, headers=KEY).json(), {"ok": True})
+            mock.assert_called_once_with(str(ALLOWED / "план.txt"))
+        self.assertEqual(self.client.post(f"/api/shelf/{number}/delete", headers=KEY).status_code, 400)
+
+    def test_model_has_no_such_tool(self):
+        super().test_model_has_no_such_tool()
+        self.assertNotIn("show_in_folder", [getattr(t.function, "__name__", "") for t in AGENT.tools.values()])
+
+
 class PlainSpeechTests(unittest.TestCase):
     def test_markup_is_not_read_aloud(self):
         text = "## План\n───\n- **важно** 80 °C\n1. шаг\n```\nА\n▼\n```\n2*3 = 6"

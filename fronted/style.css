@@ -138,7 +138,29 @@ textarea::placeholder,input::placeholder{color:var(--muted)}
 #voiceButtons .icon{width:60px;height:60px;padding:18px;border-radius:50%;background:var(--card-hi);color:var(--ink)}
 #voiceExit .icon{background:var(--rec)!important}
 
-#toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);width:max-content;max-width:min(92vw,620px);padding:12px 18px;border-radius:14px;background:var(--err);overflow-wrap:anywhere;z-index:5}
+#explorer{flex:1;min-height:0;display:flex;flex-direction:column}
+#explorer .list{display:block}
+#entries{display:flex;flex-direction:column;gap:8px;min-height:100%}
+#entries>.btn{align-self:center}
+#fileTabs,#explorer>.bar{width:100%;max-width:980px;margin:0 auto}
+#crumbs{flex:1;min-width:0;display:flex;align-items:center;overflow-x:auto;white-space:nowrap;padding:3px}
+.crumb{flex:none;padding:6px 8px;border:0;border-radius:8px;background:none;color:var(--soft);opacity:1!important}
+.crumb:disabled{color:var(--ink)}
+.crumb+.crumb::before{content:"/";margin-right:12px;color:var(--muted)}
+#find{flex:0 1 270px;width:auto;min-width:0;padding:8px 14px;border-radius:999px;background:var(--card)}
+.item input[type=checkbox]{width:18px;height:18px;flex:none}
+.into{cursor:pointer;padding:4px;margin:-4px;border-radius:8px}
+.into:hover .name{color:var(--soft)}
+#picked,#downloads{flex:none;width:calc(100% - 2*var(--side));max-width:940px;margin:0 auto 12px;padding:12px 16px}
+#picked{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#picked span{flex:1;min-width:120px}
+#downloads .head,.job{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#downloads .head b{flex:1}
+.jobs{max-height:26vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.job span{flex:1;min-width:0;overflow-wrap:anywhere}
+.job .bad{color:var(--rec)}
+
+#toast{position:fixed;left:50%;top:64px;pointer-events:none;transform:translateX(-50%);width:max-content;max-width:min(92vw,620px);padding:12px 18px;border-radius:14px;background:var(--err);overflow-wrap:anywhere;z-index:5}
 dialog{width:min(92vw,460px);max-height:90vh;padding:22px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);color:var(--ink)}
 dialog::backdrop{background:rgba(4,8,18,.65)}
 dialog h2:not(:first-child){margin-top:18px}
@@ -183,7 +205,8 @@ input[type=checkbox]{accent-color:var(--accent)}
   .composer .btn{width:48px;padding:0}
   .item{flex-wrap:wrap}
   .item .what{flex-basis:60%}
-  #toast{bottom:84px}
+  #explorer>.bar{flex-wrap:wrap}
+  #find{order:1;flex:1 0 100%}
 }
 @media (max-width:420px){#offline{flex-direction:column;align-items:stretch}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

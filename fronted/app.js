@@ -69,6 +69,7 @@
       if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
+    if (view === 'files' && state) files.open();
     if (view === 'chat') $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
   document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
@@ -192,6 +193,7 @@
       renderHome();
       renderTasks();
       renderShelf();
+      if (document.body.dataset.view === 'files') files.refresh();
     } catch (e) {
       const same = serverUrl() === location.origin; // страницу отдал сам ассистент
       const why = !e.status && same ? 'Проверьте, что ассистент на компьютере запущен.' : explain(e.status ? e : { network: true });
@@ -297,20 +299,27 @@
 
   function renderShelf() {
     const list = state.shelf || []; // у прежнего сервера списка нет
-    if (!changed('shelf', [list, state.pc_control, state.permissions.files])) return;
+    if (!changed('shelf', [list, state.pc_control, state.permissions.files, state.local])) return;
     if (!state.pc_control || !state.permissions.files) {
       return $('shelf').replaceChildren(emptyNote(state.pc_control
         ? 'Разрешение «Файлы» выключено в настройках.' : 'Файлы работают только с управлением ПК.'));
     }
     if (!list.length) return $('shelf').replaceChildren(emptyNote('Недавних файлов нет.'));
-    $('shelf').replaceChildren(heading('Недавние'), ...list.map((file) => {
+    $('shelf').replaceChildren(...list.map((file) => {
+      const about = `${fileSize(file.size)} · ${file.folder}`;
+      if (state.local) {
+        const act = (label, what) => files.small(label, async () => {
+          try { await files.post(`/api/shelf/${file.id}/${what}`, {}); } catch (e) { toast(files.why(e)); }
+        });
+        return card('file', file.name, about, act('Открыть', 'open'), act('Показать в папке', 'reveal'));
+      }
       const save = button('Скачать', async () => {
         save.disabled = true;
         try { await saveFile(await (await api(`/api/shelf/${file.id}/link`, { method: 'POST' })).json()); }
         catch (e) { err(explain(e.status ? e : { network: true })); }
         save.disabled = false;
       });
-      return card('file', file.name, `${fileSize(file.size)} · ${file.folder}`, ...(file.sendable ? [save] : []));
+      return card('file', file.name, about, ...(file.sendable ? [save] : []));
     }));
   }
 
@@ -445,10 +454,11 @@
     parent.append(box);
   }
 
-  async function saveFile(file) {
+  const saveFile = async (file) => saveBlob(await (await api('/api/files/' + file.id)).blob(), file.name);
+  function saveBlob(blob, name) {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(await (await api('/api/files/' + file.id)).blob());
-    a.download = file.name;
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
@@ -562,6 +572,8 @@
     began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
     hush: () => silence(),
   });
+
+  const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
 
   // Настройки
   const dlg = $('dlg');

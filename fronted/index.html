@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0D1424">
 <title>Джарвис</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body data-state="idle" data-view="home">
 <nav id="menu" aria-label="Разделы">
@@ -63,7 +63,7 @@
   </section>
 
   <section class="view" data-view="chat">
-    <div class="bar"><div id="chats" role="group" aria-label="Чаты"></div><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
+    <div class="bar"><button class="chip" type="button" id="clock" data-icon="clock" title="Новый чат и прежние чаты" aria-label="Новый чат и прежние чаты"></button><span id="chatTitle">Новый чат</span><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
     <main id="feed" aria-live="polite"></main>
     <footer>
       <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
@@ -112,11 +112,11 @@
     </div>
   </form>
 </dialog>
-<script src="icons.js?v=6"></script>
-<script src="markup.js?v=6"></script>
-<script src="vad.js?v=6"></script>
-<script src="voice.js?v=6"></script>
-<script src="files.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="icons.js?v=7"></script>
+<script src="markup.js?v=7"></script>
+<script src="vad.js?v=7"></script>
+<script src="voice.js?v=7"></script>
+<script src="files.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

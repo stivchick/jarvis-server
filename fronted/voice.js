@@ -18,7 +18,7 @@ class VoiceCapture {
       this.stream = stream;
       stream.getTracks().forEach((t) => { t.onended = () => this.fail('Микрофон отключился.'); });
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=6');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=7');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       this.vad = new Vad();

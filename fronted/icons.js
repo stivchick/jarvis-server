@@ -20,6 +20,8 @@ const Icons = (() => {
     robot: '<rect x="4" y="5.5" width="16" height="14.5" rx="6"/><path d="M12 5.5V2.8M2 11v4M22 11v4"/><circle cx="9" cy="12.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12.5" r="1.5" fill="currentColor" stroke="none"/><path d="M10 16h4"/>',
     back: '<path d="M20 12H4m6-6-6 6 6 6"/>',
     refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9.4M20 4.5v4.9h-4.9"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2.5"/>',
+    trash: '<path d="M4 6.5h16M9 6.5l.5-3h5l.5 3m-9 0 1 14h10l1-14m-8 4 .3 6m3.7-6-.3 6"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>',
     silence: '<path d="M3 9h4l5-4.5v15L7 15H3ZM15.5 9l5.5 6m0-6-5.5 6"/>',
     download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',

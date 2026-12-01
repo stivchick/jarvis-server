@@ -75,8 +75,14 @@ progress::-moz-progress-bar{background:var(--soft)}
 .empty{margin:auto;padding:24px;color:var(--muted);text-align:center}
 
 .bar{flex:none;display:flex;gap:8px;align-items:center;padding:0 var(--side) 10px}
-#chats{flex:1;min-width:0;display:flex;gap:8px;overflow-x:auto;padding:3px}
-#chats .chip{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+#chatTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.empty.top{margin:0 auto}
+#oldChats{flex:none;display:flex;flex-direction:column;gap:8px}
+#oldChats h2{font-size:1rem;color:var(--muted);font-weight:500}
+#oldChats .item{flex-wrap:nowrap}
+#oldChats .item .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#oldChats .btn{padding:9px}
+.warn{color:var(--amber);font-size:.9rem}
 .bar>.chip{flex:none}
 #feed{flex:1;min-height:0;overflow-y:auto;width:100%;max-width:980px;margin:0 auto;padding:8px var(--side);display:flex;flex-direction:column;gap:10px}
 .msg{flex:none;max-width:80%;padding:11px 15px;border-radius:var(--radius);white-space:pre-wrap;overflow-wrap:anywhere}

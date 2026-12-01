@@ -23,7 +23,11 @@
   const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replaceAll('-', '');
   let chatId = store.get('session_id');
   const setChat = (id) => { chatId = id; store.set('session_id', id); };
-  const sessionId = () => { if (!chatId) setChat(newId()); return chatId; };
+  // Черновик — новый пустой чат, как Chats.java: id придуман здесь, на компьютере чат появится с первым сообщением.
+  // Пока он черновик, то, что сервер его не знает, не повод переключаться на другой.
+  let draft = store.get('draft') === '1';
+  const setDraft = (on) => { draft = on; store.set('draft', on ? '1' : '0'); };
+  const sessionId = () => { if (!chatId) { setChat(newId()); setDraft(true); } return chatId; };
 
   function setStatus(text, state) {
     $('statusText').textContent = text;
@@ -34,6 +38,7 @@
 
   function addMsg(kind, text, audioSrc, formatted) {
     $('empty')?.remove();
+    $('oldChats')?.remove();
     const el = document.createElement('div');
     el.className = 'msg ' + kind;
     if (formatted) Markup.render(el, text);
@@ -70,7 +75,7 @@
       else b.removeAttribute('aria-current');
     });
     if (view === 'files' && state) files.open();
-    if (view === 'chat') $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
+    if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
   document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
 
@@ -171,6 +176,8 @@
   let shownFeed = '';
   let state = null;
   let syncing = false;
+  let syncTurn = 0;
+  let syncShown = 0;
 
   async function sync(force) {
     if (!serverUrl() || !store.get('apiKey')) return link('Нужен ключ', 'Укажите API Key в настройках.');
@@ -178,14 +185,19 @@
     syncing = true;
     try {
       const asked = chatId;
+      const turn = ++syncTurn;
       const data = await (await api('/api/state?chat=' + encodeURIComponent(asked), { signal: AbortSignal.timeout(15000) })).json();
       link();
       noticeStop(data.speech);
-      if (asked !== chatId) return; // пока ждали, переключили чат
+      // Пока ждали, переключили чат или пришёл ответ на более поздний запрос.
+      if (asked !== chatId || turn < syncShown) return;
+      syncShown = turn;
       state = data;
       // Незнакомый серверу id — это новый чат без сообщений либо удалённый на другом устройстве.
       const known = data.chats.some((c) => c.id === chatId);
-      if (!known && data.chat) setChat(data.chat);
+      if (known) setDraft(false);
+      else if (!draft && data.chat) setChat(data.chat);
+      else if (!draft) { setChat(newId()); setDraft(true); } // чатов не осталось
       renderChats();
       renderFeed(force);
       remind(data.reminders.due);
@@ -324,37 +336,77 @@
   }
 
   function renderChats() {
-    const bar = $('chats');
-    bar.replaceChildren(...state.chats.map((c) => {
-      const b = button(c.title, () => { if (S.busy) return; setChat(c.id); errors.length = 0; sync(true); });
-      b.className = 'chip';
-      b.setAttribute('aria-pressed', c.id === chatId);
-      return b;
-    }));
-    const add = button('+ Новый', newChat);
-    add.className = 'chip';
-    bar.append(add);
+    $('chatTitle').textContent = state.chats.find((c) => c.id === chatId)?.title || 'Новый чат';
   }
 
-  async function newChat() {
-    if (S.busy) return;
-    const limit = state?.max_chats || 3; // прежний сервер числа не сообщает и хранит три чата
-    if (state?.chats.length >= limit
-      && !window.confirm(`Чатов уже ${limit}. Самый давний будет удалён. Продолжить?`)) return;
-    try {
-      setChat((await (await api('/api/chats', { method: 'POST' })).json()).id);
-      errors.length = 0;
-      await sync(true);
-    } catch (e) { err(explain(e.status ? e : { network: true })); }
+  const occupied = () => S.busy || S.recorder?.state === 'recording';
+
+  // Кнопка с часами: сразу пустой чат, ниже — прежние. На компьютере пока ничего не создаётся.
+  function newChat() {
+    if (occupied()) return;
+    if (!draft) { setChat(newId()); setDraft(true); }
+    errors.length = 0;
+    show('chat');
+    if (state) { renderChats(); renderFeed(true); }
+    $('feed').scrollTop = 0;
+    $('text').focus({ preventScroll: true });
+    sync(true);
+  }
+
+  function openChat(id) {
+    if (occupied()) return;
+    setChat(id);
+    setDraft(false);
+    errors.length = 0;
+    sync(true);
+  }
+
+  async function deleteChat(chat, control) {
+    if (occupied()) return;
+    if (!window.confirm(`Удалить чат?\n\n«${chat.title}» и вся переписка в нём пропадут на компьютере и на телефоне. Вернуть будет нельзя.`)) return;
+    control.disabled = true;
+    try { await api('/api/chats/' + encodeURIComponent(chat.id), { method: 'DELETE', signal: AbortSignal.timeout(15000) }); }
+    catch (e) { toast(explain(e.status ? e : { network: true })); }
+    control.disabled = false;
+    await sync(true);
+  }
+
+  function oldChats() {
+    const old = state.chats.filter((c) => c.id !== chatId).sort((a, b) => b.updated - a.updated);
+    const box = document.createElement('div');
+    box.id = 'oldChats';
+    box.append(heading(old.length ? 'Прежние чаты' : 'Прежних чатов нет'));
+    const limit = state.max_chats || 3; // прежний сервер числа не сообщает и хранит три чата
+    if (state.chats.length >= limit) {
+      box.append(Object.assign(document.createElement('p'), { className: 'warn',
+        textContent: `Хранится ${limit} чатов: с первым сообщением нового самый давний удалится.` }));
+    }
+    for (const chat of old) {
+      const when = new Date(chat.updated * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+      const remove = button('', () => deleteChat(chat, remove));
+      remove.append(Icons.make('trash'));
+      remove.setAttribute('aria-label', `Удалить чат «${chat.title}»`);
+      remove.title = 'Удалить чат';
+      const row = card('chat', chat.title, when, remove);
+      const into = row.querySelector('.what');
+      into.classList.add('into');
+      into.setAttribute('role', 'button');
+      into.tabIndex = 0;
+      into.onclick = () => openChat(chat.id);
+      into.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openChat(chat.id); } };
+      box.append(row);
+    }
+    return box;
   }
 
   function renderFeed(force) {
     if (S.busy && !force) return;
     const messages = state.chat === chatId ? state.messages : [];
     const due = state.reminders.due;
-    const signature = JSON.stringify([chatId, messages, due, errors]);
+    const signature = JSON.stringify([chatId, messages, due, errors, draft && state.chats]);
     if (signature === shownFeed && !force) return;
     shownFeed = signature;
+    const top = $('feed').scrollTop;
     $('feed').replaceChildren();
     for (const m of messages) {
       const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text, null, m.role !== 'user');
@@ -373,7 +425,11 @@
       box.append(document.createElement('br'), done);
     }
     errors.forEach((t) => addMsg('err', t));
-    if (!$('feed').children.length) $('feed').innerHTML = '<p class="empty" id="empty">Напишите сообщение или нажмите на микрофон.</p>';
+    if (!$('feed').children.length || draft) {
+      $('feed').append(Object.assign(document.createElement('p'), { id: 'empty', className: draft ? 'empty top' : 'empty',
+        textContent: 'Напишите сообщение или нажмите на микрофон.' }));
+    }
+    if (draft) { $('feed').append(oldChats()); $('feed').scrollTop = top; }
   }
 
   // Каждое напоминание озвучивается на устройстве один раз.
@@ -578,6 +634,7 @@
   // Настройки
   const dlg = $('dlg');
   function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); }
+  $('clock').onclick = newChat;
   $('settingsBtn').onclick = () => { openSettings(); sync(); };
   $('cancelBtn').onclick = () => dlg.close();
   $('showKey').onchange = (e) => { $('key').type = e.target.checked ? 'text' : 'password'; };

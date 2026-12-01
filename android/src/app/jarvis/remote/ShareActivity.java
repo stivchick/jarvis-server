@@ -3,7 +3,6 @@ package app.jarvis.remote;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.View;
@@ -46,9 +45,9 @@ public class ShareActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(18), dp(18), dp(18), dp(24));
+        box.setPadding(dp(Ui.SIDE), dp(18), dp(Ui.SIDE), dp(24));
         box.setFilterTouchesWhenObscured(true); // чужое окно поверх не должно подсунуть нажатие
-        box.addView(text("Поделиться с Джарвисом", 22, Palette.TEXT, true));
+        box.addView(Ui.pageTitle(this, "Поделиться с Джарвисом", ""));
         if (shared.isEmpty()) {
             box.addView(text("Принять можно только текст или ссылку.", 15, Palette.MUTED, false), spaced(12));
         } else {
@@ -202,32 +201,15 @@ public class ShareActivity extends Activity {
     }
 
     private TextView button(String label, View.OnClickListener listener) {
-        TextView view = text(label, 15, Palette.TEXT, true);
-        view.setGravity(android.view.Gravity.CENTER);
-        view.setPadding(dp(16), dp(13), dp(16), dp(13));
-        GradientDrawable shape = card(Palette.CARD_HI);
-        shape.setStroke(dp(1), Palette.STROKE);
-        view.setBackground(shape);
-        view.setOnClickListener(listener);
-        return view;
+        return Ui.pill(this, label, false, listener);
     }
 
     private TextView text(String value, float sp, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        if (bold) {
-            view.setTypeface(Typeface.DEFAULT_BOLD);
-        }
-        return view;
+        return Ui.text(this, value, sp, color, bold);
     }
 
     private GradientDrawable card(int color) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(16));
-        return shape;
+        return Ui.rounded(this, color, Ui.CARD_RADIUS);
     }
 
     private LinearLayout.LayoutParams spaced(int top) {

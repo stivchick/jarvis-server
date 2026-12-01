@@ -2,13 +2,13 @@ package app.jarvis.remote;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
-import android.widget.Button;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -29,11 +29,11 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(20), dp(16), dp(20), dp(24));
+        LinearLayout page = Ui.column(this);
+        page.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
+        page.addView(header());
 
-        form.addView(title("Мой компьютер"));
+        LinearLayout form = section(page, "Мой компьютер");
         final EditText key = field(form, "API_ACCESS_KEY с компьютера", "key",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         final EditText gist = field(form, "ID gist (адрес обновляется сам)", "gist",
@@ -43,10 +43,7 @@ public class SettingsActivity extends Activity {
         final EditText wake = field(form, "Адрес:порт для включения не из дома (необязательно)", "wakeHost",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 
-        Button save = new Button(this);
-        save.setAllCaps(false);
-        save.setText("Сохранить и проверить");
-        save.setOnClickListener(new View.OnClickListener() {
+        TextView save = Ui.pill(this, "Сохранить и проверить", true, new View.OnClickListener() {
             public void onClick(View v) {
                 String address = url.getText().toString().trim();
                 if (!address.isEmpty() && !address.contains("://")) {
@@ -72,33 +69,30 @@ public class SettingsActivity extends Activity {
                 load(url);
             }
         });
-        form.addView(save);
+        form.addView(save, Ui.spaced(this, -1, 16));
 
-        Switch voice = new Switch(this);
-        voice.setText("Озвучивать ответы на телефоне");
-        voice.setPadding(0, dp(12), 0, dp(12));
+        Switch voice = toggle("Озвучивать ответы на телефоне");
         voice.setChecked(prefs.getBoolean("speak", true));
         voice.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             public void onCheckedChanged(CompoundButton view, boolean on) {
                 prefs.edit().putBoolean("speak", on).apply();
             }
         });
-        form.addView(voice);
+        section(page, "Телефон").addView(voice);
 
-        form.addView(title("Разрешения на ПК"));
-        rights = new LinearLayout(this);
-        rights.setOrientation(LinearLayout.VERTICAL);
-        form.addView(rights);
-        info = new TextView(this);
+        LinearLayout access = section(page, "Разрешения на ПК");
+        rights = Ui.column(this);
+        access.addView(rights);
+        info = Ui.text(this, "", 14, Palette.MUTED, false);
         info.setTextIsSelectable(true);
-        info.setPadding(0, dp(12), 0, 0);
-        form.addView(info);
+        info.setPadding(0, dp(8), 0, 0);
+        access.addView(info);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Palette.BG);
         getWindow().setStatusBarColor(Palette.BG);
         getWindow().setNavigationBarColor(Palette.BG);
-        scroll.addView(form);
+        scroll.addView(page);
         setContentView(scroll);
         load(url);
     }
@@ -151,9 +145,7 @@ public class SettingsActivity extends Activity {
         JSONObject values = data.optJSONObject("permissions");
         for (Iterator<String> names = titles.keys(); names.hasNext();) {
             final String name = names.next();
-            final Switch toggle = new Switch(this);
-            toggle.setText(titles.optString(name));
-            toggle.setPadding(0, dp(10), 0, dp(10));
+            final Switch toggle = toggle(titles.optString(name));
             toggle.setChecked(values.optBoolean(name));
             toggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
                 public void onCheckedChanged(CompoundButton view, boolean on) {
@@ -200,25 +192,58 @@ public class SettingsActivity extends Activity {
     }
 
     private EditText field(LinearLayout form, String hint, String name, int type) {
-        TextView label = new TextView(this);
-        label.setText(hint);
-        label.setPadding(0, dp(8), 0, 0);
+        TextView label = Ui.text(this, hint, 13, Palette.MUTED, false);
+        label.setPadding(0, dp(12), 0, dp(6));
         form.addView(label);
         EditText edit = new EditText(this);
         edit.setInputType(type);
         edit.setSingleLine(true);
         edit.setText(prefs.getString(name, ""));
-        form.addView(edit);
+        Ui.field(edit);
+        form.addView(edit, new LinearLayout.LayoutParams(-1, -2));
         return edit;
     }
 
-    private TextView title(String text) {
-        TextView view = new TextView(this);
-        view.setText(text);
-        view.setTextSize(20);
-        view.setTextColor(Color.WHITE);
-        view.setPadding(0, dp(8), 0, dp(4));
-        return view;
+    private View header() {
+        LinearLayout head = Ui.row(this);
+        ImageView back = new ImageView(this);
+        back.setImageDrawable(new Icons(Icons.BACK, Palette.TEXT));
+        back.setPadding(0, dp(10), dp(20), dp(10));
+        back.setContentDescription("Назад");
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        head.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        head.addView(Ui.pageTitle(this, "Настройки", ""));
+        return head;
+    }
+
+    /** Карточка с заголовком; возвращает её, чтобы добавить содержимое. */
+    private LinearLayout section(LinearLayout page, String title) {
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.text(this, title, 17, Palette.TEXT, true));
+        page.addView(card, Ui.spaced(this, -1, Ui.GAP));
+        return card;
+    }
+
+    private Switch toggle(String label) {
+        Switch toggle = new Switch(this);
+        toggle.setText(label);
+        toggle.setTextSize(15);
+        toggle.setTextColor(Palette.TEXT);
+        toggle.setPadding(0, dp(12), 0, dp(12));
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        toggle.setThumbTintList(new ColorStateList(states, new int[] {Palette.ACCENT, Palette.MUTED}));
+        toggle.setTrackTintList(new ColorStateList(states, new int[] {0x802F7BFF, Palette.TRACK}));
+        return toggle;
+    }
+
+    @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     private int dp(int value) {

@@ -642,6 +642,12 @@ public class VoiceActivity extends Activity {
     // ---------- жизнь экрана ----------
 
     @Override
+    public void finish() {
+        super.finish();
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    }
+
+    @Override
     protected void onStart() {
         super.onStart();
         open = true;

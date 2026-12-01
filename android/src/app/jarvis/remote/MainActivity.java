@@ -11,7 +11,6 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -112,12 +111,17 @@ public class MainActivity extends Activity {
     private int backTab = HOME;
 
     // Главная
-    private Ring ring;
     private TextView cpuValue;
     private TextView memValue;
     private TextView diskValue;
     private View homeDot;
     private TextView homeOnline;
+    private View metrics;
+
+    // «Нет связи»: на главной, в файлах, чате и задачах
+    private final List<OfflineCard> offline = new ArrayList<OfflineCard>();
+    private String linkProblem = ""; // почему нет связи
+    private boolean retrying;
 
     // Чат
     private LinearLayout feed;
@@ -229,6 +233,7 @@ public class MainActivity extends Activity {
     /** Тихо забирает с ПК чаты, сообщения, напоминания и нагрузку. */
     private void sync() {
         if (prefs.getString("key", "").isEmpty()) {
+            retrying = false;
             setOnline(false);
             return;
         }
@@ -273,13 +278,16 @@ public class MainActivity extends Activity {
                         if (isDestroyed() || !asked.equals(chatId())) {
                             return;
                         }
+                        retrying = false;
                         if (result == null) {
+                            linkProblem = text;
                             setOnline(false);
                             if (!busy && recorder == null) {
-                                setStatus(text);
+                                setStatus("Готов"); // причину показывает карточка «Нет связи»
                             }
                             return;
                         }
+                        linkProblem = "";
                         apply(result);
                     }
                 });
@@ -594,16 +602,12 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---------- главная: нагрузка ПК ----------
+    // ---------- главная: нагрузка ПК и связь ----------
 
     private void drawSystem(JSONObject system) {
-        double cpu = system == null ? -1 : system.optDouble("cpu_percent", -1);
-        double ram = system == null ? -1 : system.optDouble("ram_percent", -1);
-        double disk = system == null ? -1 : system.optDouble("disk_percent", -1);
-        ring.setValue(ram);
-        cpuValue.setText(percent(cpu));
-        memValue.setText(percent(ram));
-        diskValue.setText(percent(disk));
+        cpuValue.setText(percent(system == null ? -1 : system.optDouble("cpu_percent", -1)));
+        memValue.setText(percent(system == null ? -1 : system.optDouble("ram_percent", -1)));
+        diskValue.setText(percent(system == null ? -1 : system.optDouble("disk_percent", -1)));
     }
 
     private static String percent(double value) {
@@ -612,17 +616,71 @@ public class MainActivity extends Activity {
 
     /** online == null — ещё подключаемся. */
     private void setOnline(Boolean online) {
-        int color = online == null ? Palette.MUTED : online ? Palette.GREEN : Palette.RED;
-        homeDot.setBackground(oval(color));
-        chatDot.setBackground(oval(online != null && online ? Palette.GREEN : Palette.MUTED));
-        homeOnline.setTextColor(color);
+        boolean connected = online != null && online;
+        boolean lost = online != null && !online;
         boolean waking = System.currentTimeMillis() < wakingUntil;
-        homeOnline.setText(online == null ? "Подключение…" : online ? "В сети" : waking ? "Включается…" : "Нет связи");
-        chatOnline.setText(online == null ? "Подключение…" : online ? "Онлайн" : "Нет связи с ПК");
-        chatOnline.setTextColor(online != null && online ? Palette.GREEN : Palette.MUTED);
-        if (online == null || !online) {
+        int color = connected ? Palette.GREEN : lost && !waking ? Palette.RED : Palette.MUTED;
+        homeDot.setBackground(oval(color));
+        chatDot.setBackground(oval(connected ? Palette.GREEN : Palette.MUTED));
+        homeOnline.setTextColor(color);
+        homeOnline.setText(online == null ? "Подключение…"
+                : connected ? "ПК в сети" : waking ? "ПК включается…" : "Нет связи с ПК");
+        chatOnline.setText(online == null ? "Подключение…" : connected ? "Онлайн" : "Нет связи с ПК");
+        chatOnline.setTextColor(connected ? Palette.GREEN : Palette.MUTED);
+        metrics.setVisibility(lost ? View.GONE : View.VISIBLE);
+        if (!connected) {
             drawSystem(null);
         }
+        if (!lost) {
+            for (OfflineCard card : offline) {
+                card.hide();
+            }
+            return;
+        }
+        boolean unset = prefs.getString("key", "").isEmpty();
+        String head = unset ? "Приложение не настроено" : waking ? "Компьютер включается" : "Нет связи с компьютером";
+        String body = unset ? "Введите ключ доступа и ID gist." : waking ? "Загрузка и подключение займут 1–2 минуты."
+                : linkProblem.isEmpty() ? "Проверьте, что ПК включён и ассистент запущен." : linkProblem;
+        String action = unset ? "Настройки" : retrying ? "Проверяю…" : "Повторить";
+        for (OfflineCard card : offline) {
+            card.show(head, body, action, unset || !retrying);
+        }
+    }
+
+    /** «Повторить»: заново узнаёт адрес туннеля и сразу спрашивает компьютер, не дожидаясь прежнего запроса. */
+    private void retry() {
+        if (prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        if (retrying) {
+            return;
+        }
+        retrying = true;
+        setOnline(false);
+        new Thread() {
+            public void run() {
+                Address.refresh(prefs, true);
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!isDestroyed()) {
+                            syncing = false;
+                            sync();
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private OfflineCard offlineCard(boolean compact) {
+        OfflineCard card = new OfflineCard(this, compact, new View.OnClickListener() {
+            public void onClick(View v) {
+                retry();
+            }
+        });
+        offline.add(card);
+        return card;
     }
 
     // ---------- файлы ----------
@@ -645,7 +703,7 @@ public class MainActivity extends Activity {
             }
         }
         final boolean listed = shelf != null;
-        String signature = listed + screenshotName + files;
+        String signature = (latest == null) + "" + listed + screenshotName + files;
         if (signature.equals(filesShown)) {
             return;
         }
@@ -655,6 +713,9 @@ public class MainActivity extends Activity {
             filesList.addView(screenshotItem(), spaced(-1, 10));
         }
         if (files.isEmpty() && screenshot == null) {
+            if (latest == null) {
+                return; // ещё не знаем, что на компьютере
+            }
             filesList.addView(empty(Icons.FOLDER, "Пока нет файлов",
                     "Добавьте файл с компьютера или скачайте по ссылке: кнопка «Добавить / Скачать файл».",
                     "Добавить / Скачать файл", new View.OnClickListener() {
@@ -757,7 +818,7 @@ public class MainActivity extends Activity {
         JSONObject reminders = latest == null ? null : latest.optJSONObject("reminders");
         JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
         JSONArray upcoming = reminders == null ? null : reminders.optJSONArray("upcoming");
-        String signature = String.valueOf(due) + upcoming;
+        String signature = (latest == null) + "" + due + upcoming;
         if (signature.equals(tasksShown)) {
             return;
         }
@@ -794,7 +855,7 @@ public class MainActivity extends Activity {
             tasksList.addView(row, spaced(-1, 10));
             any = true;
         }
-        if (!any) {
+        if (!any && latest != null) {
             tasksList.addView(empty(Icons.CHECK, "Напоминаний нет",
                     "Скажите Джарвису, например: «Напомни завтра в 9 проверить почту».",
                     "Новое напоминание", new View.OnClickListener() {
@@ -837,15 +898,6 @@ public class MainActivity extends Activity {
         input.setSelection(input.getText().length());
         input.requestFocus();
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input, 0);
-    }
-
-    private void askStats() {
-        show(CHAT);
-        if (busy || recorder != null) {
-            return;
-        }
-        input.setText("Покажи статистику системы");
-        sendText();
     }
 
     // ---------- запись ----------
@@ -1153,12 +1205,16 @@ public class MainActivity extends Activity {
         if (page == CHAT && tab != CHAT) {
             backTab = tab;
         }
+        boolean changed = tab != page;
         tab = page;
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == page ? View.VISIBLE : View.GONE);
             navIcons[i].setColor(i == page ? Palette.ACCENT : Palette.MUTED);
             navLabels[i].setTextColor(i == page ? Palette.ACCENT : Palette.MUTED);
             navBars[i].setVisibility(i == page ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (changed) {
+            Ui.appear(pages[page]);
         }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
@@ -1203,7 +1259,9 @@ public class MainActivity extends Activity {
             item.addView(image, new LinearLayout.LayoutParams(dp(24), dp(24)));
             navLabels[i] = text(titles[i], 11, Palette.MUTED, false);
             navLabels[i].setPadding(0, dp(3), 0, dp(4));
-            item.addView(navLabels[i]);
+            navLabels[i].setGravity(Gravity.CENTER); // подпись во всю ширину кнопки, текст — под значком
+            navLabels[i].setSingleLine(true);
+            item.addView(navLabels[i], new LinearLayout.LayoutParams(-1, -2));
             navBars[i] = new View(this);
             navBars[i].setBackground(rounded(Palette.ACCENT, 2));
             item.addView(navBars[i], new LinearLayout.LayoutParams(dp(30), dp(3)));
@@ -1221,69 +1279,66 @@ public class MainActivity extends Activity {
 
     private View buildHome() {
         LinearLayout box = column();
-        box.setPadding(dp(18), dp(14), dp(18), dp(24));
+        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(16));
 
         LinearLayout header = row();
-        ImageView logo = icon(Icons.MONITOR, Palette.ACCENT_SOFT);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView title = text("PC Control", 25, Palette.TEXT, true);
-        title.setPadding(dp(12), 0, 0, 0);
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout name = column();
+        name.addView(text("Джарвис", 24, Palette.TEXT, true));
+        LinearLayout state = row();
+        homeDot = new View(this);
+        state.addView(homeDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+        homeOnline = text("", 14, Palette.MUTED, false);
+        homeOnline.setPadding(dp(6), 0, 0, 0);
+        state.addView(homeOnline);
+        name.addView(state);
+        header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        header.addView(iconButton(Icons.GEAR, Palette.MUTED, new View.OnClickListener() {
+        ImageView gear = iconButton(Icons.GEAR, Palette.MUTED, new View.OnClickListener() {
             public void onClick(View v) {
                 settings();
             }
-        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        });
+        gear.setContentDescription("Настройки");
+        header.addView(gear, new LinearLayout.LayoutParams(dp(44), dp(44)));
         box.addView(header);
 
-        LinearLayout card = card();
-        LinearLayout top = row();
-        top.addView(text("Системный статус", 17, Palette.TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        homeDot = new View(this);
-        top.addView(homeDot, new LinearLayout.LayoutParams(dp(9), dp(9)));
-        homeOnline = text("", 14, Palette.MUTED, false);
-        homeOnline.setPadding(dp(6), 0, 0, 0);
-        top.addView(homeOnline);
-        card.addView(top);
-        LinearLayout body = row();
-        body.setPadding(0, dp(16), 0, dp(2));
-        ring = new Ring(this, "RAM");
-        body.addView(ring, new LinearLayout.LayoutParams(dp(124), dp(124)));
-        LinearLayout metrics = column();
-        metrics.setPadding(dp(16), 0, 0, 0);
-        cpuValue = metric(metrics, Icons.CPU, Palette.ACCENT_SOFT, "CPU");
-        memValue = metric(metrics, Icons.MEMORY, Palette.GREEN, "Память");
-        diskValue = metric(metrics, Icons.DISK, Palette.ACCENT_SOFT, "Диск");
-        body.addView(metrics, new LinearLayout.LayoutParams(0, -2, 1));
-        card.addView(body);
-        box.addView(card, spaced(-1, 18));
+        View talk = talkButton();
+        box.addView(talk, new LinearLayout.LayoutParams(-1, 0, 1)); // свободное место — вокруг кнопки
 
-        box.addView(talkButton(), spaced(-1, 16));
+        LinearLayout load = Ui.card(this);
+        load.setOrientation(LinearLayout.HORIZONTAL);
+        cpuValue = metric(load, "CPU");
+        memValue = metric(load, "Память");
+        diskValue = metric(load, "Диск");
+        metrics = load;
+        box.addView(load, spaced(-1, Ui.GAP));
+        box.addView(offlineCard(false), spaced(-1, Ui.GAP));
 
-        TextView actions = text("Быстрые действия", 18, Palette.TEXT, true);
-        actions.setPadding(0, dp(22), 0, dp(2));
-        box.addView(actions);
-        LinearLayout first = row();
-        first.addView(tile(Icons.DOWNLOAD, "Загрузка\nфайлов", FILES), cell(true));
-        first.addView(tile(Icons.CHAT, "Сообщения", CHAT), cell(false));
-        box.addView(first, spaced(-1, 12));
-        LinearLayout second = row();
-        second.addView(tile(Icons.CHECK, "Задачи", TASKS), cell(true));
-        second.addView(tile(Icons.BARS, "Статистика", -1), cell(false));
-        box.addView(second, spaced(-1, 12));
-        LinearLayout third = row();
-        third.addView(powerTile(true), cell(true));
-        third.addView(powerTile(false), cell(false));
-        box.addView(third, spaced(-1, 12));
-        box.addView(screenTile(), spaced(-1, 12));
+        LinearLayout actions = row();
+        actions.addView(action(Icons.POWER, Palette.GREEN, "Включить ПК", new View.OnClickListener() {
+            public void onClick(View v) {
+                wake();
+            }
+        }), cell(0));
+        actions.addView(action(Icons.POWER, Palette.RED, "Выключить ПК", new View.OnClickListener() {
+            public void onClick(View v) {
+                askShutdown();
+            }
+        }), cell(8));
+        actions.addView(action(Icons.MONITOR, Palette.ACCENT_SOFT, "Экран ПК", new View.OnClickListener() {
+            public void onClick(View v) {
+                askMonitors();
+            }
+        }), cell(8));
+        box.addView(actions, spaced(-1, Ui.GAP));
         return scrolling(box);
     }
 
     /** Большая кнопка Джарвиса: открывает разговор голосом. */
     private View talkButton() {
         LinearLayout box = column();
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setGravity(Gravity.CENTER);
+        box.setMinimumHeight(dp(270));
         Orb orb = new Orb(this);
         orb.setContentDescription("Поговорить с Джарвисом");
         View.OnClickListener start = new View.OnClickListener() {
@@ -1292,7 +1347,7 @@ public class MainActivity extends Activity {
             }
         };
         orb.setOnClickListener(start);
-        box.addView(orb, new LinearLayout.LayoutParams(dp(200), dp(200)));
+        box.addView(orb, new LinearLayout.LayoutParams(dp(220), dp(220)));
         TextView label = text("Поговорить", 17, Palette.TEXT, true);
         label.setOnClickListener(start);
         box.addView(label, new LinearLayout.LayoutParams(-2, -2));
@@ -1315,53 +1370,22 @@ public class MainActivity extends Activity {
         Reminders.silence();
         VoiceActivity.open = true; // уже сейчас: запоздавший ответ или напоминание не должны заговорить
         startActivity(new Intent(this, VoiceActivity.class));
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
-    /** page == -1 — «Статистика»: спросить Джарвиса в чате. */
-    private View tile(int kind, String label, final int page) {
+    /** Действие с компьютером: значок и подпись. */
+    private View action(int kind, int color, String label, View.OnClickListener listener) {
         LinearLayout tile = column();
         tile.setGravity(Gravity.CENTER);
-        tile.setMinimumHeight(dp(104));
-        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
-        pressable(tile, stroked(Palette.CARD, 18));
-        tile.addView(icon(kind, Palette.ACCENT_SOFT), new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView text = text(label, 14, Palette.TEXT, true);
-        text.setGravity(Gravity.CENTER);
-        text.setPadding(0, dp(8), 0, 0);
-        tile.addView(text);
-        tile.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (page < 0) {
-                    askStats();
-                } else {
-                    show(page);
-                }
-            }
-        });
-        return tile;
-    }
-
-    private View powerTile(final boolean on) {
-        LinearLayout tile = column();
-        tile.setGravity(Gravity.CENTER);
-        tile.setMinimumHeight(dp(104));
-        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
-        pressable(tile, stroked(Palette.CARD, 18));
-        tile.addView(icon(Icons.POWER, on ? Palette.GREEN : Palette.RED),
-                new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView text = text(on ? "Включить ПК" : "Выключить ПК", 14, Palette.TEXT, true);
-        text.setGravity(Gravity.CENTER);
-        text.setPadding(0, dp(8), 0, 0);
-        tile.addView(text);
-        tile.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                if (on) {
-                    wake();
-                } else {
-                    askShutdown();
-                }
-            }
-        });
+        tile.setMinimumHeight(dp(84));
+        tile.setPadding(dp(6), dp(14), dp(6), dp(12));
+        pressable(tile, stroked(Palette.CARD, Ui.CARD_RADIUS));
+        tile.addView(icon(kind, color), new LinearLayout.LayoutParams(dp(28), dp(28)));
+        TextView words = text(label, 13, Palette.TEXT, true);
+        words.setGravity(Gravity.CENTER);
+        words.setPadding(0, dp(8), 0, 0);
+        tile.addView(words, new LinearLayout.LayoutParams(-1, -2));
+        tile.setOnClickListener(listener);
         return tile;
     }
 
@@ -1452,25 +1476,6 @@ public class MainActivity extends Activity {
     }
 
     // ---------- экран ПК ----------
-
-    private View screenTile() {
-        LinearLayout tile = column();
-        tile.setGravity(Gravity.CENTER);
-        tile.setMinimumHeight(dp(104));
-        tile.setPadding(dp(10), dp(16), dp(10), dp(14));
-        pressable(tile, stroked(Palette.CARD, 18));
-        tile.addView(icon(Icons.MONITOR, Palette.ACCENT_SOFT), new LinearLayout.LayoutParams(dp(32), dp(32)));
-        TextView text = text("Показать экран ПК", 14, Palette.TEXT, true);
-        text.setGravity(Gravity.CENTER);
-        text.setPadding(0, dp(8), 0, 0);
-        tile.addView(text);
-        tile.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                askMonitors();
-            }
-        });
-        return tile;
-    }
 
     /** Узнаёт мониторы: один снимается сразу, из нескольких предлагается выбрать. */
     private void askMonitors() {
@@ -1698,45 +1703,43 @@ public class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    private TextView metric(LinearLayout parent, int kind, int color, String label) {
-        LinearLayout line = row();
-        line.setPadding(0, dp(6), 0, dp(6));
-        line.addView(icon(kind, color), new LinearLayout.LayoutParams(dp(22), dp(22)));
-        TextView name = text(label, 15, 0xFFD5DDEE, false);
-        name.setPadding(dp(10), 0, dp(6), 0);
-        line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView value = text("—", 14, Palette.TEXT, true);
+    private TextView metric(LinearLayout parent, String label) {
+        LinearLayout column = column();
+        TextView value = text("—", 19, Palette.TEXT, true);
         value.setGravity(Gravity.CENTER);
-        value.setMinWidth(dp(48));
-        value.setPadding(dp(8), dp(4), dp(8), dp(4));
-        value.setBackground(rounded(Palette.CARD_HI, 8));
-        line.addView(value);
-        parent.addView(line);
+        column.addView(value, new LinearLayout.LayoutParams(-1, -2));
+        TextView name = text(label, 13, Palette.MUTED, false);
+        name.setGravity(Gravity.CENTER);
+        column.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        parent.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
         return value;
     }
 
     private View buildFiles() {
         LinearLayout box = column();
-        box.setPadding(dp(18), dp(18), dp(18), dp(24));
+        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
         LinearLayout head = row();
-        head.addView(pageTitle("Файлы", "Файлы на компьютере под рукой"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Ui.pageTitle(this, "Файлы", "Файлы на компьютере под рукой"),
+                new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
         box.addView(head);
+        box.addView(offlineCard(false), spaced(-1, Ui.GAP));
         box.addView(pill("Добавить / Скачать файл", true, new View.OnClickListener() {
             public void onClick(View v) {
                 addFile();
             }
-        }), spaced(-1, 14));
+        }), spaced(-1, Ui.GAP));
         filesList = column();
-        box.addView(filesList, spaced(-1, 8));
+        box.addView(filesList, spaced(-1, 2));
         return scrolling(box);
     }
 
     private View buildTasks() {
         LinearLayout box = column();
-        box.setPadding(dp(18), dp(18), dp(18), dp(24));
+        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
         LinearLayout head = row();
-        head.addView(pageTitle("Задачи", "Напоминания с компьютера"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(Ui.pageTitle(this, "Задачи", "Напоминания с компьютера"),
+                new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
         ImageView plus = iconButton(Icons.PLUS, Palette.TEXT, new View.OnClickListener() {
             public void onClick(View v) {
@@ -1744,10 +1747,12 @@ public class MainActivity extends Activity {
             }
         });
         plus.setBackground(oval(Palette.ACCENT));
+        plus.setContentDescription("Новое напоминание");
         head.addView(plus, new LinearLayout.LayoutParams(dp(42), dp(42)));
         box.addView(head);
+        box.addView(offlineCard(false), spaced(-1, Ui.GAP));
         tasksList = column();
-        box.addView(tasksList, spaced(-1, 8));
+        box.addView(tasksList, spaced(-1, 2));
         return scrolling(box);
     }
 
@@ -1784,8 +1789,13 @@ public class MainActivity extends Activity {
         divider.setBackgroundColor(Palette.STROKE);
         page.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
 
+        LinearLayout lost = column();
+        lost.setPadding(dp(16), 0, dp(16), 0);
+        lost.addView(offlineCard(true), spaced(-1, 8));
+        page.addView(lost);
+
         feed = column();
-        feed.setPadding(dp(14), dp(6), dp(14), dp(14));
+        feed.setPadding(dp(16), dp(6), dp(16), dp(14));
         scroll = new ScrollView(this);
         scroll.addView(feed);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1844,6 +1854,7 @@ public class MainActivity extends Activity {
 
     private void settings() {
         startActivity(new Intent(this, SettingsActivity.class));
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 
     private void ready() {
@@ -1913,6 +1924,7 @@ public class MainActivity extends Activity {
 
     private TextView pill(String label, boolean primary, View.OnClickListener listener) {
         TextView view = text(label, 14, Palette.TEXT, true);
+        view.setMinHeight(dp(40));
         view.setSingleLine(true);
         view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 60 / 100);
@@ -1931,7 +1943,7 @@ public class MainActivity extends Activity {
     private LinearLayout listItem(int kind, int color, String title, String note) {
         LinearLayout item = row();
         item.setPadding(dp(14), dp(14), dp(14), dp(14));
-        item.setBackground(stroked(Palette.CARD, 16));
+        item.setBackground(stroked(Palette.CARD, Ui.CARD_RADIUS));
         ImageView image = icon(kind, color);
         image.setPadding(dp(9), dp(9), dp(9), dp(9));
         image.setBackground(rounded(Palette.CARD_HI, 12));
@@ -1953,35 +1965,20 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(22), dp(28), dp(22), dp(24));
-        box.setBackground(stroked(Palette.CARD, 20));
+        box.setBackground(stroked(Palette.CARD, Ui.CARD_RADIUS));
         ImageView image = icon(kind, Palette.ACCENT_SOFT);
         image.setPadding(dp(14), dp(14), dp(14), dp(14));
         image.setBackground(oval(Palette.CARD_HI));
         box.addView(image, new LinearLayout.LayoutParams(dp(60), dp(60)));
         TextView head = text(title, 17, Palette.TEXT, true);
         head.setPadding(0, dp(14), 0, dp(6));
-        box.addView(head);
+        head.setGravity(Gravity.CENTER);
+        box.addView(head, new LinearLayout.LayoutParams(-1, -2));
         TextView words = text(body, 14, Palette.MUTED, false);
         words.setGravity(Gravity.CENTER);
         box.addView(words);
         box.addView(pill(action, true, listener), spaced(-2, 16));
         return box;
-    }
-
-    private View pageTitle(String title, String note) {
-        LinearLayout box = column();
-        box.addView(text(title, 25, Palette.TEXT, true));
-        TextView small = text(note, 14, Palette.MUTED, false);
-        small.setPadding(0, dp(2), 0, 0);
-        box.addView(small);
-        return box;
-    }
-
-    private LinearLayout card() {
-        LinearLayout card = column();
-        card.setPadding(dp(18), dp(16), dp(18), dp(16));
-        card.setBackground(stroked(Palette.CARD, 22));
-        return card;
     }
 
     private ImageView avatar() {
@@ -2008,39 +2005,23 @@ public class MainActivity extends Activity {
     }
 
     private void pressable(View view, Drawable shape) {
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null));
-        view.setClickable(true);
+        Ui.pressable(view, shape);
     }
 
     private GradientDrawable rounded(int color, int radius) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(dp(radius));
-        return shape;
+        return Ui.rounded(this, color, radius);
     }
 
     private GradientDrawable stroked(int color, int radius) {
-        GradientDrawable shape = rounded(color, radius);
-        shape.setStroke(dp(1), Palette.STROKE);
-        return shape;
+        return Ui.stroked(this, color, radius);
     }
 
     private static GradientDrawable oval(int color) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setShape(GradientDrawable.OVAL);
-        shape.setColor(color);
-        return shape;
+        return Ui.oval(color);
     }
 
     private TextView text(String value, float sp, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        if (bold) {
-            view.setTypeface(Typeface.DEFAULT_BOLD);
-        }
-        return view;
+        return Ui.text(this, value, sp, color, bold);
     }
 
     private View scrolling(View content) {
@@ -2050,37 +2031,27 @@ public class MainActivity extends Activity {
         return view;
     }
 
-    /** Параметры с отступом сверху; width -1 — на всю ширину, -2 — по содержимому. */
     private LinearLayout.LayoutParams spaced(int width, int top) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, -2);
-        params.topMargin = dp(top);
-        return params;
+        return Ui.spaced(this, width, top);
     }
 
-    private LinearLayout.LayoutParams cell(boolean left) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-        if (left) {
-            params.rightMargin = dp(6);
-        } else {
-            params.leftMargin = dp(6);
-        }
+    /** Равные по высоте ячейки ряда; left — отступ слева. */
+    private LinearLayout.LayoutParams cell(int left) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+        params.leftMargin = dp(left);
         return params;
     }
 
     private LinearLayout row() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setGravity(Gravity.CENTER_VERTICAL);
-        return layout;
+        return Ui.row(this);
     }
 
     private LinearLayout column() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        return layout;
+        return Ui.column(this);
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return Ui.dp(this, value);
     }
 
     @Override

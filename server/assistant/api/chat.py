@@ -1,12 +1,14 @@
 """Запросы к ассистенту: текст и голос."""
 
+import asyncio
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import BaseModel
 
 from assistant.api.deps import Services
 from assistant.errors import ApiError
+from assistant.services.endpoint import MAX_BYTES
 
 router = APIRouter()
 
@@ -84,3 +86,14 @@ async def voice(services: Services, audio: UploadFile = File(...), session_id: s
         return await services.conversation.answer(heard, session_id)
     finally:
         await audio.close()  # удаляет временный файл загрузки, если он создавался
+
+
+@router.post("/api/voice/pause")
+async def voice_pause(request: Request, services: Services):
+    """Конец ли это фразы. Ни Gemini, ни чата, ни инструментов: ответ меняет только длину паузы у клиента."""
+    data = b""
+    async for part in request.stream():
+        data += part
+        if len(data) > MAX_BYTES:
+            raise ApiError(400, "Отрывок слишком длинный.")
+    return {"state": await asyncio.to_thread(services.endpoint.check, data)}

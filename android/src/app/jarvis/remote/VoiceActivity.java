@@ -373,10 +373,16 @@ public class VoiceActivity extends Activity {
             return;
         }
         audio.requestAudioFocus(focus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
+        final Api api = api();
         final VoiceCapture[] mine = new VoiceCapture[1];
         mine[0] = new VoiceCapture(new VoiceCapture.Listener() {
             public void level(float loudness, boolean talking) {
                 emblem.setLoudness(loudness);
+            }
+
+            public String paused(byte[] wav) throws Exception {
+                Api.Reply reply = api.voicePause(wav);
+                return reply.status == 200 ? new JSONObject(reply.body).optString("state") : "";
             }
 
             public void phrase(byte[] wav) {

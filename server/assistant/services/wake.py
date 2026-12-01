@@ -42,6 +42,26 @@ def models_dir() -> Path:
     return path
 
 
+def installed_model(settings: Settings) -> Path | None:
+    path = Path(settings.vosk_model_path) if settings.vosk_model_path else models_dir() / MODEL_NAME
+    return path if (path / "am").is_dir() else None
+
+
+_models: dict[str, object] = {}
+_models_lock = threading.Lock()
+
+
+def load_model(path: Path):
+    """Одна модель в памяти на всех: и для слова «Джарвис», и для конца фразы."""
+    from vosk import Model, SetLogLevel
+
+    with _models_lock:
+        if str(path) not in _models:
+            SetLogLevel(-1)
+            _models[str(path)] = Model(str(path))
+        return _models[str(path)]
+
+
 def heard_wake(text: str, words: tuple[str, ...]) -> bool:
     return any(word in text.lower() for word in words)
 
@@ -195,12 +215,9 @@ class WakeListener:
                 continue
             try:
                 if model is None:
-                    from vosk import Model, SetLogLevel
-
-                    SetLogLevel(-1)
                     path = self._model_path()
                     self.status = "загружается"
-                    model = Model(str(path))
+                    model = load_model(path)
                 if not self._claim():
                     self.status = PAUSED
                     self._stop.wait(0.3)

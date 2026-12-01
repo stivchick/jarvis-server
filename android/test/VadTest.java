@@ -36,6 +36,25 @@ public final class VadTest {
             events.append(feed(vad, 15, 3000, 500)).append(feed(vad, 5, 80, 20));
         }
         check("фраза не длиннее минуты", events.substring(0, 2), "SF");
+        check("обычная пауза — 2 с", "" + end(""), "100");
+        check("мысль закончена — 1,5 с", "" + end("done"), "75");
+        check("мысль не закончена — 3 с", "" + end("more"), "150");
+        check("непонятно — 2 с", "" + end("unknown"), "100");
+        for (int noise : new int[]{60, 150, 250, 400, 600}) { // неровный фон и щелчки паузу не растягивают
+            int worst = 0;
+            for (int run = 0; run < 200; run++) {
+                worst = Math.max(worst, noisyEnd(noise));
+            }
+            check("фон " + noise + ", худшая пауза " + worst, "" + (worst <= 150), "true");
+        }
+        vad = new Vad();
+        speak(vad);
+        feed(vad, 40, 60, 10);
+        int old = vad.pause();
+        feed(vad, 20, 3000, 300); // заговорил снова: запоздавший ответ про прежнюю паузу не действует
+        feed(vad, 40, 60, 10);
+        vad.decide(old, "done");
+        check("запоздавший ответ не обрывает", feed(vad, 45, 60, 10), "");
         check("тишина не перебивает", "" + barge(400, 50), "-1");
         check("эхо не перебивает", "" + barge(400, 3000), "-1");
         check("эхо с колебаниями не перебивает", "" + barge(25, 3000, 100, 5000, 100, 2000, 100, 5900), "-1");
@@ -61,6 +80,52 @@ public final class VadTest {
         return events.toString();
     }
 
+    private static void speak(Vad vad) {
+        feed(vad, seconds(1), 60, 10);
+        for (int i = 0; i < 5; i++) {
+            feed(vad, 15, 3000, 300);
+            feed(vad, 5, 80, 10);
+        }
+        feed(vad, 15, 3000, 300);
+    }
+
+    /** Сколько кадров тишины заканчивают фразу, если про паузу ответили так. */
+    private static int end(String state) {
+        Vad vad = new Vad();
+        speak(vad);
+        for (int n = 1; n < 1000; n++) {
+            int event = vad.add(60);
+            if (event == Vad.PAUSED) {
+                vad.decide(vad.pause(), state);
+            } else if (event == Vad.FINISHED) {
+                return n;
+            }
+        }
+        return -1;
+    }
+
+    private static double background(int noise) {
+        return noise * Math.exp(0.3 * RANDOM.nextGaussian()) + (RANDOM.nextInt(50) == 0 ? 2500 : 0);
+    }
+
+    private static int noisyEnd(int noise) {
+        Vad vad = new Vad();
+        for (int i = 0; i < 100; i++) {
+            vad.add(background(noise));
+        }
+        for (int w = 0; w < 5; w++) {
+            for (int i = 0; i < 20; i++) {
+                vad.add(i < 15 ? 4000 * (0.7 + 0.6 * RANDOM.nextDouble()) : background(noise));
+            }
+        }
+        for (int n = 1; n < 1500; n++) {
+            if (vad.add(background(noise)) == Vad.FINISHED) {
+                return n;
+            }
+        }
+        return 1500;
+    }
+
     private static int seconds(int value) {
         return value * 50;
     }
@@ -69,7 +134,7 @@ public final class VadTest {
         StringBuilder events = new StringBuilder();
         for (int i = 0; i < frames; i++) {
             int event = vad.add(level + (RANDOM.nextDouble() * 2 - 1) * spread);
-            if (event != Vad.NONE) {
+            if (event != Vad.NONE && event != Vad.PAUSED) {
                 events.append(event == Vad.STARTED ? "S" : event == Vad.FINISHED ? "F" : "D");
             }
         }

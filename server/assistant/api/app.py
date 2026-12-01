@@ -20,7 +20,8 @@ from assistant.container import Container
 log = logging.getLogger(__name__)
 
 CLIENT_FOLDERS = ("fronted", "frontend")
-POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait", "/api/wake/pause")  # частый опрос не засоряет журнал
+POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait", "/api/wake/pause",
+                "/api/voice/pause")  # частый опрос не засоряет журнал
 FORM_OVERHEAD = 64 * 1024
 
 

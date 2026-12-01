@@ -8,14 +8,18 @@ import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 
 /**
  * Слушает микрофон до конца одной фразы и сразу отпускает его. Тишина никуда не отправляется и не сохраняется:
- * звук живёт только в памяти. Все вызовы Listener приходят в главный поток и не приходят после stop().
+ * звук живёт только в памяти. Все вызовы Listener, кроме paused, приходят в главный
+ * поток и не приходят после stop().
  */
 final class VoiceCapture {
     interface Listener {
         void level(float loudness, boolean speech); // от 0 до 1, для анимации
+
+        String paused(byte[] wav) throws Exception; // закончена ли мысль; в отдельном потоке, может ждать сеть
 
         void phrase(byte[] wav);
 
@@ -28,11 +32,25 @@ final class VoiceCapture {
 
     private static final int TAIL_FRAMES = 15;         // 0,3 с тишины оставляем в конце фразы
 
+    private static final int ASK_BYTES = 200 * Vad.FRAME * 2; // последние 4 с: по ним ПК судит, закончена ли мысль
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
     private final int silenceFrames; // столько без законченной фразы — и микрофон выключается
     private volatile boolean stopped;
     private volatile boolean finishing;
+    private volatile boolean asking;
+    private volatile Verdict verdict;
+
+    private static final class Verdict {
+        final int pause;
+        final String state;
+
+        Verdict(int pause, String state) {
+            this.pause = pause;
+            this.state = state;
+        }
+    }
 
     VoiceCapture(Listener listener, int seconds) {
         silenceFrames = seconds * 50;
@@ -100,6 +118,11 @@ final class VoiceCapture {
             final double level = Vad.level(frame, filled);
             byte[] bytes = bytes(frame);
             boolean was = vad.speaking();
+            Verdict told = verdict;
+            if (told != null) {
+                verdict = null;
+                vad.decide(told.pause, told.state);
+            }
             int event = vad.add(level);
             if (was) {
                 phrase.write(bytes, 0, bytes.length);
@@ -127,6 +150,10 @@ final class VoiceCapture {
                         }
                     });
                 }
+            }
+            if (event == Vad.PAUSED) {
+                byte[] pcm = phrase.toByteArray();
+                ask(vad.pause(), pcm, pcm.length - (vad.trailingQuiet() - TAIL_FRAMES) * Vad.FRAME * 2);
             }
             if (event == Vad.DISCARDED) {
                 phrase.reset();
@@ -159,6 +186,27 @@ final class VoiceCapture {
                 });
             }
         }
+    }
+
+    /** Пауза: спросить ПК, закончена ли мысль. Не ответил вовремя — обычная пауза. */
+    private void ask(final int pause, byte[] pcm, int end) {
+        if (asking || stopped || end <= 0) {
+            return;
+        }
+        asking = true;
+        byte[] tail = Arrays.copyOfRange(pcm, Math.max(0, end - ASK_BYTES), end);
+        final byte[] wav = wav(tail, tail.length);
+        new Thread() {
+            public void run() {
+                try {
+                    verdict = new Verdict(pause, listener.paused(wav));
+                } catch (Exception ignored) {
+                    // прежний сервер или нет связи: фразу закончит обычная пауза
+                } finally {
+                    asking = false;
+                }
+            }
+        }.start();
     }
 
     private void fail(final String why) {

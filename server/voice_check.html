@@ -21,6 +21,8 @@ class FakeBarge {
   start() { this.alive = true; }
   stop() { this.alive = false; }
 }
+const RealCapture = VoiceCapture;
+for (const name of ['TAIL_FRAMES', 'ASK_FRAMES', 'BOOST', 'WARM_UP', 'wav']) FakeMic[name] = RealCapture[name];
 VoiceCapture = FakeMic;
 BargeIn = FakeBarge;
 const said = [];
@@ -71,6 +73,38 @@ const ended = async () => { fake.speaking = false; said.at(-1).onend?.(); await 
   check('«Готово» в тишине', vad.finish(), '');
   for (const l of [...Array(50).fill(60), ...Array(30).fill(4000)]) vad.add(l);
   check('«Готово» без паузы', [vad.speech, vad.finish(), vad.speech], [true, 'finished', false]);
+
+  const pauseFrames = (state) => {
+    const v = new Vad();
+    for (const l of [...Array(50).fill(60), ...Array(40).fill(3000)]) v.add(l);
+    for (let n = 1; n < 1000; n++) {
+      const event = v.add(n % 25 ? 60 : 2500); // щелчок раз в полсекунды паузу не растягивает
+      if (event === 'paused') v.decide(v.pauses, state);
+      if (event === 'finished') return n;
+    }
+  };
+  check('длина паузы по смыслу', ['done', 'unknown', 'more'].map(pauseFrames), [75, 100, 150]);
+  const late = new Vad();
+  for (const l of [...Array(50).fill(60), ...Array(40).fill(3000), ...Array(40).fill(60)]) late.add(l);
+  const old = late.pauses;
+  for (const l of [...Array(20).fill(3000), ...Array(40).fill(60)]) late.add(l);
+  late.decide(old, 'done');
+  check('запоздавший ответ не действует', late.limit, VAD.END_QUIET);
+
+  const sent = [];
+  let heard = 0;
+  const real = new RealCapture({ paused: async (wav) => { sent.push(wav.size); return 'done'; },
+    level() {}, phrase() { heard++; }, silence() {} }, 30);
+  Object.assign(real, { vad: new Vad(), before: [], phrase: [], total: 0, zeros: 0 });
+  const sound = (n, level) => { for (let i = 0; i < n; i++) real.frame(new Int16Array(320).fill(level)); };
+  sound(60, 30);
+  check('в тишине на ПК ничего не уходит', sent, []);
+  for (let i = 0; i < 20; i++) { sound(15, 2000); sound(5, 30); }
+  sound(40, 30);
+  await sleep(20);
+  check('на паузе ушли последние 4 с', [sent, real.vad.limit], [[44 + 200 * 640], VAD.END_DONE]);
+  sound(40, 30);
+  check('законченная мысль не ждёт 2 с', heard, 1);
 
   const talk = Voice(app);
   talk.open();

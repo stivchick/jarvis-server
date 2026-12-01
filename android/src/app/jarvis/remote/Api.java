@@ -40,6 +40,26 @@ public final class Api {
         return voice(audio, "voice.wav", "audio/wav", sessionId);
     }
 
+    /** Отрывок перед паузой: закончена ли мысль. Ответ меняет только длину паузы. */
+    public Reply voicePause(byte[] wav) throws IOException {
+        HttpURLConnection c = open("/api/voice/pause");
+        try {
+            c.setConnectTimeout(2000);
+            c.setReadTimeout(2000);
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "audio/wav");
+            c.setFixedLengthStreamingMode(wav.length);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(wav);
+            }
+            int status = c.getResponseCode();
+            return new Reply(status, text(status < 400 ? c.getInputStream() : c.getErrorStream()));
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private Reply voice(byte[] audio, String name, String type, String sessionId) throws IOException {
         String boundary = "jarvis" + System.nanoTime();
         ByteArrayOutputStream body = new ByteArrayOutputStream();

@@ -30,7 +30,7 @@ assistant/
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
                      download (белый список), shelf и browse («Файлы»), info, web, youtube, hardware, volume,
                      semantic (поиск по смыслу), triggers, scenarios
-  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
+  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint (конец фразы), speech (голос ПК, «стоп»),
                      scheduler, triggers, ollama, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios
   api/               app (middleware, ошибки), chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, deps
@@ -73,7 +73,7 @@ assistant/
   «Открыть» и «Показать в папке» — только `require_open` (этот ПК, права `files` и `apps`), типы `OPEN_TYPES`.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
-- Разговор — только `/api/voice`, подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.
+- Разговор — только `/api/voice` (`/api/voice/pause` — лишь длина паузы: Vosk на ПК, без Gemini, чата и записи), подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.
   Пока звучит ответ, микрофон лишь замечает речь (`Barge`, `BargeIn`): звук не хранится и не отправляется.
   Пока идёт разговор, вслух — только его ответ (микрофон принял бы остальное за команду), а «Джарвис» на ПК на паузе:
   окно включает микрофон после `ready` (`wake.pause`), пауза истекает сама, ставит её лишь этот ПК (`api/local.py`).

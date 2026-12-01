@@ -14,10 +14,17 @@ final class Vad {
     static final int FINISHED = 2;  // фраза закончена, её стоит отправить
     static final int DISCARDED = 3; // это был шум или щелчок: отправлять нечего
 
+    static final int PAUSED = 4;    // возможно, конец фразы: запись продолжается
+
     static final int LOOKBACK = 25;          // 0,5 с звука до начала, чтобы не обрезать первый слог
     private static final int WINDOW = 12;    // из стольких последних кадров
     private static final int NEEDED = 8;     // столько громких означают начало речи
-    private static final int END_QUIET = 60; // 1,2 с тишины заканчивают фразу
+    private static final int END_QUIET = 100; // 2 с тишины заканчивают фразу
+    private static final int ASK_QUIET = 35; // через 0,7 с паузы спрашиваем ПК, закончена ли мысль
+    private static final int END_DONE = 75;  // закончена: ждём 1,5 с
+    private static final int END_MORE = 150; // явно нет («потому что…»): 3 с
+    private static final int RESUME = 10;    // из стольких последних кадров
+    private static final int RESUME_LOUD = 4; // столько громких прерывают паузу: щелчок её не прервёт
     private static final int MIN_VOICED = 12;
     static final int MAX_FRAMES = 60 * 50;   // 60 с
     private static final int MIN_START = 400;
@@ -36,6 +43,10 @@ final class Vad {
     private boolean speech;
     private int length;
     private int quiet;
+    private final boolean[] again = new boolean[RESUME];
+    private double voice; // обычная громкость этого голоса
+    private int pauses;
+    private int limit = END_QUIET;
 
     Vad() {
         for (int i = 0; i < BUCKETS; i++) {
@@ -80,15 +91,53 @@ final class Vad {
             for (int i = 0; i < WINDOW; i++) {
                 levels[length++] = lead[(frames + i) % WINDOW];
             }
+            voice = 0;
+            for (int i = 0; i < length; i++) {
+                voice = Math.max(voice, levels[i] / 2);
+            }
+            for (int i = 0; i < RESUME; i++) {
+                again[i] = false;
+            }
+            limit = END_QUIET;
             return STARTED;
         }
         levels[length++] = level;
-        quiet = level > Math.max(MIN_KEEP, floor * 2) ? 0 : quiet + 1;
-        if (quiet < END_QUIET && length < MAX_FRAMES) {
-            return NONE;
+        // Паузу прерывает только речь: заметно громче фона и дольше щелчка.
+        boolean loud = level > Math.max(Math.max(MIN_KEEP, floor * 2), voice * 0.3);
+        if (loud) {
+            voice += (level - voice) * (level > voice ? 0.05 : 0.002);
+        }
+        again[length % RESUME] = loud;
+        int resumed = 0;
+        for (boolean one : again) {
+            resumed += one ? 1 : 0;
+        }
+        if (loud && resumed >= RESUME_LOUD) {
+            if (quiet >= ASK_QUIET) {
+                pauses++; // ответ про прежнюю паузу уже не нужен
+            }
+            limit = END_QUIET;
+            quiet = 0;
+        } else {
+            quiet++;
+        }
+        if (quiet < limit && length < MAX_FRAMES) {
+            return quiet == ASK_QUIET && voiced(Math.max(MIN_KEEP, floor * 2.5)) ? PAUSED : NONE;
         }
         // Окончательная проверка по фону, который виден уже после фразы: ровный шум её не пройдёт.
         return close(Math.max(MIN_KEEP, floor * 2.5));
+    }
+
+    /** Номер паузы, про которую спрашивают. */
+    int pause() {
+        return pauses;
+    }
+
+    /** Что решил ПК про паузу с этим номером: мысль закончена («done») или нет («more»). */
+    void decide(int pause, String state) {
+        if (speech && pause == pauses && quiet >= ASK_QUIET) {
+            limit = state.equals("done") ? END_DONE : state.equals("more") ? END_MORE : END_QUIET;
+        }
     }
 
     /** Фразу закончил сам пользователь. Фон уже не уточнить, поэтому отсекаются только щелчки и тишина. */
@@ -97,16 +146,22 @@ final class Vad {
     }
 
     private int close(double threshold) {
-        int voiced = 0;
-        for (int i = 0; i < length; i++) {
-            voiced += levels[i] > threshold ? 1 : 0;
-        }
+        boolean voiced = voiced(threshold);
+        pauses++;
         speech = false;
         for (int i = 0; i < WINDOW; i++) {
             recent[i] = false;
             lead[i] = 0;
         }
-        return voiced >= MIN_VOICED ? FINISHED : DISCARDED;
+        return voiced ? FINISHED : DISCARDED;
+    }
+
+    private boolean voiced(double threshold) {
+        int count = 0;
+        for (int i = 0; i < length; i++) {
+            count += levels[i] > threshold ? 1 : 0;
+        }
+        return count >= MIN_VOICED;
     }
 
     private double track(double level) {

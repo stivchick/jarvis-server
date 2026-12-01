@@ -60,7 +60,7 @@ from assistant.core.policy import Trust
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.instance import SingleInstance
-from assistant.services import ollama, screen, speech, triggers as trigger_engine, wake
+from assistant.services import endpoint, ollama, screen, speech, triggers as trigger_engine, wake
 from assistant.storage.chats import ChatStore
 from assistant.storage import permissions, rules
 from assistant.storage import scenarios as scenario_store
@@ -2258,6 +2258,59 @@ class WakePauseApiTests(unittest.TestCase):
             answer = local_client().post("/api/wake/pause", headers=KEY, json={"id": value})
             self.assertEqual(answer.status_code, 400, value)
         self.assertFalse(S.wake.paused())
+
+
+class EndpointTests(unittest.TestCase):
+    WAV = wake.to_wav([bytes(6400)])
+
+    def post(self, data, headers=KEY):
+        return TestClient(main.app).post("/api/voice/pause", headers=headers, content=data)
+
+    def test_meaning_of_the_last_words(self):
+        for state, phrases in {
+            "done": ("какая сейчас погода", "сколько будет пять плюс пять", "открой блокнот", "напомни купить хлеб",
+                     "что ты умеешь", "расскажи про космос", "есть ли у меня напоминания"),
+            "more": ("какая погода в", "открой блокнот и", "я хочу чтобы", "потому что", "найди файл который", "ну"),
+            "unknown": ("", "открой", "привет", "сегодня я ходил в магазин", "а потом запиши"),
+        }.items():
+            for phrase in phrases:
+                self.assertEqual(endpoint.judge(phrase), state, phrase)
+
+    def test_needs_key_and_limits_size(self):
+        with patch.object(S.endpoint, "check") as check:
+            self.assertEqual(self.post(self.WAV, {}).status_code, 401)
+            self.assertEqual(self.post(bytes(endpoint.MAX_BYTES + 1)).status_code, 400)
+        check.assert_not_called()
+
+    def test_only_tells_the_state(self):
+        # Ни Gemini, ни чата: отрывок ещё не фраза, выполнять его нельзя.
+        with patch.object(S.endpoint, "check", return_value="done") as check, \
+                patch.object(S.gemini, "transcribe", new=AsyncMock()) as heard, \
+                patch.object(S.conversation, "answer", new=AsyncMock()) as answered:
+            answer = self.post(self.WAV)
+        self.assertEqual((answer.status_code, answer.json()), (200, {"state": "done"}))
+        self.assertEqual(check.call_args.args, (self.WAV,))
+        heard.assert_not_called()
+        answered.assert_not_called()
+
+    def test_recognizes_locally(self):
+        one = endpoint.Endpoint(S.settings)
+        one._model = object()
+        recognizer = Mock(AcceptWaveform=lambda _: False, FinalResult=lambda: '{"text": "какая сейчас погода"}')
+        with patch.dict(sys.modules, {"vosk": Mock(KaldiRecognizer=lambda *_: recognizer)}):
+            self.assertEqual(one.check(self.WAV), "done")
+            self.assertEqual(one.check(b"not a wav"), "unknown")
+            with one._lock:  # вторая проверка не ждёт первую
+                self.assertEqual(one.check(self.WAV), "unknown")
+
+    def test_model_is_not_downloaded(self):
+        one = endpoint.Endpoint(S.settings)
+        with patch.object(wake, "installed_model", return_value=None), \
+                patch.object(wake, "download_model") as download, patch.object(wake, "load_model") as load:
+            self.assertEqual(one.check(self.WAV), "unknown")
+            one._loading.join(2)
+        download.assert_not_called()
+        load.assert_not_called()
 
 
 class VoiceClientTests(unittest.TestCase):

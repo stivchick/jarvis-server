@@ -6,6 +6,7 @@
 // Одна фраза с микрофона. Звук живёт только в памяти. После stop() вызовов больше не будет.
 class VoiceCapture {
   static TAIL_FRAMES = 15;         // 0,3 с тишины остаётся в конце фразы
+  static ASK_FRAMES = 200;         // последние 4 с: по ним ПК судит, закончена ли мысль
   static BOOST = 2;                // микрофоны ПК тише телефонных; влияет только на поиск паузы, не на запись
   static WARM_UP = 25;             // столько нулевых кадров микрофон может отдать при включении
 
@@ -22,7 +23,7 @@ class VoiceCapture {
       this.stream = stream;
       stream.getTracks().forEach((t) => { t.onended = () => this.fail('Микрофон отключился.'); });
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=9');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=10');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       this.vad = new Vad();
@@ -75,6 +76,17 @@ class VoiceCapture {
     this.on.phrase(wav);
   }
 
+  // Пауза: спросить ПК, закончена ли мысль. Не ответил вовремя — обычная пауза.
+  async ask() {
+    if (this.asking) return;
+    this.asking = true;
+    const pause = this.vad.pauses;
+    const said = this.phrase.slice(0, this.phrase.length - (this.vad.quiet - VoiceCapture.TAIL_FRAMES));
+    const state = await this.on.paused(VoiceCapture.wav(said.slice(-VoiceCapture.ASK_FRAMES))).catch(() => '');
+    this.asking = false;
+    if (!this.stopped) this.vad.decide(pause, state);
+  }
+
   frame(samples) {
     if (this.stopped) return;
     const level = Vad.level(samples) * VoiceCapture.BOOST;
@@ -85,6 +97,7 @@ class VoiceCapture {
     else if (this.before.push(samples) > VAD.LOOKBACK) this.before.shift();
     if (event === 'started') { this.phrase = this.before; this.before = []; }
     else if (event === 'discarded') this.phrase = [];
+    else if (event === 'paused') this.ask();
     else if (event === 'finished') return this.ready();
     // Счётчик идёт и во время шума, который окажется не речью.
     if (++this.total >= this.silence && !this.vad.speech) {
@@ -122,7 +135,7 @@ class BargeIn {
       if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
       this.stream = stream;
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=9');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=10');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       const barge = new Barge();
@@ -293,6 +306,9 @@ const Voice = (app) => {
     const capture = new VoiceCapture({
       started: () => { V.live = true; next(); },
       level: (value) => $('voiceOrb').style.setProperty('--loud', value.toFixed(2)),
+      paused: async (wav) => (await (await app.api('/api/voice/pause', {
+        method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal: AbortSignal.timeout(2000),
+      })).json()).state,
       phrase: (wav) => { forget(); send(wav); },
       nothing: () => { $('voiceHint').textContent = 'Пока ничего не слышно. Скажите и нажмите «Готово».'; },
       silence: () => { forget(); turnOff('Долго было тихо.'); next(); },

@@ -11,6 +11,7 @@ from assistant.core.conversation import Conversation
 from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
 from assistant.services import scheduler
+from assistant.services.endpoint import Endpoint
 from assistant.services.gemini import GeminiClient
 from assistant.services.ollama import OllamaEmbedder
 from assistant.services.speech import Speaker
@@ -74,6 +75,7 @@ class Container:
     conversation: Conversation
     speaker: Speaker
     wake: WakeListener
+    endpoint: Endpoint
     tunnel: Tunnel
     triggers: Triggers
     pc: PcControl | None
@@ -157,7 +159,7 @@ def build(settings: Settings) -> Container:
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
-        wake=wake, triggers=triggers, tunnel=Tunnel(settings), pc=pc)
+        wake=wake, endpoint=Endpoint(settings), triggers=triggers, tunnel=Tunnel(settings), pc=pc)
 
 
 def _short(folder: Path) -> str:

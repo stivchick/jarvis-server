@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
     private static final int SAVE_FILE = 2;
     private static final int ASK_NOTIFY = 3;
     private static final int SAVE_SCREEN = 4;
+    private static final int PICK_FOLDER = 5;
     private static final int POLL_MS = 4000;
 
     // Экраны; порядок совпадает с кнопками нижней панели.
@@ -134,6 +135,12 @@ public class MainActivity extends Activity {
     private TextView chatOnline;
 
     // Файлы и задачи
+    private FilesBrowser browser;
+    private View explorer;       // раздел «Проводник»
+    private View recent;         // раздел «Недавние»
+    private View browserPanel;   // выбор и скачивание в проводнике
+    private final TextView[] sections = new TextView[2];
+    private boolean exploring = true;
     private LinearLayout filesList;
     private LinearLayout tasksList;
 
@@ -287,8 +294,12 @@ public class MainActivity extends Activity {
                             }
                             return;
                         }
+                        boolean returned = !linkProblem.isEmpty();
                         linkProblem = "";
                         apply(result);
+                        if (returned && tab == FILES) {
+                            browser.reconnected();
+                        }
                     }
                 });
             }
@@ -717,8 +728,8 @@ public class MainActivity extends Activity {
                 return; // ещё не знаем, что на компьютере
             }
             filesList.addView(empty(Icons.FOLDER, "Пока нет файлов",
-                    "Добавьте файл с компьютера или скачайте по ссылке: кнопка «Добавить / Скачать файл».",
-                    "Добавить / Скачать файл", new View.OnClickListener() {
+                    "Здесь появляются файлы, отправленные Джарвисом по кнопке и скачанные на компьютер.",
+                    "Скачать по ссылке", new View.OnClickListener() {
                         public void onClick(View v) {
                             addFile();
                         }
@@ -1171,6 +1182,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
+        if (code == PICK_FOLDER) {
+            if (result == RESULT_OK && data != null) {
+                browser.folderChosen(data.getData());
+            }
+            return;
+        }
         if (code == SAVE_SCREEN && result == RESULT_OK && data != null) {
             writeScreenshot(data.getData());
             return;
@@ -1216,6 +1233,9 @@ public class MainActivity extends Activity {
         if (changed) {
             Ui.appear(pages[page]);
         }
+        if (page == FILES && exploring && !prefs.getString("key", "").isEmpty()) {
+            browser.open();
+        }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
             scrollDown();
@@ -1227,6 +1247,9 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (tab == FILES && exploring && browser.up()) {
+            return;
+        }
         if (tab == CHAT) {
             show(backTab == CHAT ? HOME : backTab);
         } else if (tab != HOME) {
@@ -1699,7 +1722,7 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void notice(String text) {
+    void notice(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
@@ -1715,23 +1738,78 @@ public class MainActivity extends Activity {
         return value;
     }
 
+    /** «Проводник» по папкам компьютера и «Недавние»: отправленное, скачанное и снимок экрана. */
     private View buildFiles() {
-        LinearLayout box = column();
-        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
+        LinearLayout page = column();
+        LinearLayout top = column();
+        top.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), 0);
         LinearLayout head = row();
         head.addView(Ui.pageTitle(this, "Файлы", "Файлы на компьютере под рукой"),
                 new LinearLayout.LayoutParams(0, -2, 1));
         head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        box.addView(head);
-        box.addView(offlineCard(false), spaced(-1, Ui.GAP));
-        box.addView(pill("Добавить / Скачать файл", true, new View.OnClickListener() {
+        top.addView(head);
+        top.addView(offlineCard(false), spaced(-1, Ui.GAP));
+        LinearLayout switcher = row();
+        String[] titles = {"Проводник", "Недавние"};
+        for (int i = 0; i < titles.length; i++) {
+            final boolean first = i == 0;
+            sections[i] = pill(titles[i], first, new View.OnClickListener() {
+                public void onClick(View v) {
+                    section(first);
+                }
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+            params.leftMargin = first ? 0 : dp(8);
+            switcher.addView(sections[i], params);
+        }
+        top.addView(switcher, spaced(-1, Ui.GAP));
+        page.addView(top);
+
+        FrameLayout holder = new FrameLayout(this);
+        browser = new FilesBrowser(this, PICK_FOLDER);
+        explorer = browser.view();
+        holder.addView(explorer);
+
+        LinearLayout box = column();
+        box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
+        box.addView(pill("Скачать по ссылке на компьютер", false, new View.OnClickListener() {
             public void onClick(View v) {
                 addFile();
             }
         }), spaced(-1, Ui.GAP));
         filesList = column();
         box.addView(filesList, spaced(-1, 2));
-        return scrolling(box);
+        recent = scrolling(box);
+        recent.setVisibility(View.GONE);
+        holder.addView(recent);
+        page.addView(holder, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout bottom = column();
+        bottom.setPadding(dp(12), 0, dp(12), 0);
+        browserPanel = browser.panel();
+        bottom.addView(browserPanel, spaced(-1, 4));
+        page.addView(bottom);
+        return page;
+    }
+
+    private void section(boolean explore) {
+        if (exploring == explore) {
+            return;
+        }
+        exploring = explore;
+        explorer.setVisibility(explore ? View.VISIBLE : View.GONE);
+        recent.setVisibility(explore ? View.GONE : View.VISIBLE);
+        Ui.appear(explore ? explorer : recent);
+        for (int i = 0; i < sections.length; i++) {
+            GradientDrawable shape = rounded((i == 0) == explore ? Palette.ACCENT : Palette.CARD_HI, 20);
+            if ((i == 0) != explore) {
+                shape.setStroke(dp(1), Palette.STROKE);
+            }
+            pressable(sections[i], shape);
+        }
+        if (explore && !prefs.getString("key", "").isEmpty()) {
+            browser.open();
+        }
     }
 
     private View buildTasks() {

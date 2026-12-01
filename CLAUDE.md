@@ -1,7 +1,6 @@
 # Джарвис: голосовой ИИ-ассистент для Windows
 Сервер FastAPI + Gemini на ПК, веб (`fronted/`), Android (`android/`). Для пользователя — `server/README.md`, API —
 `server/API_CONTRACT.md`.
-
 ## Не читать и не трогать
 `server/.env`, `server/config.json`, `server/data.db`, `server/permissions.json`, `server/gist_id.txt`
 (секреты и данные), `server/browser-profile/` (огромный профиль Edge), `.venv/`, `models/`, `*.log`,
@@ -33,11 +32,11 @@ assistant/
     conversation.py  история чата, блокировки, голос; journal.py — сводка действий для следующих сообщений
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
-                     download (белый список), shelf («Файлы»), info, web, youtube (субтитры), hardware, volume
+                     download (белый список), shelf и browse («Файлы»), info, web, youtube (субтитры), hardware, volume
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
                      scheduler, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions, shelf
-  api/               app (middleware, ошибки), chat, share, shelf, sync (/api/state), actions, screen, speech, deps
+  api/               app (middleware, ошибки), chat, share, shelf, browse, sync (/api/state), actions, screen, speech, deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 ## Как добавить
@@ -72,7 +71,8 @@ assistant/
 - `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
 - Снимок экрана — не инструмент: только `api/screen.py` по кнопке, право `screen` (выключено) и `config.json`.
   Не на диск (на телефоне — лишь по кнопке «Сохранить»), не в чат, не в Gemini.
-- «Файлы» — не инструмент: `api/shelf.py` по действию пользователя; `safe_file` (и заново для списка), `download.py`.
+- «Файлы» — не инструмент: `api/shelf.py`, `api/browse.py` по действию пользователя; `safe_file` (и заново для списка),
+  `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
 - Разговор в Android — только `/api/voice`, подтверждения только касанием. Пока открыт `VoiceActivity`, телефон сам

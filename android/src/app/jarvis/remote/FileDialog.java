@@ -11,19 +11,17 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Окно «Добавить / Скачать файл»: имя или путь на ПК либо ссылка https. Что разрешено, решает сервер
- * (папки, белый список, разрешения). Чат не нужен.
+ * Окно «Скачать по ссылке»: компьютер скачивает файл по ссылке https. Что разрешено, решает сервер
+ * (белый список, разрешения). Чат не нужен.
  */
 final class FileDialog {
     private final MainActivity owner;
     private final Runnable added; // список на сервере изменился
     private EditText input;
     private TextView note;
-    private LinearLayout matches;
     private Button submit;
     private AlertDialog dialog;
 
@@ -38,12 +36,11 @@ final class FileDialog {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, dp(8), pad, 0);
         TextView hint = new TextView(owner);
-        hint.setText("Имя или путь файла на компьютере либо ссылка https на скачивание. Ссылки — только "
-                + "с сайтов из белого списка на ПК.");
+        hint.setText("Ссылка https на файл. Компьютер скачает его только с сайта из белого списка на ПК.");
         hint.setTextColor(Palette.MUTED);
         box.addView(hint);
         input = new EditText(owner);
-        input.setHint("отчёт.pdf или https://…");
+        input.setHint("https://…");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setSingleLine(true);
         box.addView(input);
@@ -52,22 +49,19 @@ final class FileDialog {
         note.setPadding(0, dp(6), 0, dp(6));
         note.setVisibility(View.GONE);
         box.addView(note);
-        matches = new LinearLayout(owner);
-        matches.setOrientation(LinearLayout.VERTICAL);
-        box.addView(matches);
         ScrollView scroll = new ScrollView(owner);
         scroll.addView(box);
 
         dialog = new AlertDialog.Builder(owner)
-                .setTitle("Добавить / Скачать файл")
+                .setTitle("Скачать по ссылке")
                 .setView(scroll)
                 .setNegativeButton("Закрыть", null)
-                .setPositiveButton("Добавить", null)
+                .setPositiveButton("Скачать", null)
                 .create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         dialog.setOnShowListener(new DialogInterface.OnShowListener() {
             public void onShow(DialogInterface shown) {
-                // Свой обработчик: после нажатия окно не закрывается, в нём видны ответ и совпадения.
+                // Свой обработчик: после нажатия окно не закрывается, в нём виден ответ.
                 submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
                 submit.setOnClickListener(new View.OnClickListener() {
                     public void onClick(View v) {
@@ -83,9 +77,12 @@ final class FileDialog {
         if (source.isEmpty() || !submit.isEnabled()) {
             return;
         }
+        if (!source.contains("://")) {
+            say("Нужна ссылка, начинающаяся с https://. Файлы на компьютере выбирайте в проводнике.", Palette.RED);
+            return;
+        }
         submit.setEnabled(false);
-        matches.removeAllViews();
-        say(source.contains("://") ? "Проверяю и скачиваю на компьютер…" : "Ищу на компьютере…", Palette.MUTED);
+        say("Проверяю и скачиваю на компьютер…", Palette.MUTED);
         final Api api = owner.api();
         final String chat = owner.chatId();
         new Thread() {
@@ -122,34 +119,12 @@ final class FileDialog {
                             return;
                         }
                         say(result.optString("message"), Palette.TEXT);
-                        JSONArray found = result.optJSONArray("matches");
-                        if (found == null) {
-                            input.setText("");
-                            added.run();
-                        } else {
-                            offer(found);
-                        }
+                        input.setText("");
+                        added.run();
                     }
                 });
             }
         }.start();
-    }
-
-    /** Несколько подходящих файлов: нажатие добавляет выбранный по полному пути. */
-    private void offer(JSONArray found) {
-        for (int i = 0; i < found.length(); i++) {
-            final String path = found.optString(i);
-            TextView row = new TextView(owner);
-            row.setText(path);
-            row.setTextColor(Palette.ACCENT_SOFT);
-            row.setPadding(0, dp(10), 0, dp(10));
-            row.setOnClickListener(new View.OnClickListener() {
-                public void onClick(View v) {
-                    send(path);
-                }
-            });
-            matches.addView(row);
-        }
     }
 
     private void say(String text, int color) {

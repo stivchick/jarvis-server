@@ -1219,6 +1219,151 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual(self.listed(), [])
 
 
+@WINDOWS
+class BrowseTests(unittest.TestCase):
+    """Проводник: только названия и свойства из folders, закрытое не видно и по пути не открывается."""
+
+    def setUp(self):
+        clean(ALLOWED, SECOND, OUTSIDE)
+        self.client = TestClient(main.app)
+        (ALLOWED / "Отчёты" / "2026").mkdir(parents=True)
+        (ALLOWED / "Отчёты" / "2026" / "итог.pdf").write_bytes(b"pdf")
+        (ALLOWED / "план.txt").write_text("план", encoding="utf-8")
+
+    def browse(self, path="", root=0, **extra):
+        return self.client.get("/api/browse", headers=KEY, params={"root": root, "path": path, **extra})
+
+    def shown(self, path="", **extra):
+        r = self.browse(path, **extra)
+        self.assertEqual(r.status_code, 200, r.text)
+        return [e["name"] for e in r.json()["entries"]]
+
+    def get_link(self, path, root=0):
+        return self.client.post("/api/browse/link", headers=KEY, json={"root": root, "path": path})
+
+    def make(self, *relative):
+        for name in relative:
+            file = ALLOWED / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("x", encoding="utf-8")
+
+    def attribute(self, path, value):
+        import ctypes
+        self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(path), value))
+        self.addCleanup(ctypes.windll.kernel32.SetFileAttributesW, str(path), 0x80)
+
+    def junction(self, name, target):
+        import _winapi
+        _winapi.CreateJunction(str(target), str(ALLOWED / name))
+        self.addCleanup(lambda: os.path.lexists(ALLOWED / name) and os.rmdir(ALLOWED / name))
+
+    def test_roots_then_folders_and_download_only_after_choice(self):
+        roots = self.client.get("/api/browse", headers=KEY).json()["roots"]
+        self.assertEqual([(r["root"], r["name"]) for r in roots], [(0, "allowed"), (1, "second")])
+        self.assertNotIn(str(Path.home()), roots[0]["folder"])  # без имени пользователя Windows
+        links = len(S.downloads)
+        page = self.browse().json()
+        self.assertEqual([(e["name"], e["folder"], e["sendable"]) for e in page["entries"]],
+                         [("Отчёты", True, False), ("план.txt", False, True)])
+        self.assertEqual((page["total"], page["next"], page["path"]), (2, None, ""))
+        self.assertEqual(page["entries"][1]["size"], len("план".encode()))
+        self.assertAlmostEqual(page["entries"][1]["modified"], time.time(), delta=120)
+        self.assertEqual(set(page["entries"][1]), {"name", "folder", "size", "modified", "sendable"})
+        self.assertEqual(self.shown("Отчёты/2026"), ["итог.pdf"])
+        self.assertEqual(len(S.downloads), links)  # от просмотра ссылок на файлы не появляется
+        link = self.get_link("Отчёты/2026/итог.pdf").json()
+        self.assertEqual((link["name"], link["size"]), ("итог.pdf", 3))
+        self.assertEqual(self.client.get(f"/api/files/{link['id']}", headers=KEY).content, b"pdf")
+
+    def test_hidden_secret_and_other_types_are_neither_shown_nor_opened(self):
+        closed_files = ["пароли.txt", "Мой пароль.txt", "список паролей.csv", "id_rsa.txt", "my-token.csv", ".скрытый.txt", "run.bat", "app.exe", "key.pem",
+                        "без-расширения"]
+        closed_folders = [".git/a.txt", "passwords/a.txt", "AppData/a.txt", "node_modules/a.txt"]
+        self.make(*closed_files, *closed_folders, "тайный/a.txt", "невидимый.txt", "системный.txt")
+        self.attribute(ALLOWED / "тайный", 0x2)
+        self.attribute(ALLOWED / "невидимый.txt", 0x2)
+        self.attribute(ALLOWED / "системный.txt", 0x4)
+        self.assertEqual(self.shown(), ["Отчёты", "план.txt"])
+        for path in closed_files + closed_folders + ["тайный/a.txt", "невидимый.txt", "системный.txt"]:
+            self.assertEqual(self.get_link(path).status_code, 400, path)
+        for folder in (".git", "passwords", "AppData", "node_modules", "тайный"):
+            self.assertEqual(self.browse(folder).status_code, 400, folder)
+
+    def test_path_cannot_leave_the_folder(self):
+        (OUTSIDE / "чужой.txt").write_text("x", encoding="utf-8")
+        for path in ("..", "../outside", "Отчёты/../../outside", str(OUTSIDE), "C:/Windows", "C:", "/", "\\\\srv\\a",
+                     "//localhost/c$", "Отчёты//2026", "Отчёты/.. /..", "план.txt:stream", "Отчёты.", "a" * 1001,
+                     "нет такой", "план.txt\0"):
+            self.assertEqual(self.browse(path).status_code, 400, repr(path))
+            self.assertEqual(self.get_link(path + "/чужой.txt").status_code, 400, repr(path))
+        for path in ("../outside/чужой.txt", str(OUTSIDE / "чужой.txt"), r"C:\Windows\win.ini", "", "Отчёты"):
+            self.assertEqual(self.get_link(path).status_code, 400, repr(path))
+        for root in (-1, 2, 99):
+            self.assertEqual(self.browse(root=root).status_code, 400, root)
+            self.assertEqual(self.get_link("план.txt", root=root).status_code, 400, root)
+        self.assertEqual(self.browse(root="abc").status_code, 400)
+        self.assertEqual(self.browse("план.txt").status_code, 400)  # файл — не папка
+
+    def test_links_leading_outside_or_to_secrets_are_closed(self):
+        (OUTSIDE / "чужой.txt").write_text("x", encoding="utf-8")
+        self.make("passwords/внутри.txt")
+        self.junction("наружу", OUTSIDE)
+        self.junction("обход", ALLOWED / "passwords")
+        self.junction("система", Path(os.environ.get("SystemRoot", r"C:\Windows")))
+        self.junction("своя", ALLOWED / "Отчёты")
+        self.assertEqual(self.shown(), ["Отчёты", "своя", "план.txt"])
+        for folder in ("наружу", "обход", "система"):
+            self.assertEqual(self.browse(folder).status_code, 400, folder)
+        for path in ("наружу/чужой.txt", "обход/внутри.txt", "система/win.ini"):
+            self.assertEqual(self.get_link(path).status_code, 400, path)
+        self.assertEqual(self.get_link("своя/2026/итог.pdf").status_code, 200)
+
+    def test_system_folder_listed_in_config_stays_closed(self):
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        with patch.object(PC.browser._folders, "roots", [system, Path("C:\\")]):
+            self.assertEqual(self.client.get("/api/browse", headers=KEY).json(), {"roots": []})
+            for root in (0, 1):
+                self.assertEqual(self.browse(root=root).status_code, 400)
+            self.assertEqual(self.get_link("win.ini", root=0).status_code, 400)
+
+    def test_long_lists_come_in_parts_and_search_stays_in_folder(self):
+        self.make(*(f"много/файл {i:03}.txt" for i in range(230)), "много/вложенная/файл 999.txt")
+        first = self.browse("много").json()
+        self.assertEqual((len(first["entries"]), first["total"], first["next"]), (100, 231, 100))
+        self.assertEqual(first["entries"][0]["name"], "вложенная")
+        seen = [e["name"] for e in first["entries"]]
+        for offset in (100, 200):
+            seen += self.shown("много", offset=offset)
+        self.assertEqual(len(set(seen)), 231)
+        self.assertIsNone(self.browse("много", offset=200).json()["next"])
+        self.assertEqual(self.shown("много", query="ФАЙЛ 22"), [f"файл {i}.txt" for i in range(220, 230)])
+        self.assertEqual(self.shown("много", query="999"), [])  # вложенные не просматриваются
+        self.assertEqual(self.shown("много", query="нет такого"), [])
+
+    def test_big_file_is_marked_and_not_sent(self):
+        with patch("assistant.tools.browse.MAX_SEND_BYTES", 3), patch("assistant.tools.files.MAX_SEND_BYTES", 3):
+            self.assertFalse(self.browse().json()["entries"][1]["sendable"])
+            self.assertEqual(self.get_link("план.txt").status_code, 400)
+
+    def test_key_permission_and_pc_control(self):
+        self.assertEqual(self.client.get("/api/browse").status_code, 401)
+        self.assertEqual(self.client.post("/api/browse/link", json={"root": 0, "path": "план.txt"}).status_code, 401)
+        link = self.get_link("план.txt").json()
+        self.addCleanup(PERMISSIONS.update, {"files": True})
+        PERMISSIONS.update({"files": False})
+        for r in (self.client.get("/api/browse", headers=KEY), self.browse(), self.get_link("план.txt"),
+                  self.client.get(f"/api/files/{link['id']}", headers=KEY)):
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertIn("detail", r.json())
+        PERMISSIONS.update({"files": True})
+        with patch.object(S, "pc", None):
+            self.assertEqual(self.browse().status_code, 400)
+
+    def test_model_has_no_such_tool(self):
+        self.assertFalse([tool.name for tool in AGENT.tools.values()
+                          if getattr(tool.function, "__self__", None) is PC.browser])
+
+
 class PlainSpeechTests(unittest.TestCase):
     def test_markup_is_not_read_aloud(self):
         text = "## План\n───\n- **важно** 80 °C\n1. шаг\n```\nА\n▼\n```\n2*3 = 6"

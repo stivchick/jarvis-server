@@ -21,6 +21,7 @@ from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
 from assistant.storage.shelf import ShelfStore
 from assistant.tools.apps import AppCatalog, AppTools
+from assistant.tools.browse import FolderBrowser
 from assistant.tools.catalog import base_tools, pc_tools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
@@ -47,6 +48,7 @@ class PcControl:
     fileops: FileOps
     downloader: DownloadTool
     shelf: FileShelf
+    browser: FolderBrowser
 
 
 @dataclass
@@ -145,4 +147,5 @@ def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, do
         notify=lambda chat, text: chats.add(chat, "note", text), saved=listed.remember)
     files = FileTools(folders, downloads, on_sent=listed.remember)
     return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
-                     files, FileOps(folders), downloader, FileShelf(listed, folders, files, downloader, _short))
+                     files, FileOps(folders), downloader, FileShelf(listed, folders, files, downloader, _short),
+                     FolderBrowser(folders, files, _short))

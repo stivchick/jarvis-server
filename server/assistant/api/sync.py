@@ -7,6 +7,7 @@ from fastapi import APIRouter
 
 from assistant.api.deps import Services
 from assistant.errors import ToolError
+from assistant.storage.chats import MAX_CHATS
 from assistant.storage.permissions import TITLES
 from assistant.tools import hardware
 
@@ -52,7 +53,7 @@ def state(services: Services, chat: str = ""):
     now = time.time()
     reminders = services.reminders.occurrences()
     return {
-        "chats": chats, "chat": chat, "messages": messages, "shelf": listed,
+        "chats": chats, "chat": chat, "max_chats": MAX_CHATS, "messages": messages, "shelf": listed,
         "reminders": {"due": [r for r in reminders if r["at"] <= now],
                       "upcoming": _upcoming([r for r in reminders if r["at"] > now])},
         "permissions": services.permissions.get_all(), "permission_titles": TITLES,
@@ -64,7 +65,7 @@ def state(services: Services, chat: str = ""):
 
 @router.post("/api/chats")
 def new_chat(services: Services):
-    return {"id": services.chats.ensure()}
+    return {"id": services.conversation.new_chat()}
 
 
 @router.delete("/api/chats/{chat_id}")

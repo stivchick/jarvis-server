@@ -1,6 +1,7 @@
 """Диалог: общая история и один набор инструментов для голоса и текста."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -25,6 +26,9 @@ class _ChatLocks:
 
     def __init__(self) -> None:
         self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    def active(self) -> list[str]:
+        return list(self._locks)
 
     @asynccontextmanager
     async def hold(self, chat_id: str) -> AsyncIterator[None]:
@@ -70,15 +74,41 @@ def _contents(history: list[tuple[str, str, list[journal.Entry]]]) -> list[types
     return contents
 
 
+History = list[tuple[str, str, list[journal.Entry]]]
+
+
+def _fit(history: History, max_chars: int) -> History:
+    """Свежая часть беседы, укладывающаяся в объём вместе с журналом действий. Последний обмен остаётся всегда.
+    Отметки Trust хранятся отдельно, и обрезка их не снимает."""
+    if max_chars <= 0:
+        return []
+    start, size = len(history), 0
+    for number in range(len(history) - 1, -1, -1):
+        _, text, actions = history[number]
+        size += len(text) + (len(journal.render(actions)) if actions else 0)
+        if size > max_chars and len(history) - start >= 2:
+            break
+        start = number
+    kept = history[start:]
+    while kept and kept[0][0] not in ("user", FOREIGN):  # разговор начинает пользователь или присланное
+        kept = kept[1:]
+    return kept
+
+
 class Conversation:
     def __init__(self, agent: Agent, gemini: GeminiClient, chats: ChatStore, system_prompt: str,
-                 history_limit: int) -> None:
+                 history_limit: int, history_chars: int) -> None:
         self.agent = agent
         self._gemini = gemini
         self._chats = chats
         self._system_prompt = system_prompt
         self._history_limit = history_limit
+        self._history_chars = history_chars
         self._locks = _ChatLocks()
+
+    def new_chat(self) -> str:
+        """Для клиентов, которые заводят чат заранее: пустой переиспользуется, чтобы пустышки не вытесняли старые."""
+        return self._chats.blank(self._locks.active()) or self._chats.ensure()
 
     async def answer(self, text: str, session_id: str) -> dict[str, Any]:
         """Без session_id ничего не сохраняется."""
@@ -98,7 +128,7 @@ class Conversation:
             return await share.process(action, text, self._gemini.generate, may_browse)
         async with self._locks.hold(session_id):
             # Отметка о чужом тексте ставится ДО чтения и сохраняется сразу.
-            _, trust = await asyncio.to_thread(self._open, session_id)
+            trust = await asyncio.to_thread(self._open, session_id)
             trust.tainted = True
             await asyncio.to_thread(self._chats.set_trust, session_id, trust.dump())
             reply = await share.process(action, text, self._gemini.generate, may_browse)
@@ -106,23 +136,54 @@ class Conversation:
         return reply
 
     async def _answer_in_chat(self, text: str, chat_id: str) -> tuple[str, list[dict[str, str]]]:
-        history, trust = await asyncio.to_thread(self._open, chat_id)
+        existed, history, trust = await asyncio.to_thread(self._read, chat_id)
         contents = [*_contents(history), _content("user", text)]
         actions: list[journal.Entry] = []
-        try:
-            reply, waiting = await self._run(contents, trust, chat_id, actions)
-        finally:  # отметки о чужом тексте переживают перезапуск вместе с историей
-            await asyncio.to_thread(self._chats.set_trust, chat_id, trust.dump())
-        await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions)
+        if existed:
+            try:
+                reply, waiting = await self._run(contents, trust, chat_id, actions)
+            finally:  # отметки о чужом тексте переживают перезапуск вместе с историей
+                await asyncio.to_thread(self._chats.set_trust, chat_id, trust.dump())
+            # Чат, удалённый за время ответа, не воскресает: add() в него ничего не пишет.
+            await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions)
+            return reply, waiting
+        # Новый чат появляется только с первым ответом: после ошибки пустышки не остаётся.
+        with self._chats.pending(chat_id):
+            answered = False
+            try:
+                reply, waiting = await self._run(contents, trust, chat_id, actions)
+                answered = True
+            finally:
+                if not answered:
+                    await asyncio.to_thread(self._keep_marks, chat_id, trust)
+            await asyncio.to_thread(self._create, chat_id, trust, text, reply, waiting, actions)
         return reply, waiting
 
     async def _run(self, contents: list[types.Content], trust: Trust, chat_id: str,
                    actions: list[journal.Entry] | None = None):
         return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions)
 
-    def _open(self, chat_id: str) -> tuple[list[tuple[str, str, list[journal.Entry]]], Trust]:
+    def _read(self, chat_id: str) -> tuple[bool, History, Trust]:
+        """Есть ли чат, его история и отметки. Ничего не создаёт."""
+        history = _fit(self._chats.history(chat_id, self._history_limit), self._history_chars)
+        return self._chats.exists(chat_id), history, Trust.load(self._chats.get_trust(chat_id))
+
+    def _open(self, chat_id: str) -> Trust:
         self._chats.ensure(chat_id)
-        return self._chats.history(chat_id, self._history_limit), Trust.load(self._chats.get_trust(chat_id))
+        return Trust.load(self._chats.get_trust(chat_id))
+
+    def _create(self, chat_id: str, trust: Trust, text: str, reply: str, waiting: list[dict[str, str]],
+                actions: list[journal.Entry]) -> None:
+        self._chats.ensure(chat_id)
+        self._chats.set_trust(chat_id, trust.dump())
+        self._save(chat_id, text, reply, waiting, actions)
+        self._chats.release(chat_id)
+
+    def _keep_marks(self, chat_id: str, trust: Trust) -> None:
+        """Ответа нет, но чужой текст или личные данные уже побывали в разговоре: отметки не теряются."""
+        if trust.tainted or trust.private or trust.found:
+            self._chats.ensure(chat_id)
+            self._chats.set_trust(chat_id, trust.dump())
 
     def _save(self, chat_id: str, text: str, reply: str, waiting: list[dict[str, str]],
               actions: list[journal.Entry]) -> None:
@@ -137,7 +198,7 @@ class Conversation:
         heard = await self._gemini.transcribe(wav, "audio/wav")
         if not heard:
             return "Не расслышал команду."
-        chat_id = await asyncio.to_thread(lambda: self._chats.latest() or self._chats.ensure())
+        chat_id = await asyncio.to_thread(self._chats.latest) or uuid.uuid4().hex
         result = await self.answer(heard, chat_id)
         return result["reply_text"] + (" Нужно подтверждение на экране." if result.get("confirm") else "")
 

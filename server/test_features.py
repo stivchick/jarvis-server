@@ -853,6 +853,107 @@ class JournalTests(unittest.TestCase):
 
 
 @WINDOWS
+class MemoryTests(unittest.TestCase):
+    """Память внутри чата: вся беседа до предела объёма, чаты не смешиваются, обрезка не снимает защиту."""
+
+    def setUp(self):
+        for chat in CHATS.all_chats():
+            CHATS.delete(chat["id"])
+        AGENT.pending.clear()
+        PERMISSIONS.update({"apps": True})
+        self.client = TestClient(main.app)
+
+    def say(self, message, chat="m", *replies):
+        mock = AsyncMock(side_effect=list(replies) or [reply("ответ на " + message)])
+        with patch.object(S.gemini.client.aio.models, "generate_content", new=mock):
+            r = self.client.post("/api/chat", headers=KEY, json={"message": message, "session_id": chat})
+        self.assertEqual(r.status_code, 200, r.text)
+        # Список один и тот же до конца ответа, поэтому берётся то, что в нём до ответа модели.
+        return r.json(), mock.call_args_list[0].kwargs["contents"]
+
+    @staticmethod
+    def texts(contents):
+        return "\n".join(part.text for content in contents for part in content.parts or () if part.text)
+
+    def test_whole_conversation_of_this_chat_only(self):
+        self.say("чужой секрет другого чата", "другой")
+        for number in range(30):
+            self.say(f"реплика номер {number}.")
+        _, contents = self.say("что было в начале?")
+        text = self.texts(contents)
+        self.assertIn("реплика номер 0.", text)
+        self.assertIn("ответ на реплика номер 29.", text)
+        self.assertNotIn("другого чата", text)
+        _, other = self.say("а тут?", "другой")
+        self.assertNotIn("реплика номер", self.texts(other))
+
+    def test_oldest_is_dropped_by_volume(self):
+        with patch.object(S.conversation, "_history_chars", 400):
+            for number in range(10):
+                self.say(f"реплика {number} " + "х" * 60)
+            _, contents = self.say("дальше")
+        text = self.texts(contents)
+        self.assertNotIn("реплика 0 ", text)
+        self.assertIn("реплика 9 ", text)
+        self.assertEqual(contents[0].role, "user")
+        self.assertLess(len(text), 600)
+
+    def test_last_exchange_stays_even_if_huge_and_zero_means_no_history(self):
+        self.say("большой вопрос " + "х" * 3000)
+        with patch.object(S.conversation, "_history_chars", 100):
+            _, contents = self.say("дальше")
+        self.assertIn("большой вопрос", self.texts(contents))
+        with patch.object(S.conversation, "_history_chars", 0):
+            _, contents = self.say("ещё")
+        self.assertEqual(len(contents), 1)
+
+    def test_trimming_keeps_marks_and_old_orders_do_not_return(self):
+        with fake_tools(web_search=lambda **kw: []):
+            self.say("открой блокнот и поищи", "m", reply(call=("web_search", {"query": "q"})), reply("нашёл"))
+        for number in range(8):
+            self.say(f"болтаем {number} " + "х" * 80)
+        with patch.object(S.conversation, "_history_chars", 300), patch("subprocess.Popen") as popen:
+            data, contents = self.say("да", "m", reply(call=("open_app", {"name": "блокнот"})), reply("ок"))
+        self.assertNotIn("поищи", self.texts(contents))  # само чужое уже вне контекста
+        self.assertTrue(CHATS.get_trust("m")["tainted"])
+        popen.assert_not_called()
+        self.assertEqual(len(data["confirm"]), 1)
+        with patch("subprocess.Popen") as popen:  # давняя просьба не считается и со всей историей
+            data, _ = self.say("ну же", "m", reply(call=("open_app", {"name": "блокнот"})), reply("ок"))
+        popen.assert_not_called()
+
+    def test_journal_stays_with_its_message_in_long_chat(self):
+        with patch("subprocess.Popen"):
+            self.say("открой блокнот", "m", reply(call=("open_app", {"name": "блокнот"})), reply("открыл"))
+        for number in range(15):
+            self.say(f"болтаем {number}")
+        _, contents = self.say("что ты делал?")
+        entries = [(content.role, part.text) for content in contents for part in content.parts or ()
+                   if part.text and part.text.startswith(journal.HEADER)]
+        self.assertEqual([role for role, _ in entries], ["model"])
+        self.assertIn('open_app {"name": "блокнот"}: выполнено', entries[0][1])
+
+    def test_marks_survive_when_first_answer_fails(self):
+        async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None):
+            trust.tainted = True
+            raise RuntimeError("сбой")
+
+        with patch.object(type(AGENT), "run", read_then_fail):
+            r = self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "marked"})
+        self.assertEqual(r.status_code, 500)
+        self.assertTrue(CHATS.get_trust("marked")["tainted"])
+        self.assertEqual(CHATS.messages("marked"), [])
+        self.assertNotEqual(self.client.post("/api/chats", headers=KEY).json()["id"], "marked")
+
+    def test_link_download_from_unsaved_chat_does_not_make_one(self):
+        CHATS.ensure("old")
+        with patch.object(LOADER, "download_file", return_value={"message": "Скачано"}):
+            r = self.client.post("/api/shelf", headers=KEY,
+                                 json={"source": "https://files.example.com/a.pdf", "session_id": "draft"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([c["id"] for c in CHATS.all_chats()], ["old"])
+
+
 class DownloadTests(unittest.TestCase):
     PDF = b"%PDF-1.7 " + b"x" * 5000
 

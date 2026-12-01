@@ -94,17 +94,74 @@ class VoiceTests(unittest.TestCase):
         self.post()  # без session_id ничего не сохраняется
         self.assertEqual([c["id"] for c in chats.all_chats()], ["a", "b"])
 
-    def test_only_three_chats_oldest_removed(self):
-        for name in "abc":
+    def test_ten_chats_oldest_removed(self):
+        for name in "abcdefghij":
             self.client.post("/api/chat", headers=KEY, json={"message": name, "session_id": name})
         self.client.post("/api/chat", headers=KEY, json={"message": "снова a", "session_id": "a"})
         new = self.client.post("/api/chats", headers=KEY).json()["id"]
         state = self.client.get("/api/state", headers=KEY, params={"chat": "a"}).json()
-        self.assertEqual([c["id"] for c in state["chats"]], ["a", "c", new])  # b давно молчал
+        self.assertEqual([c["id"] for c in state["chats"]], ["a", *"cdefghij", new])  # b давно молчал
+        self.assertEqual(state["max_chats"], 10)
         self.assertEqual([m["text"] for m in state["messages"]], ["a", "здравствуйте", "снова a", "здравствуйте"])
         self.assertEqual(chats.messages("b"), [])
         self.client.delete("/api/chats/a", headers=KEY)
-        self.assertEqual(len(chats.all_chats()), 2)
+        self.assertEqual(len(chats.all_chats()), 9)
+
+    def test_old_clients_do_not_pile_up_empty_chats(self):
+        self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "a"})
+        first = self.client.post("/api/chats", headers=KEY).json()["id"]
+        for _ in range(12):
+            self.assertEqual(self.client.post("/api/chats", headers=KEY).json()["id"], first)
+        self.assertEqual([c["id"] for c in chats.all_chats()], ["a", first])
+        self.client.post("/api/chat", headers=KEY, json={"message": "два", "session_id": first})
+        self.assertNotEqual(self.client.post("/api/chats", headers=KEY).json()["id"], first)
+
+    def test_chat_appears_only_with_first_answer(self):
+        def state(chat):
+            return self.client.get("/api/state", headers=KEY, params={"chat": chat}).json()
+
+        self.assertEqual(state("черновик")["chats"], [])
+        self.gemini.side_effect = errors.APIError(429, {"error": {"code": 429, "message": "x"}})
+        r = self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "черновик"})
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(self.post(session_id="черновик").status_code, 429)
+        self.assertEqual(chats.all_chats(), [])
+        self.gemini.side_effect = fake_gemini
+        self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "черновик"})
+        self.assertEqual([(c["id"], c["title"]) for c in chats.all_chats()], [("черновик", "раз")])
+
+    def test_failed_new_chat_does_not_push_out_old_ones(self):
+        for number in range(10):
+            chats.ensure(f"c{number}")
+        before = chats.all_chats()
+        self.gemini.side_effect = RuntimeError("сбой")
+        r = self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "new"})
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(chats.all_chats(), before)
+
+    def test_chat_deleted_during_answer_stays_deleted(self):
+        self.client.post("/api/chat", headers=KEY, json={"message": "раз", "session_id": "a"})
+
+        async def delete_then_answer(**kwargs):
+            chats.delete("a")
+            return reply("поздно")
+
+        self.gemini.side_effect = delete_then_answer
+        r = self.client.post("/api/chat", headers=KEY, json={"message": "два", "session_id": "a"})
+        self.assertEqual(r.json()["reply_text"], "поздно")
+        self.assertEqual(chats.all_chats(), [])
+        self.assertEqual(chats.messages("a"), [])
+
+    def test_note_arriving_before_first_answer_is_kept(self):
+        async def note_then_answer(**kwargs):
+            chats.add("new", "note", "Скачано")  # как загрузка, закончившаяся раньше ответа
+            return reply("готово")
+
+        self.gemini.side_effect = note_then_answer
+        self.client.post("/api/chat", headers=KEY, json={"message": "скачай", "session_id": "new"})
+        self.assertEqual([m["text"] for m in chats.messages("new")], ["скачай", "готово", "Скачано"])
+        chats.add("никогда не было", "note", "x")
+        self.assertEqual(len(chats.all_chats()), 1)
 
     def test_gemini_errors(self):
         def api(code, message="x"):

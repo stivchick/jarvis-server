@@ -38,7 +38,9 @@ def add(body: ShelfRequest, services: Services):
     shelf = _shelf(services, "files", *(["browser"] if link else []))  # скачиванию нужны оба, как у инструмента
     try:
         if link:
-            chat = check_session(body.session_id) or services.chats.latest() or services.chats.ensure()
+            chat = check_session(body.session_id)
+            if not services.chats.exists(chat):  # у клиента ещё пустой чат: пустышку ради загрузки не заводим
+                chat = services.chats.latest() or services.chats.ensure()
             return shelf.download(source, chat)
         return shelf.add(source)
     except ToolError as exc:

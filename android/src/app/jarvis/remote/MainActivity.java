@@ -87,6 +87,7 @@ public class MainActivity extends Activity {
     private byte[] screenshot;     // последний снимок экрана ПК, только в памяти; null — нет
     private String screenshotName = "";
     private String shown = "";
+    private boolean still;       // рисуется пустой чат: ленту вниз не прокручивать
     private String filesShown = "";
     private String tasksShown = "";
     private JSONObject latest;
@@ -226,15 +227,11 @@ public class MainActivity extends Activity {
 
     private String ensureChatId() {
         String id = chatId();
-        if (id.isEmpty()) {
-            id = UUID.randomUUID().toString().replace("-", "");
-            setChat(id);
-        }
-        return id;
+        return id.isEmpty() ? Chats.draft(prefs) : id;
     }
 
     private void setChat(String id) {
-        prefs.edit().putString("session", id).apply();
+        Chats.open(prefs, id);
     }
 
     /** Тихо забирает с ПК чаты, сообщения, напоминания и нагрузку. */
@@ -313,13 +310,10 @@ public class MainActivity extends Activity {
             setStatus("Готов");
         }
         noticeStop(data.optJSONObject("speech"));
-        JSONArray chats = data.optJSONArray("chats");
-        boolean known = false;
-        for (int i = 0; chats != null && i < chats.length(); i++) {
-            known |= chats.optJSONObject(i).optString("id").equals(chatId());
-        }
-        if (!known && !data.optString("chat").isEmpty()) {
-            setChat(data.optString("chat"));
+        if (Chats.contains(data.optJSONArray("chats"), chatId())) {
+            Chats.saved(prefs); // первое сообщение дошло: это уже не черновик
+        } else if (!Chats.isDraft(prefs) && !data.optString("chat").isEmpty()) {
+            setChat(data.optString("chat")); // чат удалили на другом устройстве или это первый запуск
         }
         drawSystem(data.optJSONObject("system"));
         Wake.remember(prefs, data.optJSONArray("wake"));
@@ -477,62 +471,93 @@ public class MainActivity extends Activity {
         sync();
     }
 
-    private void newChat() {
+    /** «⋮»: сразу новый пустой чат, под ним — прежние. На компьютере он появится с первым сообщением. */
+    private void showChats() {
+        if (busy || recorder != null) {
+            notice("Сначала дождитесь ответа.");
+            return;
+        }
+        if (!Chats.isDraft(prefs)) {
+            Chats.draft(prefs);
+        }
+        errors.clear();
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(input.getWindowToken(), 0);
+        draw(true);
+        Ui.appear(feed);
+        syncing = false;
+        sync();
+    }
+
+    /** Прежние разговоры под пустым чатом, свежие сверху; здесь же удаление и настройки. */
+    private void oldChats(JSONArray chats) {
+        List<JSONObject> old = Chats.others(chats, chatId());
+        if (chats != null) {
+            TextView head = text(old.isEmpty() ? "Прежних чатов нет" : "Прежние чаты", 14, Palette.MUTED, true);
+            head.setPadding(0, dp(10), 0, 0);
+            feed.addView(head, spaced(-1, 8));
+            // Прежний сервер числа не сообщает: он хранит три чата.
+            int limit = latest.optInt("max_chats", 3);
+            if (chats.length() >= limit && !Chats.contains(chats, chatId())) {
+                feed.addView(text("Хранится " + limit + " чатов: с первым сообщением нового самый давний удалится.",
+                        13, Palette.AMBER, false), spaced(-1, 4));
+            }
+        }
+        for (final JSONObject chat : old) {
+            final String id = chat.optString("id");
+            final String title = chat.optString("title");
+            LinearLayout row = row();
+            row.setPadding(dp(14), dp(6), dp(4), dp(6));
+            pressable(row, stroked(Palette.CARD, 14));
+            LinearLayout words = column();
+            TextView name = text(title, 15, Palette.TEXT, true);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            words.addView(name);
+            words.addView(text(new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US)
+                    .format(new Date((long) (chat.optDouble("updated") * 1000))), 12, Palette.MUTED, false));
+            row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+            ImageView remove = iconButton(Icons.TRASH, Palette.MUTED, new View.OnClickListener() {
+                public void onClick(View v) {
+                    askDelete(id, title);
+                }
+            });
+            remove.setContentDescription("Удалить чат «" + title + "»");
+            row.addView(remove, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            row.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    open(id);
+                }
+            });
+            feed.addView(row, spaced(-1, 8));
+        }
+        feed.addView(pill("Настройки", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                settings();
+            }
+        }), spaced(-2, 14));
+    }
+
+    private void askDelete(final String id, String title) {
         if (busy || recorder != null) {
             return;
         }
-        JSONArray chats = latest == null ? null : latest.optJSONArray("chats");
-        final Runnable create = new Runnable() {
-            public void run() {
-                request("Создаю чат...", new Job() {
-                    public Api.Reply call(Api api) throws Exception {
-                        return api.send("POST", "/api/chats", null);
-                    }
-                }, new Done() {
-                    public void ok(JSONObject data) {
-                        open(data.optString("id"));
-                    }
-                });
-            }
-        };
-        if (chats == null || chats.length() < 3) {
-            create.run();
-            return;
-        }
         new AlertDialog.Builder(this)
-                .setMessage("Чатов уже 3. Самый давний будет удалён.")
+                .setTitle("Удалить чат?")
+                .setMessage("«" + title + "» и вся переписка в нём пропадут на компьютере и на телефоне. "
+                        + "Вернуть будет нельзя.")
                 .setNegativeButton("Отмена", null)
-                .setPositiveButton("Создать", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
-                        create.run();
-                    }
-                })
-                .show();
-    }
-
-    /** Меню «⋮» в чате: переключение чатов, новый чат, настройки. */
-    private void chatMenu() {
-        JSONArray chats = latest == null ? null : latest.optJSONArray("chats");
-        final List<String> ids = new ArrayList<String>();
-        List<String> labels = new ArrayList<String>();
-        for (int i = 0; chats != null && i < chats.length(); i++) {
-            String id = chats.optJSONObject(i).optString("id");
-            ids.add(id);
-            labels.add((id.equals(chatId()) ? "●  " : "○  ") + chats.optJSONObject(i).optString("title"));
-        }
-        labels.add("+  Новый чат");
-        labels.add("⚙  Настройки");
-        new AlertDialog.Builder(this)
-                .setTitle("Чаты")
-                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which < ids.size()) {
-                            open(ids.get(which));
-                        } else if (which == ids.size()) {
-                            newChat();
-                        } else {
-                            settings();
-                        }
+                        request("Удаляю чат...", new Job() {
+                            public Api.Reply call(Api api) throws Exception {
+                                return api.send("DELETE", "/api/chats/" + Uri.encode(id), null);
+                            }
+                        }, new Done() {
+                            public void ok(JSONObject data) {
+                                errors.clear();
+                            }
+                        });
                     }
                 })
                 .show();
@@ -546,7 +571,9 @@ public class MainActivity extends Activity {
         JSONArray messages = currentMessages();
         JSONObject reminders = latest == null ? null : latest.optJSONObject("reminders");
         JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
-        String signature = chatId() + messages + due + errors;
+        boolean empty = messages == null || messages.length() == 0;
+        JSONArray chats = empty && latest != null ? latest.optJSONArray("chats") : null;
+        String signature = chatId() + messages + due + errors + chats;
         if (signature.equals(shown) && !force) {
             return;
         }
@@ -554,7 +581,8 @@ public class MainActivity extends Activity {
         boolean atBottom = feed.getHeight() - scroll.getHeight() - scroll.getScrollY() < dp(80);
         int position = scroll.getScrollY();
         feed.removeAllViews();
-        if ((messages == null || messages.length() == 0) && errors.isEmpty()) {
+        still = empty; // иначе список прежних чатов открывался бы с конца
+        if (empty && errors.isEmpty()) {
             bubble("Привет! Я — Джарвис. Чем могу помочь?", false, Palette.BOT_BUBBLE);
         }
         for (int i = 0; messages != null && i < messages.length(); i++) {
@@ -577,8 +605,13 @@ public class MainActivity extends Activity {
         for (String text : errors) {
             bubble(text, false, Palette.ERROR_BUBBLE);
         }
-        if (!atBottom && !force) {
-            final int keep = position;
+        if (empty) {
+            oldChats(chats);
+            still = false;
+        }
+        if (empty || (!atBottom && !force)) {
+            // Пустой чат виден сверху: приветствие и под ним прежние разговоры.
+            final int keep = empty && force ? 0 : position;
             scroll.post(new Runnable() {
                 public void run() {
                     scroll.scrollTo(0, keep);
@@ -1095,6 +1128,10 @@ public class MainActivity extends Activity {
         }
         final String session = ensureChatId();
         input.setText("");
+        JSONArray shownNow = currentMessages();
+        if (shownNow == null || shownNow.length() == 0) {
+            feed.removeAllViews(); // список прежних чатов не должен остаться между репликами
+        }
         bubble(text, true, Palette.USER_BUBBLE);
         shown = "";
         request("Ассистент думает...", new Job() {
@@ -1238,7 +1275,9 @@ public class MainActivity extends Activity {
         }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
-            scrollDown();
+            if (currentMessages() != null && currentMessages().length() > 0) {
+                scrollDown();
+            }
         } else {
             ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                     .hideSoftInputFromWindow(input.getWindowToken(), 0);
@@ -1859,7 +1898,7 @@ public class MainActivity extends Activity {
         head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
         head.addView(iconButton(Icons.MORE, Palette.TEXT, new View.OnClickListener() {
             public void onClick(View v) {
-                chatMenu();
+                showChats();
             }
         }), new LinearLayout.LayoutParams(dp(44), dp(44)));
         page.addView(head);
@@ -1993,6 +2032,9 @@ public class MainActivity extends Activity {
     }
 
     private void scrollDown() {
+        if (still) {
+            return;
+        }
         scroll.post(new Runnable() {
             public void run() {
                 scroll.fullScroll(View.FOCUS_DOWN);

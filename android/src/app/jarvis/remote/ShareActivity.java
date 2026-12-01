@@ -14,7 +14,6 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -142,8 +141,7 @@ public class ShareActivity extends Activity {
         // Результат пересказа и перевода сервер допишет в текущий чат.
         String saved = prefs.getString("session", "");
         if (saved.isEmpty()) {
-            saved = UUID.randomUUID().toString().replace("-", "");
-            prefs.edit().putString("session", saved).apply();
+            saved = Chats.draft(prefs);
         }
         final String session = saved;
         new Thread() {

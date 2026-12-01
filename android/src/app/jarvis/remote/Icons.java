@@ -14,7 +14,7 @@ final class Icons extends Drawable {
     static final int MONITOR = 0, GEAR = 1, CPU = 2, MEMORY = 3, DISK = 4, DOWNLOAD = 5, CHAT = 6,
             CHECK = 7, BARS = 8, HOME = 9, FOLDER = 10, BACK = 11, ARROW = 12, MORE = 13, SEND = 14,
             MIC = 15, STOP = 16, FILE = 17, ROBOT = 18, PLUS = 19, POWER = 20, SILENCE = 21,
-            MIC_OFF = 22, CLOSE = 23;
+            MIC_OFF = 22, CLOSE = 23, TRASH = 24;
 
     private final int kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -146,6 +146,13 @@ final class Icons extends Drawable {
                 line(c, 12, 17.5f, 12, 21);
                 line(c, 8.5f, 21, 15.5f, 21);
                 line(c, 3.5f, 3, 20.5f, 20);
+                break;
+            case TRASH:
+                line(c, 4, 6.5f, 20, 6.5f);
+                poly(c, 9, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15, 6.5f);
+                poly(c, 6, 6.5f, 7, 20.5f, 17, 20.5f, 18, 6.5f);
+                line(c, 10, 10.5f, 10.3f, 16.5f);
+                line(c, 14, 10.5f, 13.7f, 16.5f);
                 break;
             case CLOSE:
                 line(c, 6, 6, 18, 18);

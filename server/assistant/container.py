@@ -124,7 +124,8 @@ def build(settings: Settings) -> Container:
 
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
                   pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)
-    conversation = Conversation(agent, gemini, chats, settings.system_prompt, settings.history_max_messages)
+    conversation = Conversation(agent, gemini, chats, settings.system_prompt, settings.history_max_messages,
+                                settings.history_max_chars)
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,

@@ -26,7 +26,6 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
 /**
  * Разговор голосом без текстового поля: слушает одну фразу, отправляет её в /api/voice, озвучивает ответ и снова
@@ -357,11 +356,7 @@ public class VoiceActivity extends Activity {
 
     private String chatId() {
         String id = prefs.getString("session", "");
-        if (id.isEmpty()) {
-            id = UUID.randomUUID().toString().replace("-", "");
-            prefs.edit().putString("session", id).apply();
-        }
-        return id;
+        return id.isEmpty() ? Chats.draft(prefs) : id;
     }
 
     private interface Job {

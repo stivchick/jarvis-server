@@ -187,7 +187,9 @@
 
   async function newChat() {
     if (S.busy) return;
-    if (state?.chats.length >= 3 && !window.confirm('Чатов уже 3. Самый давний будет удалён. Продолжить?')) return;
+    const limit = state?.max_chats || 3; // прежний сервер числа не сообщает и хранит три чата
+    if (state?.chats.length >= limit
+      && !window.confirm(`Чатов уже ${limit}. Самый давний будет удалён. Продолжить?`)) return;
     try {
       setChat((await (await api('/api/chats', { method: 'POST' })).json()).id);
       errors.length = 0;

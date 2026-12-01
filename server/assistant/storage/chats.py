@@ -1,13 +1,16 @@
-"""Три последних диалога: общие для телефона и ПК, переживают перезапуск."""
+"""Последние диалоги: общие для телефона и ПК, переживают перезапуск. Чат появляется вместе с первым сообщением."""
 
 import json
+import threading
 import time
 import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from assistant.storage.db import Database
 
-MAX_CHATS = 3
+MAX_CHATS = 10
 MAX_MESSAGES = 200
 FOREIGN = "foreign"  # пометка в extra и роль в history(): результат по присланному чужому тексту
 
@@ -15,9 +18,47 @@ FOREIGN = "foreign"  # пометка в extra и роль в history(): рез�
 class ChatStore:
     def __init__(self, db: Database) -> None:
         self._db = db
+        # Чаты, которых ещё нет: сообщения для них (о загрузке) ждут первого ответа. Пишут из разных потоков.
+        self._held: dict[str, list[tuple[str, str, dict[str, Any] | None]]] = {}
+        self._lock = threading.RLock()
+
+    def exists(self, chat_id: str) -> bool:
+        with self._db.connect() as db:
+            return db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is not None
+
+    @contextmanager
+    def pending(self, chat_id: str) -> Iterator[None]:
+        """Пока идёт первый ответ в ещё не созданном чате, адресованные ему сообщения не теряются."""
+        with self._lock:
+            self._held[chat_id] = []
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._held.pop(chat_id, None)
+
+    def release(self, chat_id: str) -> None:
+        """Дописывает дождавшееся в уже созданный чат."""
+        with self._lock:
+            for role, text, extra in self._held.pop(chat_id, []):
+                self.add(chat_id, role, text, extra)
+
+    def blank(self, busy: Iterable[str] = ()) -> str:
+        """Уже существующий нетронутый чат (его мог завести прежний клиент) или пустая строка.
+
+        busy — чаты, в которых сейчас идёт ответ. Найденный становится самым свежим."""
+        taken = set(busy)
+        with self._db.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT id FROM chats WHERE trust = '{}' AND NOT EXISTS "
+                              "(SELECT 1 FROM messages WHERE chat_id = chats.id) ORDER BY updated DESC").fetchall()
+            found = next((row["id"] for row in rows if row["id"] not in taken), "")
+            if found:
+                db.execute("UPDATE chats SET updated = ? WHERE id = ?", (time.time(), found))
+        return found
 
     def ensure(self, chat_id: str = "") -> str:
-        """Возвращает id чата, при необходимости создаёт. Сверх трёх удаляется самый давний."""
+        """Возвращает id чата, при необходимости создаёт. Сверх MAX_CHATS удаляется самый давний."""
         chat_id = chat_id or uuid.uuid4().hex
         with self._db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -51,9 +92,11 @@ class ChatStore:
     def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
         """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions;
         исключение — note с пометкой FOREIGN)."""
-        with self._db.connect() as db:
+        with self._lock, self._db.connect() as db:
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
-                return  # чат успели удалить
+                if chat_id in self._held:
+                    self._held[chat_id].append((role, text, extra))
+                return  # иначе чат успели удалить
             db.execute("INSERT INTO messages (chat_id, role, text, extra) VALUES (?, ?, ?, ?)",
                        (chat_id, role, text, json.dumps(extra or {}, ensure_ascii=False)))
             db.execute("UPDATE chats SET updated = ? WHERE id = ?", (time.time(), chat_id))

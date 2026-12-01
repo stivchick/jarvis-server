@@ -1,0 +1,880 @@
+package app.jarvis.remote;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Application;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.TextView;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowAudioRecord;
+import org.robolectric.shadows.ShadowDialog;
+import org.robolectric.shadows.ShadowToast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Настоящие экраны приложения на ПК с выдуманным сервером. Настоящий сервер, сеть и ключи не нужны. */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34, qualifiers = "w390dp-h844dp-xhdpi", application = Application.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class ScreenTest {
+    private HttpServer server;
+    private ExecutorService pool;
+    private final List<String> calls = new CopyOnWriteArrayList<String>();
+    private volatile String state;
+    private volatile int status = 200;
+    private SharedPreferences prefs;
+    private ActivityController<MainActivity> controller;
+    private MainActivity main;
+
+    @Before
+    public void start() throws Exception {
+        pool = Executors.newCachedThreadPool();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.setExecutor(pool);
+        server.createContext("/", new HttpHandler() {
+            public void handle(HttpExchange exchange) throws IOException {
+                answer(exchange);
+            }
+        });
+        server.start();
+        prefs = RuntimeEnvironment.getApplication().getSharedPreferences("settings", Context.MODE_PRIVATE);
+        prefs.edit().clear().putString("key", "test").putString("session", "c1").putBoolean("speak", false)
+                .putString("url", "http://127.0.0.1:" + server.getAddress().getPort()).apply();
+        state = state(true, true).toString();
+    }
+
+    @After
+    public void stop() {
+        if (controller != null) {
+            controller.pause().stop().destroy();
+        }
+        server.stop(0);
+        pool.shutdownNow();
+    }
+
+    private void answer(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().toString();
+        String body = new String(exchange.getRequestBody().readAllBytes(), "UTF-8");
+        calls.add(exchange.getRequestMethod() + " " + path + " " + body);
+        String reply = "{}";
+        if (path.startsWith("/api/state")) {
+            reply = state;
+        } else if (path.equals("/api/browse")) {
+            reply = "{\"roots\":[{\"root\":0,\"name\":\"Assistant\",\"folder\":\"Рабочий стол\"},"
+                    + "{\"root\":1,\"name\":\"Документы\",\"folder\":\"Рабочий стол\"}]}";
+        } else if (path.startsWith("/api/browse?")) {
+            reply = "{\"entries\":[{\"name\":\"Отчёты\",\"folder\":true,\"modified\":1796200000},"
+                    + "{\"name\":\"план.pdf\",\"size\":20480,\"modified\":1796200000,\"sendable\":true},"
+                    + "{\"name\":\"кино.mp4\",\"size\":99999999,\"modified\":1796200000,\"sendable\":false}],"
+                    + "\"total\":3,\"next\":null}";
+        } else if (path.equals("/api/power")) {
+            reply = "{\"delay\":30}";
+        } else if (path.equals("/api/chat")) {
+            reply = "{\"reply_text\":\"Готово.\"}";
+        } else if (path.equals("/api/voice")) {
+            reply = "{\"transcript\":\"Выключи компьютер в одиннадцать вечера.\",\"reply_text\":\"Подтверди на экране.\","
+                    + "\"confirm\":[{\"id\":\"a1\",\"text\":\"Выключить компьютер?\"}]}";
+        }
+        byte[] bytes = reply.getBytes("UTF-8");
+        exchange.sendResponseHeaders(path.startsWith("/api/state") ? status : 200, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
+
+    private static JSONObject state(boolean messages, boolean reminders) throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        JSONArray talk = new JSONArray();
+        if (messages) {
+            talk.put(new JSONObject().put("role", "user").put("text", "Как себя чувствует компьютер?"));
+            talk.put(new JSONObject().put("role", "model").put("text",
+                    "Всё спокойно. Вот нагрузка:\n- **Процессор:** 1%\n- **Память:** 26%\n- **Диск:** 40%"));
+            talk.put(new JSONObject().put("role", "user").put("text", "Удали старый отчёт"));
+            talk.put(new JSONObject().put("role", "model").put("text", "Нужно разрешение.")
+                    .put("confirm", new JSONArray().put(new JSONObject().put("id", "x1")
+                            .put("text", "Удалить файл отчёт.docx?"))));
+        }
+        JSONArray due = new JSONArray();
+        JSONArray upcoming = new JSONArray();
+        if (reminders) {
+            due.put(new JSONObject().put("id", 5).put("text", "Проверить почту").put("due", "02.12.2026 09:00")
+                    .put("at", now - 60));
+            upcoming.put(new JSONObject().put("id", 6).put("text", "Выключить компьютер")
+                    .put("due", "02.12.2026 23:00").put("at", now + 60));
+            for (int i = 0; i < 2; i++) { // серия: в списке одна строка
+                upcoming.put(new JSONObject().put("id", 7 + i).put("text", "Зарядка").put("repeat", "daily")
+                        .put("due", "03.12.2026 08:30").put("at", now + 86400 * (i + 1)).put("series", 3));
+            }
+        }
+        return new JSONObject().put("chat", "c1").put("messages", talk).put("max_chats", 10)
+                .put("chats", new JSONArray().put(new JSONObject().put("id", "c1").put("title", "Компьютер")
+                        .put("updated", now)).put(new JSONObject().put("id", "c2").put("title", "Погода")
+                        .put("updated", now - 5000)))
+                .put("system", new JSONObject().put("cpu_percent", 1.2).put("ram_percent", 26).put("disk_percent", 40))
+                .put("reminders", new JSONObject().put("due", due).put("upcoming", upcoming))
+                .put("shelf", new JSONArray().put(new JSONObject().put("id", 1).put("name", "архив.zip")
+                        .put("size", 5000).put("folder", "Downloads")))
+                .put("permissions", new JSONObject().put("files", true).put("screen", false))
+                .put("permission_titles", new JSONObject().put("files", "Файлы").put("screen", "Показ экрана ПК"))
+                .put("pc_control", true).put("jarvis", "слушает");
+    }
+
+    // ---------- главная ----------
+
+    @Test
+    public void homeShowsRealLoad() throws Exception {
+        open();
+        assertTrue(shown("J.a.r.v.i.s."));
+        assertTrue(shown("Компьютер в сети"));
+        for (String value : new String[] {"1%", "26%", "40%"}) {
+            assertTrue(value, shown(value));
+        }
+        assertTrue(shown("Выключить ПК"));
+        assertFalse(shown("Включить ПК"));
+        shot(main, "main");
+    }
+
+    @Test
+    public void homeOfflineOffersPowerOn() throws Exception {
+        status = 500;
+        open();
+        assertTrue(shown("Компьютер не в сети"));
+        assertTrue(shown("Включить ПК"));
+        assertFalse(shown("Выключить ПК"));
+        assertFalse(shown("Нагрузка"));
+        assertTrue(shown("Повторить"));
+        shot(main, "main-offline");
+        status = 200;
+        click("Повторить");
+        assertTrue(shown("Компьютер в сети"));
+        assertTrue(shown("Выключить ПК"));
+        assertFalse(shown("Повторить"));
+    }
+
+    @Test
+    public void homeWithoutKeyOpensSettings() throws Exception {
+        prefs.edit().remove("key").apply();
+        open();
+        Intent next = Shadows.shadowOf(main).getNextStartedActivity();
+        assertEquals(SettingsActivity.class.getName(), next.getComponent().getClassName());
+        assertTrue(shown("Приложение не настроено"));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    public void shutdownOnlyAfterConfirmation() throws Exception {
+        open();
+        click("Выключить ПК");
+        AlertDialog ask = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(ask.isShowing());
+        assertEquals("Да, выключить", ask.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
+        assertEquals(0, count("POST /api/power"));
+        shot(main, "shutdown", ask.getWindow().getDecorView());
+        ask.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        settle();
+        assertEquals(0, count("POST /api/power"));
+        click("Выключить ПК");
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, count("POST /api/power {\"action\":\"shutdown\"}"));
+    }
+
+    @Test
+    public void emblemOpensTalk() throws Exception {
+        open();
+        described("Говорить с Jarvis").performClick();
+        assertEquals(VoiceActivity.class.getName(),
+                Shadows.shadowOf(main).getNextStartedActivity().getComponent().getClassName());
+        VoiceActivity.open = false;
+    }
+
+    @Test
+    public void screenButtonAsksMonitors() throws Exception {
+        open();
+        click("Экран ПК");
+        assertEquals(1, count("GET /api/screen/monitors"));
+    }
+
+    @Test
+    public void silenceButtonOnEveryTab() throws Exception {
+        open();
+        String[] tabs = {"Главная", "Файлы", "Задачи", "Чат"};
+        for (int i = 0; i < tabs.length; i++) {
+            described(tabs[i]).performClick();
+            settle();
+            described("Стоп озвучка").performClick();
+            settle();
+            assertEquals(tabs[i], i + 1, count("POST /api/tts/stop"));
+        }
+    }
+
+    // ---------- меню ----------
+
+    @Test
+    public void menuAndBack() throws Exception {
+        open();
+        described("Файлы").performClick();
+        assertTrue(shown("Проводник"));
+        assertTrue(described("Файлы").isSelected());
+        assertFalse(described("Главная").isSelected());
+        described("Чат").performClick();
+        assertNull("в чате меню нет", find("Задачи", true));
+        main.onBackPressed();
+        assertTrue("назад — туда, откуда пришли", shown("Проводник"));
+        main.onBackPressed();
+        assertTrue(shown("Нагрузка"));
+        main.onBackPressed();
+        assertTrue(main.isFinishing());
+    }
+
+    // ---------- чат ----------
+
+    @Test
+    public void chatShowsMessagesCardAndConfirm() throws Exception {
+        tab("Чат");
+        assertTrue(shown("Как себя чувствует компьютер?"));
+        TextView value = (TextView) find("26%", false);
+        assertEquals(Palette.RAM, value.getCurrentTextColor());
+        assertTrue(shown("Удалить файл отчёт.docx?"));
+        shot(main, "chat");
+        click("Разрешить");
+        assertEquals(1, count("POST /api/confirm {\"id\":\"x1\",\"approve\":true}"));
+    }
+
+    @Test
+    public void chatSendsOnlyByButton() throws Exception {
+        tab("Чат");
+        edit("Напишите Jarvis").setText("Привет");
+        settle();
+        assertEquals(0, count("POST /api/chat"));
+        described("Отправить").performClick();
+        settle();
+        assertEquals(1, count("POST /api/chat"));
+        assertTrue(last("POST /api/chat").contains("\"message\":\"Привет\""));
+        assertEquals("", edit("Напишите Jarvis").getText().toString());
+    }
+
+    @Test
+    public void chipsSendNothing() throws Exception {
+        open();
+        described("Чат").performClick();
+        assertFalse("папки ещё не известны", shown("Открой Assistant"));
+        main.onBackPressed();
+        described("Файлы").performClick();
+        settle();
+        described("Чат").performClick();
+        click("Открой Assistant");
+        assertEquals("Открой Assistant", edit("Напишите Jarvis").getText().toString());
+        click("Новая задача");
+        assertEquals("набранное не затирается", "Открой Assistant", edit("Напишите Jarvis").getText().toString());
+        edit("Напишите Jarvis").setText("");
+        click("Новая задача");
+        assertEquals("Напомни мне ", edit("Напишите Jarvis").getText().toString());
+        assertEquals(0, count("POST /api/chat"));
+        click("Покажи экран");
+        assertEquals(1, count("GET /api/screen/monitors"));
+        assertEquals(0, count("POST /api/chat"));
+    }
+
+    @Test
+    public void emptyChatListsOldOnes() throws Exception {
+        state = state(false, false).toString();
+        tab("Чат");
+        described("Новый чат и прежние чаты").performClick();
+        settle();
+        assertTrue(shown("Привет! Я — J.a.r.v.i.s. Чем могу помочь?"));
+        assertTrue(shown("Погода"));
+        shot(main, "chat-new");
+        described("Удалить чат «Погода»").performClick();
+        assertEquals(0, count("DELETE /api/chats"));
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, count("DELETE /api/chats/c2"));
+    }
+
+    @Test
+    public void chatErrorIsShown() throws Exception {
+        status = 500;
+        tab("Чат");
+        assertTrue(shown("Повторить"));
+        shot(main, "chat-offline");
+    }
+
+    // ---------- файлы ----------
+
+    @Test
+    public void filesListSearchAndSelect() throws Exception {
+        tab("Файлы");
+        assertTrue(shown("Assistant"));
+        assertTrue(shown("2 папки"));
+        assertFalse(shown("true"));
+        shot(main, "files");
+        int before = count("GET /api/browse");
+        edit("Найти файл или папку").setText("ДОК");
+        settle();
+        assertTrue(shown("Документы"));
+        assertFalse(shown("Assistant"));
+        assertTrue(shown("1 папка"));
+        assertEquals("поиск по папкам без запросов", before, count("GET /api/browse"));
+        click("Документы");
+        assertTrue(shown("план.pdf"));
+        assertEquals("", edit("Найти файл или папку").getText().toString());
+        click("кино.mp4");
+        assertFalse(shown("Скачать"));
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("50 МБ"));
+        click("план.pdf");
+        assertTrue(shown("Скачать"));
+        shot(main, "files-folder");
+        click("Сбросить");
+        assertFalse(shown("Скачать"));
+        edit("Найти файл или папку").setText("план");
+        settle();
+        assertTrue(last("GET /api/browse").contains("root=1"));
+        assertTrue(last("GET /api/browse").contains("query=%D0%BF%D0%BB%D0%B0%D0%BD"));
+        main.onBackPressed();
+        settle();
+        assertTrue(shown("Assistant"));
+    }
+
+    @Test
+    public void filesRecentAndRefresh() throws Exception {
+        tab("Файлы");
+        int before = count("GET /api/browse");
+        described("Обновить список").performClick();
+        settle();
+        assertEquals(before + 1, count("GET /api/browse"));
+        click("Недавние");
+        assertTrue(shown("архив.zip"));
+        assertFalse(shown("Assistant"));
+        shot(main, "files-recent");
+        click("Проводник");
+        assertTrue(shown("Assistant"));
+        assertFalse(shown("архив.zip"));
+    }
+
+    // ---------- задачи ----------
+
+    @Test
+    public void tasksShowNextAndSchedule() throws Exception {
+        tab("Задачи");
+        assertTrue(shown("Следующая"));
+        assertTrue(shown("Расписание"));
+        assertTrue(shown("Пора"));
+        assertEquals("серия — одной строкой", 1, views("Зарядка").size());
+        assertEquals("карточка и строка", 2, views("Выключить компьютер").size());
+        shot(main, "tasks");
+        float density = main.getResources().getDisplayMetrics().density;
+        assertEquals("кнопки карточки", 46, find("Изменить время", false).getHeight() / density, 1);
+        int[] at = new int[2];
+        find("Добавить голосом", false).getLocationInWindow(at);
+        assertTrue("всё помещается на экран", at[1] / density < 700);
+    }
+
+    @Test
+    public void tasksChangeTimeOnlyFillsChat() throws Exception {
+        tab("Задачи");
+        click("Изменить время");
+        assertEquals("Перенеси напоминание «Выключить компьютер» на ",
+                edit("Напишите Jarvis").getText().toString());
+        assertEquals(0, count("POST "));
+    }
+
+    @Test
+    public void tasksCancelAsks() throws Exception {
+        tab("Задачи");
+        click("Отменить задачу");
+        assertEquals(0, count("POST /api/reminders"));
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, count("POST /api/reminders/6/done"));
+        click("Зарядка");
+        assertEquals(0, count("POST /api/reminders/7"));
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals("вся серия", 1, count("POST /api/reminders/7/cancel"));
+    }
+
+    @Test
+    public void tasksDueIsMarkedDone() throws Exception {
+        tab("Задачи");
+        click("Проверить почту");
+        assertEquals(1, count("POST /api/reminders/5/done"));
+        for (View view : all(root())) { // сервер выдуманный и строку не убрал: отметка не должна остаться ложной
+            assertFalse(view instanceof CheckBox && ((CheckBox) view).isChecked());
+        }
+    }
+
+    @Test
+    public void tasksEmpty() throws Exception {
+        state = state(false, false).toString();
+        tab("Задачи");
+        assertTrue(shown("Напоминаний нет"));
+        assertFalse(shown("Следующая"));
+        shot(main, "tasks-empty");
+        click("Написать в чат");
+        assertEquals("Напомни мне ", edit("Напишите Jarvis").getText().toString());
+    }
+
+    // ---------- «Слушаю» ----------
+
+    private VoiceActivity talk;
+
+    private volatile int sound = 10; // громкость выдуманного микрофона
+
+    private ActivityController<VoiceActivity> talkScreen() throws Exception {
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override
+            public int readInShortArray(short[] buffer, int from, int count, boolean blocking) {
+                try {
+                    Thread.sleep(20); // настоящий микрофон тоже отдаёт звук не быстрее, чем он звучит
+                } catch (InterruptedException e) {
+                    return -1;
+                }
+                for (int i = 0; i < count; i++) {
+                    buffer[from + i] = (short) (i % 2 == 0 ? sound : -sound);
+                }
+                return count;
+            }
+        });
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO);
+        ActivityController<VoiceActivity> voice = Robolectric.buildActivity(VoiceActivity.class);
+        voice.create().start().resume().visible();
+        talk = voice.get();
+        return voice;
+    }
+
+    private static Object field(Object owner, String name) throws Exception {
+        java.lang.reflect.Field field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(owner);
+    }
+
+    @Test
+    public void listenScreen() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        Emblem emblem = (Emblem) field(talk, "emblem");
+        assertEquals(Emblem.LISTENING, emblem.state());
+        assertTrue(in(talk, "Слушаю"));
+        assertTrue(in(talk, "Готово"));
+        shot(talk, "listen");
+        touchTargets(talk);
+        for (View view : all(talk.getWindow().getDecorView())) {
+            if ("Отменить".contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) {
+                view.performClick();
+            }
+        }
+        assertTrue(talk.isFinishing());
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void listenDoneSendsWithoutPause() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        View done = (View) ((View) field(talk, "doneButton")).getParent();
+        settle();
+        assertNotNull("микрофон слушает", field(talk, "capture"));
+        done.performClick();
+        settle();
+        assertTrue(in(talk, "Пока ничего не слышно. Скажите и нажмите «Готово»."));
+        assertEquals("тишина не отправляется", 0, count("POST /api/voice"));
+        sound = 4000;
+        Thread.sleep(800);
+        assertEquals("без нажатия и паузы не отправляется", 0, count("POST /api/voice"));
+        done.performClick();
+        for (int i = 0; i < 20 && count("POST /api/voice") == 0; i++) {
+            settle();
+        }
+        assertEquals(1, count("POST /api/voice"));
+        assertNull("микрофон отпущен", field(talk, "capture"));
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void listenLeavingTurnsMicrophoneOff() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        voice.pause().stop().start().resume();
+        settle();
+        assertEquals(Emblem.OFF, ((Emblem) field(talk, "emblem")).state());
+        assertTrue(in(talk, "Включить"));
+        shot(talk, "listen-off");
+        ((View) ((View) field(talk, "doneButton")).getParent()).performClick();
+        assertEquals(Emblem.LISTENING, ((Emblem) field(talk, "emblem")).state());
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void listenConfirmOnlyByButton() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        java.lang.reflect.Method send = VoiceActivity.class.getDeclaredMethod("send", byte[].class);
+        send.setAccessible(true);
+        send.invoke(talk, new Object[] {new byte[44]});
+        assertEquals(Emblem.THINKING, ((Emblem) field(talk, "emblem")).state());
+        for (int i = 0; i < 50 && (Boolean) field(talk, "busy"); i++) {
+            settle();
+        }
+        if ((Boolean) field(talk, "speaking")) {
+            ((View) field(talk, "emblem")).performClick();
+        }
+        settle();
+        assertTrue(in(talk, "Выключи компьютер в одиннадцать вечера."));
+        assertEquals(Emblem.CONFIRM, ((Emblem) field(talk, "emblem")).state());
+        assertNull("микрофон выключен", field(talk, "capture"));
+        View done = (View) ((View) field(talk, "doneButton")).getParent();
+        assertFalse("«Готово» ничего не подтверждает", done.isEnabled());
+        ((View) field(talk, "emblem")).performClick();
+        settle();
+        assertEquals(0, count("POST /api/confirm"));
+        shot(talk, "listen-confirm");
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void listenButtonNames() {
+        assertEquals("Готово", VoiceActivity.doneLabel(Emblem.LISTENING));
+        assertEquals("Перебить", VoiceActivity.doneLabel(Emblem.SPEAKING));
+        assertEquals("", VoiceActivity.doneLabel(Emblem.CONFIRM));
+        assertEquals("Включить", VoiceActivity.doneLabel(Emblem.ERROR));
+    }
+
+    @Test
+    public void emblemDrawsEveryState() {
+        Activity host = Robolectric.buildActivity(Activity.class).setup().get();
+        Emblem emblem = new Emblem(host);
+        emblem.layout(0, 0, 600, 600);
+        for (int i = Emblem.IDLE; i <= Emblem.ERROR; i++) {
+            emblem.setState(i);
+            emblem.setLoudness(1);
+            Bitmap bitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888);
+            emblem.draw(new Canvas(bitmap));
+            assertEquals("середина эмблемы, состояние " + i, 0xFF, bitmap.getPixel(300, 340) >>> 24);
+        }
+        assertFalse("анимация выключена в телефоне", Emblem.moving(Emblem.LISTENING, false));
+        assertFalse("на главной эмблема стоит", Emblem.moving(Emblem.IDLE, true));
+        assertTrue(Emblem.moving(Emblem.LISTENING, true));
+    }
+
+    // ---------- остальные экраны ----------
+
+    @Test
+    public void settingsScreen() throws Exception {
+        ActivityController<SettingsActivity> screen = Robolectric.buildActivity(SettingsActivity.class).setup();
+        settle();
+        assertTrue(in(screen.get(), "Показ экрана ПК"));
+        shot(screen.get(), "settings");
+        screen.pause().stop().destroy();
+    }
+
+    @Test
+    public void shareScreenSendsOnlyByButton() throws Exception {
+        Intent intent = new Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "Текст https://example.com/a");
+        ActivityController<ShareActivity> screen = Robolectric.buildActivity(ShareActivity.class, intent).setup();
+        settle();
+        assertTrue(in(screen.get(), "Пересказать"));
+        assertEquals(0, count("POST "));
+        shot(screen.get(), "share");
+        screen.pause().stop().destroy();
+    }
+
+    @Test
+    public void brandingInPackage() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        PackageManager packages = app.getPackageManager();
+        assertEquals("J.a.r.v.i.s.", packages.getApplicationLabel(app.getApplicationInfo()).toString());
+        for (int weight = 400; weight <= 700; weight += 100) {
+            Typeface face = Fonts.plex(app, weight);
+            assertNotNull(face);
+            assertFalse("шрифт не загрузился", face.equals(Typeface.DEFAULT) || face.equals(Typeface.DEFAULT_BOLD));
+            app.getAssets().open("fonts/IBMPlexSans-" + weight + ".ttf").close();
+        }
+        for (int weight = 500; weight <= 700; weight += 100) {
+            app.getAssets().open("fonts/Tektur-" + weight + ".ttf").close();
+            assertNotNull(Fonts.tektur(app, weight));
+        }
+        android.graphics.drawable.Drawable icon = app.getDrawable(app.getApplicationInfo().icon);
+        Bitmap bitmap = Bitmap.createBitmap(216, 216, Bitmap.Config.ARGB_8888);
+        icon.setBounds(0, 0, 216, 216);
+        icon.draw(new Canvas(bitmap));
+        save(bitmap, "icon");
+        assertEquals(0xFF, bitmap.getPixel(108, 10) >>> 24);
+    }
+
+    // ---------- размеры экранов ----------
+
+    @Test
+    public void touchTargetsAndLabels() throws Exception {
+        open();
+        for (String name : new String[] {"Главная", "Файлы", "Задачи", "Чат"}) {
+            described(name).performClick();
+            settle();
+            touchTargets(main);
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    public void smallPhone() throws Exception {
+        everyTab("small");
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 1.3f)
+    public void largeFont() throws Exception {
+        everyTab("large-font");
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-420dpi")
+    public void usualPhone() throws Exception {
+        everyTab("usual");
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp-hdpi")
+    public void tablet() throws Exception {
+        everyTab("tablet");
+    }
+
+    @Test
+    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    public void landscape() throws Exception {
+        everyTab("land");
+    }
+
+    private void everyTab(String name) throws Exception {
+        open();
+        String[] tabs = {"Главная", "Файлы", "Задачи", "Чат"};
+        for (int i = 0; i < tabs.length; i++) {
+            described(tabs[i]).performClick();
+            settle();
+            shot(main, name + "-" + i);
+            inside(main);
+        }
+        controller.pause().stop().destroy();
+        controller = null;
+        ActivityController<VoiceActivity> voice = talkScreen();
+        shot(talk, name + "-4");
+        inside(talk);
+        voice.pause().stop().destroy();
+    }
+
+    // ---------- помощники ----------
+
+    private void open() throws Exception {
+        controller = Robolectric.buildActivity(MainActivity.class).setup();
+        main = controller.get();
+        settle();
+    }
+
+    private void tab(String name) throws Exception {
+        open();
+        described(name).performClick();
+        settle();
+    }
+
+    /** Ждёт ответы выдуманного сервера и всё, что они запускают. */
+    private void settle() throws Exception {
+        int seen = -1;
+        for (int i = 0; i < 12 || (seen != calls.size() && i < 60); i++) {
+            seen = calls.size();
+            Thread.sleep(25);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(450)); // анимации и поиск
+        Thread.sleep(80);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private int count(String start) {
+        int total = 0;
+        for (String call : calls) {
+            total += call.startsWith(start) ? 1 : 0;
+        }
+        return total;
+    }
+
+    private String last(String start) {
+        String found = "";
+        for (String call : calls) {
+            found = call.startsWith(start) ? call : found;
+        }
+        return found;
+    }
+
+    private View root() {
+        return main.getWindow().getDecorView();
+    }
+
+    private static List<View> all(View from) {
+        List<View> found = new ArrayList<View>();
+        if (from.getVisibility() != View.VISIBLE) {
+            return found;
+        }
+        found.add(from);
+        if (from instanceof ViewGroup) {
+            for (int i = 0; i < ((ViewGroup) from).getChildCount(); i++) {
+                found.addAll(all(((ViewGroup) from).getChildAt(i)));
+            }
+        }
+        return found;
+    }
+
+    private List<TextView> views(String words) {
+        List<TextView> found = new ArrayList<TextView>();
+        for (View view : all(root())) {
+            if (view instanceof TextView && words.contentEquals(((TextView) view).getText())) {
+                found.add((TextView) view);
+            }
+        }
+        return found;
+    }
+
+    private View find(String words, boolean description) {
+        for (View view : all(root())) {
+            CharSequence text = description ? view.getContentDescription()
+                    : view instanceof TextView ? ((TextView) view).getText() : null;
+            if (text != null && words.contentEquals(text)) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    private View described(String words) {
+        View view = find(words, true);
+        assertNotNull("нет «" + words + "»", view);
+        return view;
+    }
+
+    private boolean shown(String words) {
+        return find(words, false) != null;
+    }
+
+    private static boolean in(Activity activity, String words) {
+        for (View view : all(activity.getWindow().getDecorView())) {
+            if (view instanceof TextView && words.contentEquals(((TextView) view).getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private EditText edit(String hint) {
+        for (View view : all(root())) {
+            if (view instanceof EditText && hint.contentEquals(((EditText) view).getHint())) {
+                return (EditText) view;
+            }
+        }
+        throw new AssertionError("нет поля «" + hint + "»");
+    }
+
+    private void click(String words) throws Exception {
+        View view = find(words, false);
+        assertNotNull("нет надписи «" + words + "»", view);
+        while (!view.hasOnClickListeners()) {
+            view = (View) view.getParent();
+        }
+        view.performClick();
+        settle();
+    }
+
+    /** Нажать можно на всё не меньше 44 dp; у кнопок-значков есть подпись. */
+    private static void touchTargets(Activity activity) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        for (View view : all(activity.getWindow().getDecorView())) {
+            if (!view.hasOnClickListeners()) {
+                continue;
+            }
+            String name = view.getClass().getSimpleName() + " «" + view.getContentDescription() + "» "
+                    + (view instanceof TextView ? ((TextView) view).getText() : "");
+            assertTrue(name + " низкая: " + view.getHeight() / density, view.getHeight() / density >= 43.5f);
+            assertTrue(name + " узкая: " + view.getWidth() / density, view.getWidth() / density >= 43.5f);
+            assertTrue(name + " без подписи", !(view instanceof ImageView) || (view.getContentDescription() != null
+                    && view.getContentDescription().length() > 0));
+        }
+    }
+
+    /** Ничто не вылезает за края окна по горизонтали (быстрые команды прокручиваются, их не считаем). */
+    private static void inside(Activity activity) {
+        View decor = activity.getWindow().getDecorView();
+        for (View view : all(decor)) {
+            boolean scrolls = false;
+            for (View up = view; up.getParent() instanceof View; up = (View) up.getParent()) {
+                scrolls |= up.getParent() instanceof android.widget.HorizontalScrollView;
+            }
+            if (scrolls || view.getWidth() == 0) {
+                continue;
+            }
+            int[] at = new int[2];
+            view.getLocationInWindow(at);
+            Rect box = new Rect(at[0], at[1], at[0] + view.getWidth(), at[1] + view.getHeight());
+            assertTrue(view + " вылезает за край: " + box, box.left >= 0 && box.right <= decor.getWidth());
+        }
+    }
+
+    private static void shot(Activity activity, String name) throws Exception {
+        shot(activity, name, activity.getWindow().getDecorView());
+    }
+
+    private static void shot(Activity activity, String name, View view) throws Exception {
+        assertTrue(name, view.getWidth() > 0 && view.getHeight() > 0);
+        Bitmap bitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(bitmap));
+        save(bitmap, name);
+    }
+
+    private static void save(Bitmap bitmap, String name) throws Exception {
+        String folder = System.getProperty("shots", "");
+        if (folder.isEmpty()) {
+            return;
+        }
+        try (FileOutputStream out = new FileOutputStream(new File(folder, name + ".png"))) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        }
+    }
+}

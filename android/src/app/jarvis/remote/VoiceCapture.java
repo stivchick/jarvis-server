@@ -21,6 +21,8 @@ final class VoiceCapture {
 
         void silence(); // долго никто не говорил
 
+        void nothing(); // нажали «Готово», а сказать ещё ничего не успели; запись продолжается
+
         void failed(String why);
     }
 
@@ -30,6 +32,7 @@ final class VoiceCapture {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
     private volatile boolean stopped;
+    private volatile boolean finishing;
 
     VoiceCapture(Listener listener) {
         this.listener = listener;
@@ -50,6 +53,11 @@ final class VoiceCapture {
     /** Вызывать из главного потока: после этого ни одного вызова Listener уже не будет. */
     void stop() {
         stopped = true;
+    }
+
+    /** «Готово»: отправить сказанное, не дожидаясь паузы. */
+    void finish() {
+        finishing = true;
     }
 
     private void record() {
@@ -100,13 +108,26 @@ final class VoiceCapture {
                     before.remove();
                 }
             }
+            boolean asked = finishing;
+            finishing = false;
             if (event == Vad.STARTED) {
                 phrase.reset();
                 for (byte[] earlier : before) {
                     phrase.write(earlier, 0, earlier.length);
                 }
                 before.clear();
-            } else if (event == Vad.DISCARDED) {
+            }
+            if (asked && event != Vad.FINISHED) {
+                event = event == Vad.DISCARDED ? event : vad.finish();
+                if (event != Vad.FINISHED) {
+                    post(new Runnable() {
+                        public void run() {
+                            listener.nothing();
+                        }
+                    });
+                }
+            }
+            if (event == Vad.DISCARDED) {
                 phrase.reset();
             } else if (event == Vad.FINISHED) {
                 int extra = Math.max(0, vad.trailingQuiet() - TAIL_FRAMES) * Vad.FRAME * 2;

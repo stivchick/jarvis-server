@@ -1,0 +1,16 @@
+<!-- Только для test/ScreenTest.java (Robolectric). В APK ничего отсюда не входит. Скачать библиотеки:
+     mvn -f android/test/pom.xml dependency:copy-dependencies -DoutputDirectory="$HOME/jarvis-test/lib" -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>app.jarvis</groupId>
+  <artifactId>screen-test</artifactId>
+  <version>1</version>
+  <repositories>
+    <repository><id>google</id><url>https://maven.google.com</url></repository>
+  </repositories>
+  <dependencies>
+    <dependency><groupId>org.robolectric</groupId><artifactId>robolectric</artifactId><version>4.16</version></dependency>
+    <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version></dependency>
+    <dependency><groupId>org.robolectric</groupId><artifactId>android-all-instrumented</artifactId><version>14-robolectric-10818077-i7</version></dependency>
+  </dependencies>
+</project>

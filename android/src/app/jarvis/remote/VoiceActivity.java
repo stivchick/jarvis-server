@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,6 +14,8 @@ import android.speech.tts.UtteranceProgressListener;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -64,14 +65,16 @@ public class VoiceActivity extends Activity {
     private volatile long seenStop = -1; // «стоп озвучка» с другого устройства
     private String offReason = "Микрофон выключен.";
 
-    private Orb orb;
+    private Emblem emblem;
+    private View titleDot;
+    private LinearLayout badge;
     private TextView title;
     private TextView hint;
     private TextView youSaid;
     private TextView answer;
     private LinearLayout confirms;
     private ImageView micButton;
-    private TextView micLabel;
+    private TextView doneButton;
 
     private final Runnable startListening = new Runnable() {
         public void run() {
@@ -110,8 +113,7 @@ public class VoiceActivity extends Activity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        getWindow().setStatusBarColor(Palette.BG_TOP);
-        getWindow().setNavigationBarColor(Palette.BG);
+        Backdrop.apply(this);
         setContentView(build());
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             public void onInit(int result) {
@@ -135,37 +137,58 @@ public class VoiceActivity extends Activity {
 
     private View build() {
         LinearLayout root = Ui.column(this);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {Palette.BG_TOP, Palette.BG}));
-        root.setPadding(dp(20), dp(24), dp(20), dp(20));
+        root.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
         View.OnClickListener touch = new View.OnClickListener() {
             public void onClick(View v) {
                 tap();
             }
         };
         root.setOnClickListener(touch);
+        root.setSoundEffectsEnabled(false); // щелчок касания попал бы в микрофон
 
-        title = Ui.text(this, "", 22, Palette.TEXT, true);
-        title.setGravity(Gravity.CENTER);
+        LinearLayout head = Ui.row(this);
+        head.setPadding(0, dp(Ui.TOP), 0, dp(12));
+        head.addView(Ui.title(this, "J.a.r.v.i.s.", 22), new LinearLayout.LayoutParams(0, -2, 1));
+        micButton = Ui.iconButton(this, Icons.MIC, Palette.TEXT, "", new View.OnClickListener() {
+            public void onClick(View v) {
+                toggleMic();
+            }
+        });
+        LinearLayout.LayoutParams small = new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON));
+        small.rightMargin = dp(8);
+        head.addView(micButton, small);
+        badge = Ui.row(this);
+        badge.setMinimumHeight(dp(32));
+        badge.setPadding(dp(12), 0, dp(12), 0);
+        titleDot = new View(this);
+        titleDot.setBackground(Ui.oval(Palette.INK));
+        badge.addView(titleDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+        title = Ui.text(this, "", 14, Palette.TEXT, true);
+        title.setTypeface(Fonts.plex(this, 700));
+        title.setPadding(dp(8), 0, 0, 0);
+        title.setSingleLine(true);
         title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(title);
-        hint = Ui.text(this, "", 14, Palette.MUTED, false);
-        hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, dp(6), 0, 0);
-        hint.setMinLines(2);
-        root.addView(hint);
-
-        orb = new Orb(this);
-        orb.setContentDescription("Состояние разговора");
-        orb.setOnClickListener(touch);
-        root.addView(orb, new LinearLayout.LayoutParams(-1, dp(230)));
+        badge.addView(title);
+        head.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        root.addView(head);
+        root.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
 
         LinearLayout words = Ui.column(this);
         words.setOnClickListener(touch);
-        youSaid = Ui.text(this, "", 15, Palette.MUTED, false);
-        youSaid.setGravity(Gravity.CENTER);
+        words.setSoundEffectsEnabled(false);
+        emblem = new Emblem(this);
+        emblem.setContentDescription("Эмблема Jarvis");
+        emblem.setOnClickListener(touch);
+        emblem.setSoundEffectsEnabled(false);
+        words.addView(emblem, new LinearLayout.LayoutParams(-1, dp(309))); // сама эмблема выходит 264
+        hint = Ui.text(this, "", 14, Palette.MUTED, false);
+        hint.setTypeface(Fonts.plex(this, 500));
+        hint.setMinLines(2);
+        words.addView(hint, Ui.spaced(this, -1, 12));
+        youSaid = Ui.heading(this, "", 26, 500);
+        youSaid.setPadding(0, dp(6), 0, 0);
         words.addView(youSaid, new LinearLayout.LayoutParams(-1, -2));
-        answer = Ui.text(this, "", 17, Palette.TEXT, false);
+        answer = Ui.text(this, "", 16, Palette.TEXT, false);
         answer.setLineSpacing(dp(3), 1f);
         answer.setPadding(0, dp(12), 0, 0);
         words.addView(answer, new LinearLayout.LayoutParams(-1, -2));
@@ -174,42 +197,46 @@ public class VoiceActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(words);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(-1, 0, 1);
+        middle.topMargin = dp(10);
+        root.addView(scroll, middle);
 
         LinearLayout buttons = Ui.row(this);
         buttons.setPadding(0, dp(16), 0, 0);
-        LinearLayout mic = control(Icons.MIC, Palette.CARD_HI, "", new View.OnClickListener() {
+        buttons.addView(Ui.button(this, -1, "Отменить", false, Palette.TEXT, Palette.LINE,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        finish();
+                    }
+                }), new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout done = Ui.button(this, -1, "Готово", true, Palette.ON_ACCENT, 0, new View.OnClickListener() {
             public void onClick(View v) {
-                toggleMic();
+                done();
             }
         });
-        micButton = (ImageView) mic.getChildAt(0);
-        micLabel = (TextView) mic.getChildAt(1);
-        buttons.addView(mic, new LinearLayout.LayoutParams(0, -2, 1));
-        buttons.addView(control(Icons.CLOSE, Palette.RED, "Выйти", new View.OnClickListener() {
-            public void onClick(View v) {
-                finish();
-            }
-        }), new LinearLayout.LayoutParams(0, -2, 1));
+        done.setContentDescription(null); // читается сама надпись: она меняется
+        doneButton = (TextView) done.getChildAt(0);
+        LinearLayout.LayoutParams right = new LinearLayout.LayoutParams(0, -2, 1);
+        right.leftMargin = dp(10);
+        buttons.addView(done, right);
         root.addView(buttons);
         return root;
     }
 
-    private LinearLayout control(int kind, int color, String label, View.OnClickListener listener) {
-        LinearLayout box = Ui.column(this);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        ImageView button = new ImageView(this);
-        button.setImageDrawable(new Icons(kind, Palette.TEXT));
-        button.setPadding(dp(20), dp(20), dp(20), dp(20));
-        Ui.pressable(button, Ui.oval(color));
-        button.setOnClickListener(listener);
-        button.setContentDescription(label);
-        box.addView(button, new LinearLayout.LayoutParams(dp(68), dp(68)));
-        TextView text = Ui.text(this, label, 13, Palette.MUTED, false);
-        text.setGravity(Gravity.CENTER);
-        text.setPadding(0, dp(8), 0, 0);
-        box.addView(text);
-        return box;
+    /** Надпись правой кнопки; пусто — нажимать нечего. */
+    static String doneLabel(int state) {
+        return state == Emblem.LISTENING ? "Готово" : state == Emblem.SPEAKING ? "Перебить"
+                : state == Emblem.THINKING ? "Не озвучивать"
+                : state == Emblem.OFF || state == Emblem.ERROR ? "Включить" : "";
+    }
+
+    /** «Готово»: отправляет сказанное, не дожидаясь паузы; в остальных состояниях — то же, что касание. */
+    private void done() {
+        if (emblem.state() != Emblem.LISTENING) {
+            tap();
+        } else if (capture != null) {
+            capture.finish();
+        }
     }
 
     // ---------- состояние ----------
@@ -221,48 +248,71 @@ public class VoiceActivity extends Activity {
         }
         if (busy) {
             stopCapture();
-            display(Orb.THINKING, "Думаю…", muted
+            display(Emblem.THINKING, "Думаю…", muted
                     ? "Ответ не буду озвучивать: он появится на экране." : "Коснитесь, чтобы не озвучивать ответ.");
         } else if (speaking) {
             stopCapture();
-            display(Orb.SPEAKING, "Говорю", "Коснитесь, чтобы перебить.");
+            display(Emblem.SPEAKING, "Говорю", "Коснитесь, чтобы перебить.");
         } else if (failed) {
             stopCapture();
-            display(Orb.ERROR, "Ошибка", "Микрофон выключен. Коснитесь, чтобы продолжить.");
+            display(Emblem.ERROR, "Ошибка", "Микрофон выключен. Коснитесь, чтобы продолжить.");
         } else if (confirms.getChildCount() > 0) {
             stopCapture();
-            display(Orb.CONFIRM, "Нужно подтверждение", "Нажмите кнопку. Голосом подтвердить нельзя.");
+            display(Emblem.CONFIRM, "Жду кнопку", "Нажмите кнопку. Голосом подтвердить нельзя.");
         } else if (!micOn) {
             stopCapture();
-            display(Orb.OFF, "Микрофон выключен", offReason + " Коснитесь, чтобы включить.");
+            display(Emblem.OFF, "Выключен", offReason + " Коснитесь, чтобы включить.");
         } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             if (!askingMic) {
                 askingMic = true;
                 requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
             }
         } else if (capture == null) {
-            display(Orb.LISTENING, "Слушаю", "Говорите. Паузу я замечу сам.");
+            display(Emblem.LISTENING, "Слушаю", "Говорите. Паузу я замечу сам.");
             handler.removeCallbacks(startListening);
             handler.postDelayed(startListening, ECHO_PAUSE_MS);
         } else {
-            display(Orb.LISTENING, "Слушаю", "Говорите. Паузу я замечу сам.");
+            display(Emblem.LISTENING, "Слушаю", "Говорите. Паузу я замечу сам.");
         }
         boolean wanted = micOn && !failed;
         micButton.setImageDrawable(new Icons(wanted ? Icons.MIC : Icons.MIC_OFF, Palette.TEXT));
-        micLabel.setText(wanted ? "Выключить микрофон" : "Включить микрофон");
-        micButton.setContentDescription(micLabel.getText());
+        micButton.setContentDescription(wanted ? "Выключить микрофон" : "Включить микрофон");
     }
 
     private void display(int state, String head, String note) {
-        orb.setState(state);
+        emblem.setState(state);
         if (!title.getText().toString().equals(head)) {
             title.setText(head);
         }
         hint.setText(note);
-        if (state == Orb.LISTENING || state == Orb.THINKING || state == Orb.SPEAKING) {
+        badge.setBackground(Ui.rounded(this, state == Emblem.LISTENING ? Palette.LIME
+                : state == Emblem.ERROR ? Palette.ERROR_BUBBLE
+                : state == Emblem.CONFIRM ? Palette.CONFIRM_BUBBLE : Palette.GLASS, Ui.RADIUS));
+        blink(Emblem.moving(state, Ui.animated(this)) && state == Emblem.LISTENING);
+        String label = doneLabel(state);
+        doneButton.setText(label.isEmpty() ? "Готово" : label);
+        View box = (View) doneButton.getParent();
+        box.setEnabled(!label.isEmpty());
+        box.setAlpha(label.isEmpty() ? 0.45f : 1f);
+        if (state == Emblem.LISTENING || state == Emblem.THINKING || state == Emblem.SPEAKING) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    /** Точка значка «Слушаю» мигает с периодом 1,2 с. */
+    private void blink(boolean on) {
+        if (on == (titleDot.getAnimation() != null)) {
+            return;
+        }
+        titleDot.clearAnimation();
+        if (on) {
+            AlphaAnimation fade = new AlphaAnimation(0.45f, 1f);
+            fade.setDuration(600);
+            fade.setRepeatMode(Animation.REVERSE);
+            fade.setRepeatCount(Animation.INFINITE);
+            titleDot.startAnimation(fade);
         }
     }
 
@@ -316,12 +366,16 @@ public class VoiceActivity extends Activity {
         final VoiceCapture[] mine = new VoiceCapture[1];
         mine[0] = new VoiceCapture(new VoiceCapture.Listener() {
             public void level(float loudness, boolean talking) {
-                orb.setLoudness(loudness);
+                emblem.setLoudness(loudness);
             }
 
             public void phrase(byte[] wav) {
                 capture = null;
                 send(wav);
+            }
+
+            public void nothing() {
+                hint.setText("Пока ничего не слышно. Скажите и нажмите «Готово».");
             }
 
             public void silence() {
@@ -429,7 +483,7 @@ public class VoiceActivity extends Activity {
                     return;
                 }
                 unheard = 0;
-                youSaid.setText("Вы: " + heard);
+                youSaid.setText(heard);
                 confirms.removeAllViews();
                 show(data.optString("reply_text"));
                 JSONArray waiting = data.optJSONArray("confirm");
@@ -450,7 +504,7 @@ public class VoiceActivity extends Activity {
     private void ask(final JSONObject item) {
         final LinearLayout box = Ui.column(this);
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
-        box.setBackground(Ui.rounded(this, Palette.CONFIRM_BUBBLE, 16));
+        box.setBackground(Ui.outlined(this, Palette.CONFIRM_BUBBLE, Palette.LINE, 1));
         box.addView(Ui.text(this, item.optString("text"), 15, Palette.TEXT, false)); // без разметки
         LinearLayout buttons = Ui.row(this);
         buttons.setPadding(0, dp(12), 0, 0);

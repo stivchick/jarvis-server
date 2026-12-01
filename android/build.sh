@@ -14,7 +14,7 @@ OUT=$(mktemp -d)
 mkdir "$OUT/classes"
 javac -nowarn --release 8 -classpath "$JAR" -d "$OUT/classes" -encoding UTF-8 src/app/jarvis/remote/*.java
 dalvik-exchange --dex --min-sdk-version=26 --output="$OUT/classes.dex" "$OUT/classes"
-aapt package -f -M AndroidManifest.xml -S res -I "$JAR" -F "$OUT/unsigned.apk"
+aapt package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F "$OUT/unsigned.apk"
 (cd "$OUT" && aapt add unsigned.apk classes.dex >/dev/null)
 zipalign -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 [ -f jarvis.keystore ] || keytool -genkeypair -keystore jarvis.keystore \

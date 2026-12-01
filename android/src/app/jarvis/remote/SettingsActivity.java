@@ -8,7 +8,6 @@ import android.text.InputType;
 import android.view.View;
 import android.widget.CompoundButton;
 import android.widget.EditText;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -30,7 +29,7 @@ public class SettingsActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         LinearLayout page = Ui.column(this);
-        page.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
+        page.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
         page.addView(header());
 
         LinearLayout form = section(page, "Мой компьютер");
@@ -89,9 +88,7 @@ public class SettingsActivity extends Activity {
         access.addView(info);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Palette.BG);
-        getWindow().setStatusBarColor(Palette.BG);
-        getWindow().setNavigationBarColor(Palette.BG);
+        Backdrop.apply(this);
         scroll.addView(page);
         setContentView(scroll);
         load(url);
@@ -205,25 +202,18 @@ public class SettingsActivity extends Activity {
     }
 
     private View header() {
-        LinearLayout head = Ui.row(this);
-        ImageView back = new ImageView(this);
-        back.setImageDrawable(new Icons(Icons.BACK, Palette.TEXT));
-        back.setPadding(0, dp(10), dp(20), dp(10));
-        back.setContentDescription("Назад");
-        back.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        head.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        head.addView(Ui.pageTitle(this, "Настройки", ""));
-        return head;
+        return Ui.header(this, "Настройки", "", Ui.iconButton(this, Icons.BACK, Palette.TEXT, "Назад",
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        finish();
+                    }
+                }));
     }
 
     /** Карточка с заголовком; возвращает её, чтобы добавить содержимое. */
     private LinearLayout section(LinearLayout page, String title) {
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.text(this, title, 17, Palette.TEXT, true));
+        card.addView(Ui.heading(this, title, 17, 600));
         page.addView(card, Ui.spaced(this, -1, Ui.GAP));
         return card;
     }
@@ -232,11 +222,12 @@ public class SettingsActivity extends Activity {
         Switch toggle = new Switch(this);
         toggle.setText(label);
         toggle.setTextSize(15);
+        toggle.setTypeface(Fonts.plex(this, 400));
         toggle.setTextColor(Palette.TEXT);
         toggle.setPadding(0, dp(12), 0, dp(12));
         int[][] states = {{android.R.attr.state_checked}, {}};
-        toggle.setThumbTintList(new ColorStateList(states, new int[] {Palette.ACCENT, Palette.MUTED}));
-        toggle.setTrackTintList(new ColorStateList(states, new int[] {0x802F7BFF, Palette.TRACK}));
+        toggle.setThumbTintList(new ColorStateList(states, new int[] {Palette.RAM, Palette.MUTED}));
+        toggle.setTrackTintList(new ColorStateList(states, new int[] {Palette.ACCENT, Palette.LINE}));
         return toggle;
     }
 

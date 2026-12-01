@@ -16,7 +16,7 @@ final class OfflineCard extends LinearLayout {
         super(context);
         int pad = Ui.dp(context, compact ? 12 : 18);
         setPadding(pad, pad, pad, pad);
-        setBackground(Ui.stroked(context, Palette.CARD, Ui.CARD_RADIUS));
+        setBackground(Ui.outlined(context, Palette.GLASS, Palette.LINE, 1));
         setOrientation(compact ? HORIZONTAL : VERTICAL);
         setGravity(compact ? Gravity.CENTER_VERTICAL : Gravity.CENTER_HORIZONTAL);
         title = Ui.text(context, "", compact ? 14 : 17, Palette.TEXT, true);

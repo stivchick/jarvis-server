@@ -78,7 +78,7 @@ final class FileDialog {
             return;
         }
         if (!source.contains("://")) {
-            say("Нужна ссылка, начинающаяся с https://. Файлы на компьютере выбирайте в проводнике.", Palette.RED);
+            say("Нужна ссылка, начинающаяся с https://. Файлы на компьютере выбирайте в проводнике.", Palette.DANGER_TEXT);
             return;
         }
         submit.setEnabled(false);
@@ -115,7 +115,7 @@ final class FileDialog {
                         }
                         submit.setEnabled(true);
                         if (result == null) {
-                            say(text, Palette.RED);
+                            say(text, Palette.DANGER_TEXT);
                             return;
                         }
                         say(result.optString("message"), Palette.TEXT);

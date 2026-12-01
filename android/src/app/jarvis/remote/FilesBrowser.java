@@ -2,7 +2,7 @@ package app.jarvis.remote;
 
 import android.content.ContentResolver;
 import android.content.Intent;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -69,6 +69,7 @@ final class FilesBrowser {
     private String path = "";
     private String query = "";
     private String rootName = "";
+    private String firstFolder = "";
     private final List<JSONObject> entries = new ArrayList<JSONObject>();
     private int total;
     private int next = -1; // откуда брать следующую часть; -1 — всё показано
@@ -95,7 +96,11 @@ final class FilesBrowser {
 
     private final Runnable find = new Runnable() {
         public void run() {
-            load(0);
+            if (root < 0) {
+                draw();
+            } else {
+                load(0);
+            }
         }
     };
 
@@ -110,38 +115,19 @@ final class FilesBrowser {
         LinearLayout box = Ui.column(owner);
         box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(16));
 
-        LinearLayout place = Ui.row(owner);
-        place.setPadding(0, dp(Ui.GAP), 0, 0);
-        back = new ImageView(owner);
-        back.setImageDrawable(new Icons(Icons.BACK, Palette.TEXT));
-        back.setPadding(0, dp(9), dp(12), dp(9));
-        back.setContentDescription("На уровень выше");
-        back.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                up();
-            }
-        });
-        place.addView(back, new LinearLayout.LayoutParams(dp(38), dp(42)));
-        LinearLayout words = Ui.column(owner);
-        where = Ui.text(owner, "", 16, Palette.TEXT, true);
-        where.setSingleLine(true);
-        where.setEllipsize(TextUtils.TruncateAt.START); // видно, где мы сейчас, а не откуда пришли
-        words.addView(where);
-        details = Ui.text(owner, "", 12, Palette.MUTED, false);
-        words.addView(details);
-        place.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        place.addView(Ui.pill(owner, "Обновить", false, new View.OnClickListener() {
-            public void onClick(View v) {
-                load(0);
-            }
-        }));
-        box.addView(place);
-
+        LinearLayout field = Ui.row(owner);
+        field.setMinimumHeight(dp(50));
+        field.setPadding(dp(14), 0, dp(14), 0);
+        field.setBackground(Ui.glass(owner));
+        ImageView glass = new ImageView(owner);
+        glass.setImageDrawable(new Icons(Icons.SEARCH, Palette.TEXT));
+        field.addView(glass, new LinearLayout.LayoutParams(dp(18), dp(18)));
         search = new EditText(owner);
-        search.setHint("Часть названия в этой папке");
+        search.setHint("Найти файл или папку");
         search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.setSingleLine(true);
-        Ui.field(search);
+        Ui.plain(search);
+        search.setPadding(dp(10), dp(10), 0, dp(10));
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
             }
@@ -157,7 +143,29 @@ final class FilesBrowser {
                 }
             }
         });
-        box.addView(search, Ui.spaced(owner, -1, 10));
+        field.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        box.addView(field, Ui.spaced(owner, -1, 16));
+
+        LinearLayout place = Ui.row(owner);
+        back = new ImageView(owner);
+        back.setImageDrawable(new Icons(Icons.BACK, Palette.TEXT));
+        back.setPadding(0, dp(11), dp(16), dp(11));
+        back.setContentDescription("На уровень выше");
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                up();
+            }
+        });
+        place.addView(back, new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON)));
+        where = Ui.heading(owner, "", 17, 600);
+        where.setSingleLine(true);
+        where.setEllipsize(TextUtils.TruncateAt.START); // видно, где мы сейчас, а не откуда пришли
+        place.addView(where, new LinearLayout.LayoutParams(0, -2, 1));
+        details = Ui.text(owner, "", 13, Palette.MUTED, false);
+        details.setPadding(dp(10), 0, 0, 0);
+        place.addView(details);
+        place.setMinimumHeight(dp(36));
+        box.addView(place, Ui.spaced(owner, -1, 10));
         list = Ui.column(owner);
         box.addView(list);
         draw();
@@ -177,11 +185,10 @@ final class FilesBrowser {
 
     private void draw() {
         back.setVisibility(root < 0 ? View.GONE : View.VISIBLE);
-        search.setVisibility(root < 0 ? View.GONE : View.VISIBLE);
-        where.setText(root < 0 ? "Папки на компьютере" : rootName + (path.isEmpty() ? "" : " / "
-                + path.replace("/", " / ")));
-        details.setText(loading ? "Загружаю…" : !problem.isEmpty() || !loaded || root < 0 ? ""
-                : (query.isEmpty() ? "Всего: " : "Найдено: ") + total);
+        List<JSONObject> shown = visible();
+        where.setText(root < 0 ? "Папки" : rootName + (path.isEmpty() ? "" : " / " + path.replace("/", " / ")));
+        details.setText(loading ? "Загружаю…" : !problem.isEmpty() || !loaded ? ""
+                : root < 0 ? When.folders(shown.size()) : (query.isEmpty() ? "Всего: " : "Найдено: ") + total);
         list.removeAllViews();
         if (!problem.isEmpty()) {
             LinearLayout box = Ui.card(owner);
@@ -192,15 +199,19 @@ final class FilesBrowser {
                 }
             }), Ui.spaced(owner, -2, 12));
             list.addView(box, Ui.spaced(owner, -1, Ui.GAP));
-        } else if (loaded && !loading && entries.isEmpty()) {
+        } else if (loaded && !loading && shown.isEmpty()) {
             TextView nothing = Ui.text(owner, !query.isEmpty() ? "В этой папке ничего не найдено."
                     : root < 0 ? "В config.json на компьютере нет доступных папок."
                     : "Здесь нет файлов, которые можно получить на телефон.", 14, Palette.MUTED, false);
             nothing.setPadding(0, dp(20), 0, 0);
             list.addView(nothing);
         }
-        for (JSONObject entry : entries) {
-            list.addView(row(entry), Ui.spaced(owner, -1, 8));
+        for (int i = 0; i < shown.size(); i++) {
+            Ui.divide(list, i == 0);
+            list.addView(row(shown.get(i)), new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (!shown.isEmpty()) {
+            Ui.divide(list, true);
         }
         if (next >= 0 && problem.isEmpty()) {
             list.addView(Ui.pill(owner, loading ? "Загружаю…" : "Показать ещё (" + (total - entries.size()) + ")",
@@ -214,25 +225,36 @@ final class FilesBrowser {
         }
     }
 
+    /** Список самих папок короткий и уже получен: поиск по нему запроса не требует. */
+    private List<JSONObject> visible() {
+        if (root >= 0 || query.isEmpty()) {
+            return entries;
+        }
+        List<JSONObject> found = new ArrayList<JSONObject>();
+        for (JSONObject entry : entries) {
+            if (entry.optString("name").toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) {
+                found.add(entry);
+            }
+        }
+        return found;
+    }
+
     private View row(final JSONObject entry) {
         final boolean folder = entry.optBoolean("folder");
         final String name = entry.optString("name");
         final boolean sendable = entry.optBoolean("sendable");
         final boolean marked = !folder && selected.containsKey(join(path, name));
         LinearLayout row = Ui.row(owner);
-        row.setPadding(dp(14), dp(12), dp(14), dp(12));
-        GradientDrawable shape = Ui.stroked(owner, marked ? Palette.CARD_HI : Palette.CARD, 14);
-        if (marked) {
-            shape.setStroke(dp(2), Palette.ACCENT);
-        }
-        Ui.pressable(row, shape);
+        row.setMinimumHeight(dp(64));
+        row.setPadding(marked ? dp(8) : 0, dp(10), marked ? dp(8) : 0, dp(10));
+        Ui.pressable(row, new ColorDrawable(marked ? Palette.MARKED : 0));
         ImageView icon = new ImageView(owner);
         icon.setImageDrawable(new Icons(marked ? Icons.CHECK : folder ? Icons.FOLDER : Icons.FILE,
-                marked ? Palette.ACCENT : folder ? Palette.ACCENT_SOFT : Palette.MUTED));
+                Palette.TEXT));
         row.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout words = Ui.column(owner);
-        words.setPadding(dp(12), 0, dp(8), 0);
-        TextView title = Ui.text(owner, name, 15, Palette.TEXT, true);
+        words.setPadding(dp(14), 0, dp(8), 0);
+        TextView title = Ui.text(owner, name, folder ? 17 : 16, Palette.TEXT, true);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         words.addView(title);
@@ -245,10 +267,14 @@ final class FilesBrowser {
                 note = size(entry.optLong("size")) + " · " + note + (sendable ? "" : " · только на ПК");
             }
         }
-        words.addView(Ui.text(owner, note, 13, Palette.MUTED, false));
+        if (!note.isEmpty()) {
+            words.addView(Ui.text(owner, note, 13, Palette.MUTED, false));
+        }
         row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
         if (folder) {
-            row.addView(Ui.text(owner, "›", 22, Palette.MUTED, false));
+            ImageView arrow = new ImageView(owner);
+            arrow.setImageDrawable(new Icons(Icons.ARROW, Palette.TEXT));
+            row.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
         } else {
             row.setAlpha(sendable ? 1f : 0.55f);
             row.setContentDescription(name + ", " + note + (marked ? ", отмечен" : ""));
@@ -274,6 +300,16 @@ final class FilesBrowser {
         if (!loaded && !loading) {
             load(0);
         }
+    }
+
+    /** «Обновить список» в шапке. */
+    void refreshList() {
+        load(0);
+    }
+
+    /** Название первой папки; пусто, пока список не получен. */
+    String firstFolder() {
+        return firstFolder;
     }
 
     /** Связь вернулась: то, что не загрузилось, загружается снова. */
@@ -386,12 +422,15 @@ final class FilesBrowser {
             JSONObject item = found.optJSONObject(i);
             if (folder < 0) {
                 try {
-                    item.put("folder", true).put("hint", item.optString("folder"));
+                    item.put("hint", item.optString("folder")).put("folder", true);
                 } catch (org.json.JSONException ignored) {
                     continue;
                 }
             }
             entries.add(item);
+        }
+        if (folder < 0) {
+            firstFolder = entries.isEmpty() ? "" : entries.get(0).optString("name");
         }
         total = folder < 0 ? entries.size() : data.optInt("total");
         next = data.isNull("next") ? -1 : data.optInt("next", -1);
@@ -478,7 +517,7 @@ final class FilesBrowser {
             int color = Palette.MUTED;
             if (item.result != null) {
                 line = (item.saved ? "✓ " : "✗ ") + item.name + (item.result.isEmpty() ? "" : " — " + item.result);
-                color = item.saved ? Palette.GREEN : Palette.RED;
+                color = item.saved ? Palette.ONLINE_TEXT : Palette.DANGER_TEXT;
             } else if (downloading && i == current) {
                 line = "↓ " + item.name + " — " + (item.size == 0 ? 0 : item.got * 100 / item.size) + "%";
                 color = Palette.TEXT;

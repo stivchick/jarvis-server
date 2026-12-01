@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -27,8 +28,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -51,6 +54,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
@@ -108,17 +112,18 @@ public class MainActivity extends Activity {
     private LinearLayout nav;
     private final Icons[] navIcons = new Icons[4];
     private final TextView[] navLabels = new TextView[4];
-    private final View[] navBars = new View[4];
+    private final View[] navItems = new View[4];
     private int tab = HOME;
     private int backTab = HOME;
 
     // Главная
-    private TextView cpuValue;
-    private TextView memValue;
-    private TextView diskValue;
+    private final TextView[] loadValues = new TextView[3];
+    private final Gauge[] gauges = new Gauge[3];
     private View homeDot;
     private TextView homeOnline;
     private View metrics;
+    private View powerOn;
+    private View powerOff;
 
     // «Нет связи»: на главной, в файлах, чате и задачах
     private final List<OfflineCard> offline = new ArrayList<OfflineCard>();
@@ -134,6 +139,7 @@ public class MainActivity extends Activity {
     private EditText input;
     private View chatDot;
     private TextView chatOnline;
+    private TextView folderChip;
 
     // Файлы и задачи
     private FilesBrowser browser;
@@ -152,12 +158,9 @@ public class MainActivity extends Activity {
         if (state != null) {
             pendingFileId = state.getString("file");
         }
-        getWindow().setStatusBarColor(Palette.BG_TOP);
-        getWindow().setNavigationBarColor(Palette.NAV);
+        Backdrop.apply(this);
 
         LinearLayout root = column();
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {Palette.BG_TOP, Palette.BG}));
         FrameLayout holder = new FrameLayout(this);
         root.addView(holder, new LinearLayout.LayoutParams(-1, 0, 1));
         nav = buildNav();
@@ -319,7 +322,7 @@ public class MainActivity extends Activity {
         Wake.remember(prefs, data.optJSONArray("wake"));
         if (wakingUntil > 0 && System.currentTimeMillis() - wokenAt > 8000) {
             wakingUntil = 0;
-            Toast.makeText(this, "Компьютер включён, Джарвис на связи.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Компьютер включён, J.a.r.v.i.s. на связи.", Toast.LENGTH_LONG).show();
         }
         JSONObject reminders = data.optJSONObject("reminders");
         if (reminders != null) {
@@ -446,13 +449,11 @@ public class MainActivity extends Activity {
     }
 
     private ImageView silenceButton() {
-        ImageView button = iconButton(Icons.SILENCE, Palette.RED, new View.OnClickListener() {
+        return Ui.iconButton(this, Icons.SILENCE, Palette.DANGER, "Стоп озвучка", new View.OnClickListener() {
             public void onClick(View v) {
                 stopSpeech();
             }
         });
-        button.setContentDescription("Стоп озвучка");
-        return button;
     }
 
     private JSONArray currentMessages() {
@@ -500,7 +501,7 @@ public class MainActivity extends Activity {
             int limit = latest.optInt("max_chats", 3);
             if (chats.length() >= limit && !Chats.contains(chats, chatId())) {
                 feed.addView(text("Хранится " + limit + " чатов: с первым сообщением нового самый давний удалится.",
-                        13, Palette.AMBER, false), spaced(-1, 4));
+                        13, Palette.DANGER_TEXT, false), spaced(-1, 4));
             }
         }
         for (final JSONObject chat : old) {
@@ -508,7 +509,7 @@ public class MainActivity extends Activity {
             final String title = chat.optString("title");
             LinearLayout row = row();
             row.setPadding(dp(14), dp(6), dp(4), dp(6));
-            pressable(row, stroked(Palette.CARD, 14));
+            pressable(row, Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
             LinearLayout words = column();
             TextView name = text(title, 15, Palette.TEXT, true);
             name.setSingleLine(true);
@@ -517,7 +518,7 @@ public class MainActivity extends Activity {
             words.addView(text(new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US)
                     .format(new Date((long) (chat.optDouble("updated") * 1000))), 12, Palette.MUTED, false));
             row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-            ImageView remove = iconButton(Icons.TRASH, Palette.MUTED, new View.OnClickListener() {
+            ImageView remove = iconButton(Icons.TRASH, Palette.MUTED, "", new View.OnClickListener() {
                 public void onClick(View v) {
                     askDelete(id, title);
                 }
@@ -583,13 +584,18 @@ public class MainActivity extends Activity {
         feed.removeAllViews();
         still = empty; // иначе список прежних чатов открывался бы с конца
         if (empty && errors.isEmpty()) {
-            bubble("Привет! Я — Джарвис. Чем могу помочь?", false, Palette.BOT_BUBBLE);
+            bubble("Привет! Я — J.a.r.v.i.s. Чем могу помочь?", false, 0);
         }
         for (int i = 0; messages != null && i < messages.length(); i++) {
             JSONObject message = messages.optJSONObject(i);
             boolean mine = message.optString("role").equals("user");
             String words = message.optString("text");
-            bubble(mine ? words : Markup.render(words, dp(14)), mine, mine ? Palette.USER_BUBBLE : Palette.BOT_BUBBLE);
+            bubble(mine ? words : Markup.render(words, dp(14)), mine, mine ? Palette.ACCENT : 0);
+            int[] load = mine ? null : Load.parse(words);
+            if (load != null) {
+                int room = getResources().getDisplayMetrics().widthPixels - dp(2 * Ui.SIDE);
+                feed.addView(loadCard(load), spaced(Math.min(dp(300), room), 8));
+            }
             JSONArray confirm = message.optJSONArray("confirm");
             for (int j = 0; confirm != null && j < confirm.length(); j++) {
                 askConfirm(confirm.optJSONObject(j));
@@ -649,9 +655,12 @@ public class MainActivity extends Activity {
     // ---------- главная: нагрузка ПК и связь ----------
 
     private void drawSystem(JSONObject system) {
-        cpuValue.setText(percent(system == null ? -1 : system.optDouble("cpu_percent", -1)));
-        memValue.setText(percent(system == null ? -1 : system.optDouble("ram_percent", -1)));
-        diskValue.setText(percent(system == null ? -1 : system.optDouble("disk_percent", -1)));
+        String[] names = {"cpu_percent", "ram_percent", "disk_percent"};
+        for (int i = 0; i < names.length; i++) {
+            double value = system == null ? -1 : system.optDouble(names[i], -1);
+            loadValues[i].setText(percent(value));
+            gauges[i].set(value);
+        }
     }
 
     private static String percent(double value) {
@@ -663,14 +672,18 @@ public class MainActivity extends Activity {
         boolean connected = online != null && online;
         boolean lost = online != null && !online;
         boolean waking = System.currentTimeMillis() < wakingUntil;
-        int color = connected ? Palette.GREEN : lost && !waking ? Palette.RED : Palette.MUTED;
-        homeDot.setBackground(oval(color));
-        chatDot.setBackground(oval(connected ? Palette.GREEN : Palette.MUTED));
+        int color = connected ? Palette.ONLINE_TEXT : Palette.MUTED;
+        int dot = connected ? Palette.ONLINE : Palette.MUTED;
+        String words = online == null ? "Подключение…" : connected ? "Компьютер в сети"
+                : waking ? "Компьютер включается…" : "Компьютер не в сети";
+        homeDot.setBackgroundColor(dot);
+        chatDot.setBackgroundColor(dot);
         homeOnline.setTextColor(color);
-        homeOnline.setText(online == null ? "Подключение…"
-                : connected ? "ПК в сети" : waking ? "ПК включается…" : "Нет связи с ПК");
-        chatOnline.setText(online == null ? "Подключение…" : connected ? "Онлайн" : "Нет связи с ПК");
-        chatOnline.setTextColor(connected ? Palette.GREEN : Palette.MUTED);
+        homeOnline.setText(words);
+        chatOnline.setTextColor(color);
+        chatOnline.setText(words);
+        powerOn.setVisibility(lost ? View.VISIBLE : View.GONE);
+        powerOff.setVisibility(lost ? View.GONE : View.VISIBLE);
         metrics.setVisibility(lost ? View.GONE : View.VISIBLE);
         if (!connected) {
             drawSystem(null);
@@ -775,7 +788,7 @@ public class MainActivity extends Activity {
             if (listed) {
                 note += " · " + file.optString("folder") + (sendable ? "" : " · только на ПК");
             }
-            LinearLayout item = listItem(Icons.FILE, Palette.ACCENT_SOFT, file.optString("name"), note);
+            LinearLayout item = listItem(Icons.FILE, file.optString("name"), note);
             if (sendable) {
                 item.addView(pill("Сохранить", true, new View.OnClickListener() {
                     public void onClick(View v) {
@@ -862,52 +875,162 @@ public class MainActivity extends Activity {
         JSONObject reminders = latest == null ? null : latest.optJSONObject("reminders");
         JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
         JSONArray upcoming = reminders == null ? null : reminders.optJSONArray("upcoming");
-        String signature = (latest == null) + "" + due + upcoming;
+        String today = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date()); // в полночь надписи сменятся
+        String signature = (latest == null) + today + due + upcoming;
         if (signature.equals(tasksShown)) {
             return;
         }
         tasksShown = signature;
         tasksList.removeAllViews();
-        boolean any = false;
+        List<JSONObject> planned = new ArrayList<JSONObject>();
         Set<Integer> listed = new HashSet<Integer>(); // серии, у которых ближайший раз уже показан
-        for (int i = 0; due != null && i < due.length(); i++) {
-            final JSONObject item = due.optJSONObject(i);
-            LinearLayout row = listItem(Icons.CHECK, Palette.GREEN, item.optString("text"),
-                    "Пора · " + item.optString("due") + repeatTitle(item, " · "));
-            row.addView(pill("Готово", true, new View.OnClickListener() {
-                public void onClick(View v) {
-                    done(item.optInt("id"));
-                }
-            }));
-            tasksList.addView(row, spaced(-1, 10));
-            any = true;
-        }
         for (int i = 0; upcoming != null && i < upcoming.length(); i++) {
-            final JSONObject item = upcoming.optJSONObject(i);
+            JSONObject item = upcoming.optJSONObject(i);
             // Повторы, заведённые вперёд, нужны будильникам; в списке серия стоит одной строкой.
             int series = item.optInt("series");
-            if (series != 0 && !listed.add(series)) {
-                continue;
+            if (series == 0 || listed.add(series)) {
+                planned.add(item);
             }
-            LinearLayout row = listItem(Icons.CHECK, Palette.ACCENT_SOFT, item.optString("text"),
-                    item.optString("due") + repeatTitle(item, " · "));
-            row.addView(pill("Отменить", false, new View.OnClickListener() {
-                public void onClick(View v) {
-                    cancelReminder(item);
-                }
-            }));
-            tasksList.addView(row, spaced(-1, 10));
-            any = true;
         }
-        if (!any && latest != null) {
-            tasksList.addView(empty(Icons.CHECK, "Напоминаний нет",
-                    "Скажите Джарвису, например: «Напомни завтра в 9 проверить почту».",
-                    "Новое напоминание", new View.OnClickListener() {
+        int waiting = due == null ? 0 : due.length();
+        if (!planned.isEmpty()) {
+            tasksList.addView(nextTask(planned.get(0)), spaced(-1, 18)); // сервер присылает по порядку
+        }
+        if (waiting + planned.size() > 0) {
+            tasksList.addView(Ui.heading(this, "Расписание", 17, 600), spaced(-1, 18));
+            LinearLayout rows = column();
+            for (int i = 0; i < waiting + planned.size(); i++) {
+                Ui.divide(rows, i == 0);
+                rows.addView(i < waiting ? taskRow(due.optJSONObject(i), true)
+                        : taskRow(planned.get(i - waiting), false));
+            }
+            Ui.divide(rows, true);
+            tasksList.addView(rows, spaced(-1, 6));
+        } else if (latest != null) {
+            tasksList.addView(empty(Icons.TASKS, "Напоминаний нет",
+                    "Скажите Jarvis, например: «Напомни завтра в 9 проверить почту».",
+                    "Написать в чат", new View.OnClickListener() {
                         public void onClick(View v) {
                             remind();
                         }
-                    }), spaced(-1, 12));
+                    }), spaced(-1, 18));
         }
+    }
+
+    /** {время, день}; у сервера без отметки времени — его собственная надпись. */
+    private static String[] moment(JSONObject item) {
+        long at = (long) item.optDouble("at", 0);
+        return at <= 0 ? new String[] {item.optString("due"), ""}
+                : new String[] {When.time(at, TimeZone.getDefault()),
+                        When.day(at, System.currentTimeMillis(), TimeZone.getDefault())};
+    }
+
+    /** Карточка «Следующая»: что, когда, «Изменить время» и «Отменить задачу». */
+    private View nextTask(final JSONObject item) {
+        LinearLayout card = column();
+        card.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 2));
+        LinearLayout top = new LinearLayout(this);
+        LinearLayout words = column();
+        words.setPadding(dp(14), dp(14), dp(14), dp(14));
+        words.addView(text("Следующая", 13, Palette.MUTED, true));
+        TextView name = Ui.heading(this, item.optString("text"), 20, 600);
+        name.setMaxLines(4);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(name, spaced(-1, 4));
+        String repeat = repeatTitle(item, "");
+        if (!repeat.isEmpty()) {
+            words.addView(text(repeat, 13, Palette.MUTED, false), spaced(-1, 4));
+        }
+        top.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(dp(2), -1));
+        LinearLayout when = column();
+        when.setGravity(Gravity.CENTER);
+        when.setPadding(dp(16), dp(10), dp(16), dp(10));
+        String[] moment = moment(item);
+        when.addView(Ui.heading(this, moment[0], moment[1].isEmpty() ? 14 : 24, 700),
+                new LinearLayout.LayoutParams(-2, -2));
+        if (!moment[1].isEmpty()) {
+            when.addView(text(moment[1], 12, Palette.MUTED, true), new LinearLayout.LayoutParams(-2, -2));
+        }
+        top.addView(when, new LinearLayout.LayoutParams(-2, -1));
+        card.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        Ui.divide(card, true);
+        int tall = Ui.fontScale(this) > 1 ? Math.round(dp(62) * Ui.fontScale(this)) : dp(46); // крупно — две строки
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.addView(flat("Изменить время", Palette.TEXT, new View.OnClickListener() {
+            public void onClick(View v) {
+                compose("Перенеси напоминание «" + item.optString("text") + "» на ", true);
+            }
+        }), new LinearLayout.LayoutParams(0, tall, 1));
+        buttons.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(dp(1), tall));
+        buttons.addView(flat("Отменить задачу", Palette.DANGER_TEXT, new View.OnClickListener() {
+            public void onClick(View v) {
+                cancelReminder(item);
+            }
+        }), new LinearLayout.LayoutParams(0, tall, 1));
+        card.addView(buttons);
+        return card;
+    }
+
+    private TextView flat(String label, int color, View.OnClickListener listener) {
+        TextView view = text(label, 14, color, true);
+        view.setGravity(Gravity.CENTER);
+        pressable(view, new ColorDrawable(0)); // прозрачный слой, чтобы нажатие было видно
+        view.setOnClickListener(listener);
+        return view;
+    }
+
+    /** Узкий экран или крупный шрифт: в строку всё не поместится. */
+    private boolean tight() {
+        return getResources().getConfiguration().screenWidthDp / Ui.fontScale(this) < 350;
+    }
+
+    /** Строка расписания. Наступившая отмечается сразу, будущая — после вопроса об отмене. */
+    private View taskRow(final JSONObject item, final boolean waiting) {
+        LinearLayout row = row();
+        row.setMinimumHeight(dp(58));
+        row.setPadding(0, dp(8), 0, dp(8));
+        final CheckBox box = new CheckBox(this);
+        box.setClickable(false);
+        box.setFocusable(false);
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.setButtonTintList(ColorStateList.valueOf(Palette.INK));
+        row.addView(box, new LinearLayout.LayoutParams(dp(38), -2));
+        LinearLayout words = column();
+        TextView name = text(item.optString("text"), 15, Palette.TEXT, true);
+        name.setMaxLines(3);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(name);
+        String repeat = repeatTitle(item, "");
+        if (!repeat.isEmpty()) {
+            words.addView(text(repeat, 13, Palette.MUTED, false));
+        }
+        row.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        String[] moment = moment(item);
+        String time = (moment[1] + " " + moment[0]).trim();
+        TextView when = Ui.heading(this, waiting ? "Пора" : tight() ? time.replace(" ", "\n") : time, 14, 600);
+        when.setGravity(Gravity.END);
+        when.setPadding(dp(10), 0, 0, 0);
+        if (waiting) {
+            when.setTextColor(Palette.ONLINE_TEXT);
+        }
+        row.addView(when);
+        row.setContentDescription(item.optString("text") + ", " + (waiting ? "пора, " : "") + time
+                + repeatTitle(item, ", ") + (waiting ? ". Нажмите, чтобы отметить" : ". Нажмите, чтобы отменить"));
+        row.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (!waiting) {
+                    cancelReminder(item);
+                } else if (busy || recorder != null) {
+                    notice("Сначала дождитесь ответа.");
+                } else {
+                    box.setChecked(true);
+                    tasksShown = ""; // не получится — следующая сверка с компьютером вернёт строку как была
+                    done(item.optInt("id"));
+                }
+            }
+        });
+        return row;
     }
 
     /** «каждый день» и т. п. с разделителем впереди; пусто для разового и от сервера прежней версии. */
@@ -935,9 +1058,17 @@ public class MainActivity extends Activity {
 
     /** Открывает чат с началом фразы для напоминания. */
     private void remind() {
+        compose("Напомни мне ", false);
+    }
+
+    /** Открывает чат с готовым началом фразы; отправляет её только сам пользователь. Набранное не теряется. */
+    private void compose(String words, boolean replace) {
         show(CHAT);
-        if (input.getText().length() == 0) {
-            input.setText("Напомни мне ");
+        String typed = input.getText().toString();
+        if (typed.trim().isEmpty() || (replace && typed.startsWith("Перенеси напоминание «"))) {
+            input.setText(words);
+        } else if (replace) {
+            notice("В чате уже набрано сообщение. Отправьте или сотрите его.");
         }
         input.setSelection(input.getText().length());
         input.requestFocus();
@@ -987,7 +1118,7 @@ public class MainActivity extends Activity {
         }
         startedAt = System.currentTimeMillis();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        mic.setImageDrawable(new Icons(Icons.STOP, Palette.RED));
+        mic.setImageDrawable(new Icons(Icons.STOP, Palette.DANGER));
         enable(sendButton, false);
         setStatus("Идёт запись... нажмите ■, чтобы отправить");
     }
@@ -1132,7 +1263,7 @@ public class MainActivity extends Activity {
         if (shownNow == null || shownNow.length() == 0) {
             feed.removeAllViews(); // список прежних чатов не должен остаться между репликами
         }
-        bubble(text, true, Palette.USER_BUBBLE);
+        bubble(text, true, Palette.ACCENT);
         shown = "";
         request("Ассистент думает...", new Job() {
             public Api.Reply call(Api api) throws Exception {
@@ -1263,9 +1394,12 @@ public class MainActivity extends Activity {
         tab = page;
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == page ? View.VISIBLE : View.GONE);
-            navIcons[i].setColor(i == page ? Palette.ACCENT : Palette.MUTED);
-            navLabels[i].setTextColor(i == page ? Palette.ACCENT : Palette.MUTED);
-            navBars[i].setVisibility(i == page ? View.VISIBLE : View.INVISIBLE);
+            navIcons[i].setColor(i == page ? Palette.ON_ACCENT : Palette.TEXT);
+            navLabels[i].setTextColor(i == page ? Palette.ON_ACCENT : Palette.TEXT);
+            navLabels[i].setTypeface(Fonts.plex(this, i == page ? 600 : 500));
+            navItems[i].setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE),
+                    rounded(i == page ? Palette.ACCENT : 0, Ui.RADIUS), rounded(Palette.INK, Ui.RADIUS)));
+            navItems[i].setSelected(i == page);
         }
         if (changed) {
             Ui.appear(pages[page]);
@@ -1275,6 +1409,7 @@ public class MainActivity extends Activity {
         }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
+            drawFolderChip();
             if (currentMessages() != null && currentMessages().length() > 0) {
                 scrollDown();
             }
@@ -1299,122 +1434,149 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildNav() {
-        LinearLayout bar = new LinearLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Palette.NAV);
-        bar.setBackground(bg);
-        bar.setPadding(0, dp(1), 0, dp(4));
-        String[] titles = {"Главная", "Файлы", "Чат", "Задачи"};
-        int[] kinds = {Icons.HOME, Icons.FOLDER, Icons.CHAT, Icons.CHECK};
         LinearLayout column = column();
-        View line = new View(this);
-        line.setBackgroundColor(Palette.STROKE);
+        column.setBackgroundColor(Palette.GLASS);
+        column.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(dp(10), dp(8), dp(10), dp(14));
+        String[] titles = {"Главная", "Файлы", "Чат", "Задачи"};
+        int[] kinds = {Icons.HOME, Icons.FOLDER, Icons.CHAT, Icons.TASKS};
         for (int i = 0; i < titles.length; i++) {
             final int page = i;
             LinearLayout item = column();
             item.setGravity(Gravity.CENTER_HORIZONTAL);
-            item.setPadding(0, dp(8), 0, dp(4));
-            item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), null, null));
-            navIcons[i] = new Icons(kinds[i], Palette.MUTED);
+            item.setPadding(0, dp(9), 0, dp(10));
+            navIcons[i] = new Icons(kinds[i], Palette.TEXT);
             ImageView image = new ImageView(this);
             image.setImageDrawable(navIcons[i]);
-            item.addView(image, new LinearLayout.LayoutParams(dp(24), dp(24)));
-            navLabels[i] = text(titles[i], 11, Palette.MUTED, false);
-            navLabels[i].setPadding(0, dp(3), 0, dp(4));
+            item.addView(image, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            navLabels[i] = text(titles[i], 12, Palette.TEXT, true);
+            navLabels[i].setPadding(0, dp(4), 0, 0);
             navLabels[i].setGravity(Gravity.CENTER); // подпись во всю ширину кнопки, текст — под значком
             navLabels[i].setSingleLine(true);
             item.addView(navLabels[i], new LinearLayout.LayoutParams(-1, -2));
-            navBars[i] = new View(this);
-            navBars[i].setBackground(rounded(Palette.ACCENT, 2));
-            item.addView(navBars[i], new LinearLayout.LayoutParams(dp(30), dp(3)));
+            item.setContentDescription(titles[i]);
             item.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     show(page);
                 }
             });
-            bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+            navItems[i] = item;
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+            params.leftMargin = i == 0 ? 0 : dp(6);
+            bar.addView(item, params);
         }
-        column.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
         column.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         return column;
     }
 
     private View buildHome() {
         LinearLayout box = column();
-        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(16));
+        box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(16));
 
-        LinearLayout header = row();
         LinearLayout name = column();
-        name.addView(text("Джарвис", 24, Palette.TEXT, true));
+        name.addView(Ui.title(this, "J.a.r.v.i.s.", 34), Ui.titleParams(this));
         LinearLayout state = row();
         homeDot = new View(this);
         state.addView(homeDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
-        homeOnline = text("", 14, Palette.MUTED, false);
-        homeOnline.setPadding(dp(6), 0, 0, 0);
+        homeOnline = text("", 13, Palette.MUTED, true);
+        homeOnline.setPadding(dp(7), 0, 0, 0);
         state.addView(homeOnline);
-        name.addView(state);
-        header.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        ImageView gear = iconButton(Icons.GEAR, Palette.MUTED, new View.OnClickListener() {
-            public void onClick(View v) {
-                settings();
-            }
-        });
-        gear.setContentDescription("Настройки");
-        header.addView(gear, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        box.addView(header);
+        name.addView(state, spaced(-1, 4));
+        box.addView(Ui.header(this, name, silenceButton(),
+                Ui.iconButton(this, Icons.GEAR, Palette.TEXT, "Настройки", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        settings();
+                    }
+                })));
 
-        View talk = talkButton();
-        box.addView(talk, new LinearLayout.LayoutParams(-1, 0, 1)); // свободное место — вокруг кнопки
-
-        LinearLayout load = Ui.card(this);
-        load.setOrientation(LinearLayout.HORIZONTAL);
-        cpuValue = metric(load, "CPU");
-        memValue = metric(load, "Память");
-        diskValue = metric(load, "Диск");
-        metrics = load;
-        box.addView(load, spaced(-1, Ui.GAP));
-        box.addView(offlineCard(false), spaced(-1, Ui.GAP));
-
-        LinearLayout actions = row();
-        actions.addView(action(Icons.POWER, Palette.GREEN, "Включить ПК", new View.OnClickListener() {
-            public void onClick(View v) {
-                wake();
-            }
-        }), cell(0));
-        actions.addView(action(Icons.POWER, Palette.RED, "Выключить ПК", new View.OnClickListener() {
-            public void onClick(View v) {
-                askShutdown();
-            }
-        }), cell(8));
-        actions.addView(action(Icons.MONITOR, Palette.ACCENT_SOFT, "Экран ПК", new View.OnClickListener() {
-            public void onClick(View v) {
-                askMonitors();
-            }
-        }), cell(8));
-        box.addView(actions, spaced(-1, Ui.GAP));
-        return scrolling(box);
-    }
-
-    /** Большая кнопка Джарвиса: открывает разговор голосом. */
-    private View talkButton() {
-        LinearLayout box = column();
-        box.setGravity(Gravity.CENTER);
-        box.setMinimumHeight(dp(270));
-        Orb orb = new Orb(this);
-        orb.setContentDescription("Поговорить с Джарвисом");
-        View.OnClickListener start = new View.OnClickListener() {
+        Emblem emblem = new Emblem(this);
+        emblem.setContentDescription("Говорить с Jarvis");
+        emblem.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 talk();
             }
-        };
-        orb.setOnClickListener(start);
-        box.addView(orb, new LinearLayout.LayoutParams(dp(220), dp(220)));
-        TextView label = text("Поговорить", 17, Palette.TEXT, true);
-        label.setOnClickListener(start);
-        box.addView(label, new LinearLayout.LayoutParams(-2, -2));
-        box.addView(text("Нажмите и говорите", 14, Palette.MUTED, false), new LinearLayout.LayoutParams(-2, -2));
-        return box;
+        });
+        box.addView(emblem, new LinearLayout.LayoutParams(-1, dp(290)));
+
+        LinearLayout load = column();
+        load.addView(Ui.heading(this, "Нагрузка", 17, 600));
+        View gap = new View(this);
+        load.addView(gap, new LinearLayout.LayoutParams(1, dp(6)));
+        String[] names = {"Процессор", "Память", "Диск"};
+        int[] colors = {Palette.CPU, Palette.RAM, Palette.DISK};
+        for (int i = 0; i < names.length; i++) {
+            Ui.divide(load, i == 0);
+            loadRow(load, i, names[i], colors[i]);
+        }
+        Ui.divide(load, true);
+        metrics = load;
+        box.addView(load, spaced(-1, 8));
+        box.addView(offlineCard(false), spaced(-1, 8));
+
+        LinearLayout actions = row();
+        actions.addView(Ui.button(this, Icons.MONITOR, "Экран ПК", true, Palette.ON_ACCENT, 0,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        askMonitors();
+                    }
+                }), cell(0));
+        powerOff = Ui.button(this, Icons.POWER, "Выключить ПК", false, Palette.DANGER_TEXT, Palette.DANGER,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        askShutdown();
+                    }
+                });
+        actions.addView(powerOff, cell(10));
+        powerOn = Ui.button(this, Icons.POWER, "Включить ПК", false, Palette.ONLINE_TEXT, Palette.DISK,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        wake();
+                    }
+                });
+        actions.addView(powerOn, cell(10));
+        box.addView(actions, spaced(-1, 18));
+        return scrolling(box);
+    }
+
+    private void loadRow(LinearLayout parent, int index, String label, int color) {
+        LinearLayout row = row();
+        row.setMinimumHeight(dp(38));
+        TextView name = text(label, 14, Palette.MUTED, false);
+        name.setTypeface(Fonts.plex(this, 500));
+        row.addView(name, new LinearLayout.LayoutParams(Math.round(dp(92) * Ui.fontScale(this)), -2));
+        gauges[index] = new Gauge(this, color);
+        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(0, dp(10), 1);
+        bar.leftMargin = dp(12);
+        bar.rightMargin = dp(12);
+        row.addView(gauges[index], bar);
+        loadValues[index] = Ui.heading(this, "—", 16, 600);
+        loadValues[index].setGravity(Gravity.END);
+        row.addView(loadValues[index],
+                new LinearLayout.LayoutParams(Math.round(dp(48) * Ui.fontScale(this)), -2));
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** Нагрузка карточкой под ответом, в котором названы все три цифры. */
+    private View loadCard(int[] values) {
+        LinearLayout card = column();
+        card.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+        String[] names = {"Процессор", "Память", "Диск"};
+        int[] colors = {Palette.CPU, Palette.RAM, Palette.DISK_TEXT};
+        for (int i = 0; i < names.length; i++) {
+            if (i > 0) {
+                Ui.divide(card, false);
+            }
+            LinearLayout row = row();
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
+            row.addView(text(names[i], 14, Palette.MUTED, false), new LinearLayout.LayoutParams(0, -2, 1));
+            TextView value = Ui.heading(this, values[i] + "%", 14, 600);
+            value.setTextColor(colors[i]);
+            value.setGravity(Gravity.END);
+            row.addView(value);
+            card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        return card;
     }
 
     private void talk() {
@@ -1433,22 +1595,6 @@ public class MainActivity extends Activity {
         VoiceActivity.open = true; // уже сейчас: запоздавший ответ или напоминание не должны заговорить
         startActivity(new Intent(this, VoiceActivity.class));
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
-    }
-
-    /** Действие с компьютером: значок и подпись. */
-    private View action(int kind, int color, String label, View.OnClickListener listener) {
-        LinearLayout tile = column();
-        tile.setGravity(Gravity.CENTER);
-        tile.setMinimumHeight(dp(84));
-        tile.setPadding(dp(6), dp(14), dp(6), dp(12));
-        pressable(tile, stroked(Palette.CARD, Ui.CARD_RADIUS));
-        tile.addView(icon(kind, color), new LinearLayout.LayoutParams(dp(28), dp(28)));
-        TextView words = text(label, 13, Palette.TEXT, true);
-        words.setGravity(Gravity.CENTER);
-        words.setPadding(0, dp(8), 0, 0);
-        tile.addView(words, new LinearLayout.LayoutParams(-1, -2));
-        tile.setOnClickListener(listener);
-        return tile;
     }
 
     // ---------- питание ПК ----------
@@ -1480,7 +1626,7 @@ public class MainActivity extends Activity {
                 .setTitle("Выключить компьютер?")
                 .setMessage("Все программы закроются принудительно, несохранённое пропадёт.")
                 .setNegativeButton("Нет", null)
-                .setPositiveButton("Выключить", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Да, выключить", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
                         power("shutdown");
                     }
@@ -1659,7 +1805,7 @@ public class MainActivity extends Activity {
 
     private View screenshotItem() {
         LinearLayout item = column();
-        LinearLayout row = listItem(Icons.MONITOR, Palette.ACCENT_SOFT, screenshotName, size(screenshot.length));
+        LinearLayout row = listItem(Icons.MONITOR, screenshotName, size(screenshot.length));
         item.addView(row);
         LinearLayout buttons = row();
         buttons.addView(pill("Открыть", false, new View.OnClickListener() {
@@ -1765,43 +1911,43 @@ public class MainActivity extends Activity {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
 
-    private TextView metric(LinearLayout parent, String label) {
-        LinearLayout column = column();
-        TextView value = text("—", 19, Palette.TEXT, true);
-        value.setGravity(Gravity.CENTER);
-        column.addView(value, new LinearLayout.LayoutParams(-1, -2));
-        TextView name = text(label, 13, Palette.MUTED, false);
-        name.setGravity(Gravity.CENTER);
-        column.addView(name, new LinearLayout.LayoutParams(-1, -2));
-        parent.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
-        return value;
-    }
-
     /** «Проводник» по папкам компьютера и «Недавние»: отправленное, скачанное и снимок экрана. */
     private View buildFiles() {
         LinearLayout page = column();
         LinearLayout top = column();
-        top.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), 0);
-        LinearLayout head = row();
-        head.addView(Ui.pageTitle(this, "Файлы", "Файлы на компьютере под рукой"),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        top.addView(head);
+        top.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), 0);
+        top.addView(Ui.header(this, "Файлы", "Папки компьютера, к которым открыт доступ", silenceButton(),
+                Ui.iconButton(this, Icons.REFRESH, Palette.TEXT, "Обновить список", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (exploring && !prefs.getString("key", "").isEmpty()) {
+                            browser.refreshList();
+                        }
+                        sync();
+                    }
+                })));
         top.addView(offlineCard(false), spaced(-1, Ui.GAP));
         LinearLayout switcher = row();
+        switcher.setBackground(Ui.glass(this));
+        int edge = Math.max(1, dp(1));
+        switcher.setPadding(edge, edge, edge, edge); // рамка остаётся видна вокруг заливки
+        switcher.setClipToOutline(true);
         String[] titles = {"Проводник", "Недавние"};
         for (int i = 0; i < titles.length; i++) {
             final boolean first = i == 0;
-            sections[i] = pill(titles[i], first, new View.OnClickListener() {
+            if (!first) {
+                switcher.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(dp(1), dp(44)));
+            }
+            sections[i] = text(titles[i], 15, Palette.TEXT, true);
+            sections[i].setGravity(Gravity.CENTER);
+            sections[i].setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     section(first);
                 }
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            params.leftMargin = first ? 0 : dp(8);
-            switcher.addView(sections[i], params);
+            switcher.addView(sections[i], new LinearLayout.LayoutParams(0, dp(44), 1));
         }
-        top.addView(switcher, spaced(-1, Ui.GAP));
+        paintSections();
+        top.addView(switcher, spaced(-1, 16));
         page.addView(top);
 
         FrameLayout holder = new FrameLayout(this);
@@ -1815,7 +1961,7 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 addFile();
             }
-        }), spaced(-1, Ui.GAP));
+        }), spaced(-1, 16));
         filesList = column();
         box.addView(filesList, spaced(-1, 2));
         recent = scrolling(box);
@@ -1826,9 +1972,25 @@ public class MainActivity extends Activity {
         LinearLayout bottom = column();
         bottom.setPadding(dp(12), 0, dp(12), 0);
         browserPanel = browser.panel();
-        bottom.addView(browserPanel, spaced(-1, 4));
+        LinearLayout.LayoutParams below = spaced(-1, 4);
+        below.bottomMargin = dp(8);
+        bottom.addView(browserPanel, below);
         page.addView(bottom);
         return page;
+    }
+
+    private void paintSections() {
+        for (int i = 0; i < sections.length; i++) {
+            boolean on = (i == 0) == exploring;
+            float r = dp(Ui.RADIUS) - dp(1);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(on ? Palette.ACCENT : 0);
+            shape.setCornerRadii(i == 0 ? new float[] {r, r, 0, 0, 0, 0, r, r} : new float[] {0, 0, r, r, r, r, 0, 0});
+            pressable(sections[i], shape);
+            sections[i].setTextColor(on ? Palette.ON_ACCENT : Palette.TEXT);
+            sections[i].setTypeface(Fonts.plex(this, on ? 600 : 500));
+            sections[i].setSelected(on);
+        }
     }
 
     private void section(boolean explore) {
@@ -1839,13 +2001,7 @@ public class MainActivity extends Activity {
         explorer.setVisibility(explore ? View.VISIBLE : View.GONE);
         recent.setVisibility(explore ? View.GONE : View.VISIBLE);
         Ui.appear(explore ? explorer : recent);
-        for (int i = 0; i < sections.length; i++) {
-            GradientDrawable shape = rounded((i == 0) == explore ? Palette.ACCENT : Palette.CARD_HI, 20);
-            if ((i == 0) != explore) {
-                shape.setStroke(dp(1), Palette.STROKE);
-            }
-            pressable(sections[i], shape);
-        }
+        paintSections();
         if (explore && !prefs.getString("key", "").isEmpty()) {
             browser.open();
         }
@@ -1853,23 +2009,17 @@ public class MainActivity extends Activity {
 
     private View buildTasks() {
         LinearLayout box = column();
-        box.setPadding(dp(Ui.SIDE), dp(14), dp(Ui.SIDE), dp(24));
-        LinearLayout head = row();
-        head.addView(Ui.pageTitle(this, "Задачи", "Напоминания с компьютера"),
-                new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        ImageView plus = iconButton(Icons.PLUS, Palette.TEXT, new View.OnClickListener() {
-            public void onClick(View v) {
-                remind();
-            }
-        });
-        plus.setBackground(oval(Palette.ACCENT));
-        plus.setContentDescription("Новое напоминание");
-        head.addView(plus, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        box.addView(head);
+        box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
+        box.addView(Ui.header(this, "Задачи", "Что Jarvis напомнит по расписанию", silenceButton()));
         box.addView(offlineCard(false), spaced(-1, Ui.GAP));
         tasksList = column();
-        box.addView(tasksList, spaced(-1, 2));
+        box.addView(tasksList);
+        box.addView(Ui.button(this, Icons.MIC, "Добавить голосом", true, Palette.ON_ACCENT, 0,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        talk();
+                    }
+                }), spaced(-1, 18));
         return scrolling(box);
     }
 
@@ -1877,34 +2027,45 @@ public class MainActivity extends Activity {
         LinearLayout page = column();
 
         LinearLayout head = row();
-        head.setPadding(dp(6), dp(8), dp(6), dp(8));
-        head.addView(iconButton(Icons.BACK, Palette.TEXT, new View.OnClickListener() {
+        head.setPadding(0, dp(24), 0, dp(12));
+        head.addView(iconButton(Icons.BACK, Palette.TEXT, "Назад", new View.OnClickListener() {
             public void onClick(View v) {
                 onBackPressed();
             }
-        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        head.addView(avatar(), new LinearLayout.LayoutParams(dp(42), dp(42)));
+        }), new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON)));
+        ImageView face = new ImageView(this);
+        face.setImageDrawable(new Badge(this));
+        LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(dp(42), dp(42));
+        badge.leftMargin = dp(4);
+        face.setVisibility(tight() ? View.GONE : View.VISIBLE);
+        head.addView(face, badge);
         LinearLayout who = column();
-        who.setPadding(dp(10), 0, 0, 0);
-        who.addView(text("Чат с Джарвисом", 17, Palette.TEXT, true));
+        who.setPadding(dp(10), 0, dp(8), 0);
+        who.addView(Ui.title(this, "J.a.r.v.i.s.", 20));
         LinearLayout line = row();
         chatDot = new View(this);
         line.addView(chatDot, new LinearLayout.LayoutParams(dp(7), dp(7)));
-        chatOnline = text("", 12, Palette.MUTED, false);
-        chatOnline.setPadding(dp(5), 0, 0, 0);
+        chatOnline = text("", 12, Palette.MUTED, true);
+        chatOnline.setPadding(dp(6), 0, 0, 0);
+        chatOnline.setMaxLines(2);
+        chatOnline.setEllipsize(TextUtils.TruncateAt.END);
         line.addView(chatOnline);
-        who.addView(line);
+        who.addView(line, spaced(-1, 2));
         head.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        head.addView(iconButton(Icons.MORE, Palette.TEXT, new View.OnClickListener() {
-            public void onClick(View v) {
-                showChats();
-            }
-        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
-        page.addView(head);
-        View divider = new View(this);
-        divider.setBackgroundColor(Palette.STROKE);
-        page.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+        head.addView(silenceButton(), new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON)));
+        LinearLayout.LayoutParams more = new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON));
+        more.leftMargin = dp(8);
+        head.addView(Ui.iconButton(this, Icons.MORE, Palette.TEXT, "Новый чат и прежние чаты",
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        showChats();
+                    }
+                }), more);
+        LinearLayout top = column();
+        top.setPadding(dp(8), 0, dp(16), 0);
+        top.addView(head);
+        top.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        page.addView(top);
 
         LinearLayout lost = column();
         lost.setPadding(dp(16), 0, dp(16), 0);
@@ -1912,7 +2073,7 @@ public class MainActivity extends Activity {
         page.addView(lost);
 
         feed = column();
-        feed.setPadding(dp(16), dp(6), dp(16), dp(14));
+        feed.setPadding(dp(Ui.SIDE), dp(6), dp(Ui.SIDE), dp(14));
         scroll = new ScrollView(this);
         scroll.addView(feed);
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1922,24 +2083,27 @@ public class MainActivity extends Activity {
         status.setPadding(dp(16), dp(4), dp(16), dp(2));
         page.addView(status);
 
+        page.addView(quickCommands());
+
+        LinearLayout bottom = column();
+        bottom.setBackgroundColor(Palette.GLASS);
+        bottom.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
         LinearLayout composer = new LinearLayout(this);
         composer.setGravity(Gravity.BOTTOM);
-        composer.setPadding(dp(12), dp(8), dp(12), dp(14));
+        composer.setPadding(dp(16), dp(12), dp(16), dp(18));
         LinearLayout field = row();
-        field.setPadding(dp(18), 0, dp(2), 0);
-        field.setBackground(stroked(Palette.CARD, 24));
+        field.setMinimumHeight(dp(52));
+        field.setPadding(dp(14), 0, dp(4), 0);
+        field.setBackground(Ui.glass(this));
         input = new EditText(this);
-        input.setHint("Написать сообщение…");
+        input.setHint("Напишите Jarvis");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setMaxLines(5);
-        input.setTextSize(15);
-        input.setTextColor(Palette.TEXT);
-        input.setHintTextColor(Palette.MUTED);
-        input.setBackground(null);
+        Ui.plain(input);
         input.setPadding(0, dp(12), 0, dp(12));
         field.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
-        mic = iconButton(Icons.MIC, Palette.MUTED, new View.OnClickListener() {
+        mic = iconButton(Icons.MIC, Palette.TEXT, "Записать голос", new View.OnClickListener() {
             public void onClick(View v) {
                 if (recorder == null) {
                     startRecording();
@@ -1948,23 +2112,75 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        mic.setContentDescription("Записать голос");
         field.addView(mic, new LinearLayout.LayoutParams(dp(44), dp(44)));
         composer.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
-        sendButton = icon(Icons.SEND, Palette.TEXT);
-        sendButton.setPadding(dp(13), dp(13), dp(11), dp(13));
-        pressable(sendButton, oval(Palette.ACCENT));
+        sendButton = icon(Icons.SEND, Palette.ON_ACCENT);
+        sendButton.setPadding(dp(16), dp(16), dp(16), dp(16));
+        pressable(sendButton, rounded(Palette.ACCENT, Ui.RADIUS));
         sendButton.setContentDescription("Отправить");
         sendButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 sendText();
             }
         });
-        LinearLayout.LayoutParams send = new LinearLayout.LayoutParams(dp(48), dp(48));
+        LinearLayout.LayoutParams send = new LinearLayout.LayoutParams(dp(52), dp(52));
         send.leftMargin = dp(8);
         composer.addView(sendButton, send);
-        page.addView(composer);
+        bottom.addView(composer);
+        page.addView(bottom);
         return page;
+    }
+
+    /** Быстрые команды: то же, что кнопки и набор текста. Сами в чат ничего не отправляют. */
+    private View quickCommands() {
+        LinearLayout chips = row();
+        chips.setPadding(dp(16), 0, dp(8), dp(10));
+        chips.addView(chip("Покажи экран", new View.OnClickListener() {
+            public void onClick(View v) {
+                askMonitors();
+            }
+        }), gapRight());
+        folderChip = chip("", new View.OnClickListener() {
+            public void onClick(View v) {
+                compose(folderChip.getText().toString(), false);
+            }
+        });
+        chips.addView(folderChip, gapRight());
+        chips.addView(chip("Новая задача", new View.OnClickListener() {
+            public void onClick(View v) {
+                remind();
+            }
+        }), gapRight());
+        drawFolderChip();
+        HorizontalScrollView view = new HorizontalScrollView(this);
+        view.setHorizontalScrollBarEnabled(false);
+        view.addView(chips);
+        return view;
+    }
+
+    /** «Открой …» — первая папка проводника; пока он не открывался, кнопки нет. */
+    private void drawFolderChip() {
+        String name = browser.firstFolder();
+        folderChip.setText("Открой " + name);
+        folderChip.setVisibility(name.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private TextView chip(String label, View.OnClickListener listener) {
+        TextView view = text(label, 14, Palette.TEXT, false);
+        view.setTypeface(Fonts.plex(this, 500));
+        view.setGravity(Gravity.CENTER);
+        view.setSingleLine(true);
+        view.setPadding(dp(14), 0, dp(14), 0);
+        view.setMinHeight(dp(Ui.ICON));
+        pressable(view, Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+        view.setOnClickListener(listener);
+        return view;
+    }
+
+    private LinearLayout.LayoutParams gapRight() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(Ui.ICON));
+        params.rightMargin = dp(8);
+        return params;
     }
 
     // ---------- элементы интерфейса ----------
@@ -1977,7 +2193,7 @@ public class MainActivity extends Activity {
     private void ready() {
         busy = false;
         enable(mic, true);
-        mic.setImageDrawable(new Icons(Icons.MIC, Palette.MUTED));
+        mic.setImageDrawable(new Icons(Icons.MIC, Palette.TEXT));
         enable(sendButton, true);
         setStatus("Готов");
     }
@@ -1997,37 +2213,33 @@ public class MainActivity extends Activity {
         bubble(text, false, Palette.ERROR_BUBBLE);
     }
 
+    /** color 0 — ответ Jarvis: текст без пузыря. */
     private void bubble(CharSequence text, boolean mine, int color) {
-        TextView view = text("", 15, Palette.TEXT, false);
+        TextView view = text("", color == 0 ? 16 : 15, mine ? Palette.ON_ACCENT : Palette.TEXT, false);
+        if (mine) {
+            view.setTypeface(Fonts.plex(this, 500));
+        }
         view.setText(text);
         view.setTextIsSelectable(true);
-        view.setLineSpacing(dp(2), 1f);
-        view.setPadding(dp(14), dp(10), dp(14), dp(10));
-        view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 74 / 100);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        float r = dp(18);
-        float s = dp(5);
-        shape.setCornerRadii(mine ? new float[] {r, r, s, s, r, r, r, r} : new float[] {s, s, r, r, r, r, r, r});
-        view.setBackground(shape);
-        LinearLayout line = new LinearLayout(this);
-        line.setGravity(mine ? Gravity.END : Gravity.START | Gravity.TOP);
-        if (!mine) {
-            LinearLayout.LayoutParams face = new LinearLayout.LayoutParams(dp(32), dp(32));
-            face.rightMargin = dp(8);
-            line.addView(avatar(), face);
+        view.setLineSpacing(dp(3), 1f);
+        LinearLayout line = column();
+        line.setGravity(mine ? Gravity.END : Gravity.START);
+        if (color == 0) {
+            line.addView(text("J.a.r.v.i.s.", 12, Palette.MUTED, true), spaced(-2, 0));
+            line.addView(view, spaced(-2, 4));
+        } else {
+            view.setPadding(dp(14), dp(12), dp(14), dp(12));
+            view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 2 / 3);
+            view.setBackground(mine ? rounded(color, Ui.RADIUS) : Ui.outlined(this, color, Palette.LINE, 1));
+            line.addView(view, spaced(-2, 0));
         }
-        line.addView(view);
-        feed.addView(line, spaced(-1, 10));
+        feed.addView(line, spaced(-1, 18));
         scrollDown();
     }
 
-    /** Кнопки под сообщением — с отступом под аватар. */
+    /** Кнопки и карточки под сообщением. */
     private void add(View view) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-        params.leftMargin = dp(40);
-        params.topMargin = dp(6);
-        feed.addView(view, params);
+        feed.addView(view, spaced(-2, 8));
         scrollDown();
     }
 
@@ -2043,31 +2255,25 @@ public class MainActivity extends Activity {
     }
 
     private TextView pill(String label, boolean primary, View.OnClickListener listener) {
-        TextView view = text(label, 14, Palette.TEXT, true);
-        view.setMinHeight(dp(40));
+        TextView view = text(label, 14, primary ? Palette.ON_ACCENT : Palette.TEXT, true);
         view.setSingleLine(true);
+        view.setMinHeight(dp(Ui.ICON)); // после setSingleLine: она сбрасывает высоту
         view.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 60 / 100);
+        view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 4 / 5);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(16), dp(9), dp(16), dp(9));
-        GradientDrawable shape = rounded(primary ? Palette.ACCENT : Palette.CARD_HI, 20);
-        if (!primary) {
-            shape.setStroke(dp(1), Palette.STROKE);
-        }
-        pressable(view, shape);
+        pressable(view, primary ? rounded(Palette.ACCENT, Ui.RADIUS)
+                : Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
         view.setOnClickListener(listener);
         return view;
     }
 
     /** Строка списка: иконка, заголовок и подпись; кнопку добавляет вызывающий. */
-    private LinearLayout listItem(int kind, int color, String title, String note) {
+    private LinearLayout listItem(int kind, String title, String note) {
         LinearLayout item = row();
-        item.setPadding(dp(14), dp(14), dp(14), dp(14));
-        item.setBackground(stroked(Palette.CARD, Ui.CARD_RADIUS));
-        ImageView image = icon(kind, color);
-        image.setPadding(dp(9), dp(9), dp(9), dp(9));
-        image.setBackground(rounded(Palette.CARD_HI, 12));
-        item.addView(image, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        item.setPadding(dp(14), dp(12), dp(14), dp(12));
+        item.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+        item.addView(icon(kind, Palette.TEXT), new LinearLayout.LayoutParams(dp(26), dp(26)));
         LinearLayout words = column();
         words.setPadding(dp(12), 0, dp(10), 0);
         TextView name = text(title, 15, Palette.TEXT, true);
@@ -2085,12 +2291,9 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(22), dp(28), dp(22), dp(24));
-        box.setBackground(stroked(Palette.CARD, Ui.CARD_RADIUS));
-        ImageView image = icon(kind, Palette.ACCENT_SOFT);
-        image.setPadding(dp(14), dp(14), dp(14), dp(14));
-        image.setBackground(oval(Palette.CARD_HI));
-        box.addView(image, new LinearLayout.LayoutParams(dp(60), dp(60)));
-        TextView head = text(title, 17, Palette.TEXT, true);
+        box.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+        box.addView(icon(kind, Palette.TEXT), new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView head = Ui.heading(this, title, 17, 600);
         head.setPadding(0, dp(14), 0, dp(6));
         head.setGravity(Gravity.CENTER);
         box.addView(head, new LinearLayout.LayoutParams(-1, -2));
@@ -2101,25 +2304,18 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private ImageView avatar() {
-        ImageView face = new ImageView(this);
-        face.setImageDrawable(new Icons(Icons.ROBOT, 0));
-        face.setBackground(oval(Palette.CARD_HI));
-        int pad = dp(3);
-        face.setPadding(pad, pad, pad, pad);
-        return face;
-    }
-
     private ImageView icon(int kind, int color) {
         ImageView image = new ImageView(this);
         image.setImageDrawable(new Icons(kind, color));
         return image;
     }
 
-    private ImageView iconButton(int kind, int color, View.OnClickListener listener) {
+    /** Значок без рамки. */
+    private ImageView iconButton(int kind, int color, String label, View.OnClickListener listener) {
         ImageView image = icon(kind, color);
-        image.setPadding(dp(10), dp(10), dp(10), dp(10));
-        image.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null, null));
+        image.setPadding(dp(11), dp(11), dp(11), dp(11));
+        image.setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), null, null));
+        image.setContentDescription(label);
         image.setOnClickListener(listener);
         return image;
     }
@@ -2130,14 +2326,6 @@ public class MainActivity extends Activity {
 
     private GradientDrawable rounded(int color, int radius) {
         return Ui.rounded(this, color, radius);
-    }
-
-    private GradientDrawable stroked(int color, int radius) {
-        return Ui.stroked(this, color, radius);
-    }
-
-    private static GradientDrawable oval(int color) {
-        return Ui.oval(color);
     }
 
     private TextView text(String value, float sp, int color, boolean bold) {

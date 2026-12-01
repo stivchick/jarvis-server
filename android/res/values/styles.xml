@@ -1,0 +1,17 @@
+<!-- Цвета — из Palette.java: ресурсам они нужны для системных окон. -->
+<resources>
+    <color name="backdrop">#C9D6F7</color>
+    <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/backdrop</item>
+        <item name="android:colorAccent">#2563EB</item>
+        <item name="android:textColorPrimary">#0F1B33</item>
+        <item name="android:textColorSecondary">#4B5570</item>
+        <item name="android:alertDialogTheme">@style/Dialog</item>
+    </style>
+    <style name="Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog</item>
+        <item name="android:colorAccent">#2563EB</item>
+        <item name="android:textColorPrimary">#0F1B33</item>
+        <item name="android:textColorSecondary">#4B5570</item>
+    </style>
+</resources>

@@ -1,3 +1,4 @@
 # Скрипты для sh должны оставаться с переводами строк LF, а для cmd — с CRLF.
 *.sh text eol=lf
 *.bat text eol=crlf
+*.ttf binary

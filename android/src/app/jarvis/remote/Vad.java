@@ -88,7 +88,15 @@ final class Vad {
             return NONE;
         }
         // Окончательная проверка по фону, который виден уже после фразы: ровный шум её не пройдёт.
-        double threshold = Math.max(MIN_KEEP, floor * 2.5);
+        return close(Math.max(MIN_KEEP, floor * 2.5));
+    }
+
+    /** Фразу закончил сам пользователь. Фон уже не уточнить, поэтому отсекаются только щелчки и тишина. */
+    int finish() {
+        return speech ? close(MIN_KEEP) : NONE;
+    }
+
+    private int close(double threshold) {
         int voiced = 0;
         for (int i = 0; i < length; i++) {
             voiced += levels[i] > threshold ? 1 : 0;

@@ -10,8 +10,8 @@
   `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
 - Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py` — **отдельными
   процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
-- APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа проверять
-  `javac` и dex; определение паузы — `android/test/VadTest.java`.
+- APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
+  `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `android/DESIGN.md`, цвета только в `Palette`.
 ## Структура `server/`
 ```
 main.py, app.pyw     тонкие входы: сервер и окно

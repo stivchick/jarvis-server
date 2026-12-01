@@ -13,8 +13,8 @@ import android.graphics.drawable.Drawable;
 final class Icons extends Drawable {
     static final int MONITOR = 0, GEAR = 1, CPU = 2, MEMORY = 3, DISK = 4, DOWNLOAD = 5, CHAT = 6,
             CHECK = 7, BARS = 8, HOME = 9, FOLDER = 10, BACK = 11, ARROW = 12, MORE = 13, SEND = 14,
-            MIC = 15, STOP = 16, FILE = 17, ROBOT = 18, PLUS = 19, POWER = 20, SILENCE = 21,
-            MIC_OFF = 22, CLOSE = 23, TRASH = 24;
+            MIC = 15, STOP = 16, FILE = 17, TASKS = 18, PLUS = 19, POWER = 20, SILENCE = 21,
+            MIC_OFF = 22, CLOSE = 23, TRASH = 24, SEARCH = 25, REFRESH = 26;
 
     private final int kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -45,21 +45,17 @@ final class Icons extends Drawable {
         stroke();
         switch (kind) {
             case MONITOR:
-                rect(c, 2, 3, 22, 17, 2.5f);
-                line(c, 12, 17, 12, 21);
-                line(c, 8, 21, 16, 21);
-                poly(c, 5, 10, 8, 10, 10, 6.5f, 13, 13.5f, 15, 10, 19, 10);
+                rect(c, 3, 4, 21, 16, 1);
+                line(c, 9, 20, 15, 20);
+                line(c, 12, 16, 12, 20);
                 break;
             case GEAR:
-                circle(c, 12, 12, 6.3f);
-                circle(c, 12, 12, 2.4f);
-                fill();
-                for (int i = 0; i < 8; i++) {
-                    c.save();
-                    c.rotate(45 * i, 12, 12);
-                    rect(c, 10.4f, 1.8f, 13.6f, 6.2f, 1f);
-                    c.restore();
-                }
+                line(c, 4, 7, 14, 7);
+                line(c, 18, 7, 20, 7);
+                circle(c, 16, 7, 2);
+                line(c, 4, 17, 8, 17);
+                line(c, 12, 17, 20, 17);
+                circle(c, 10, 17, 2);
                 break;
             case CPU:
                 rect(c, 6, 6, 18, 18, 2);
@@ -91,12 +87,14 @@ final class Icons extends Drawable {
                 poly(c, 4, 15, 4, 20, 20, 20, 20, 15);
                 break;
             case CHAT:
-                rect(c, 3, 4, 21, 17, 3.5f);
-                poly(c, 7.5f, 17, 7.5f, 21, 12, 17);
-                fill();
-                circle(c, 8, 10.5f, 1.3f);
-                circle(c, 12, 10.5f, 1.3f);
-                circle(c, 16, 10.5f, 1.3f);
+                // круглое облачко с хвостиком слева внизу
+                oval.set(4, 4, 20, 20);
+                Path cloud = new Path();
+                cloud.moveTo(4, 20);
+                cloud.lineTo(5, 15.4f);
+                cloud.arcTo(oval, 154, 323);
+                cloud.close();
+                c.drawPath(cloud, paint);
                 break;
             case CHECK:
                 rect(c, 3, 3, 21, 21, 3.5f);
@@ -110,19 +108,29 @@ final class Icons extends Drawable {
                 rect(c, 17.5f, 10, 21, 21, 1);
                 break;
             case HOME:
-                closed(c, 4, 10.5f, 12, 4, 20, 10.5f, 20, 20, 14.5f, 20, 14.5f, 14.5f, 9.5f, 14.5f,
-                        9.5f, 20, 4, 20);
+                circle(c, 12, 12, 8);
+                circle(c, 12, 12, 3);
                 break;
             case FOLDER:
-                closed(c, 3, 5.5f, 9.5f, 5.5f, 11.5f, 8.5f, 21, 8.5f, 21, 19.5f, 3, 19.5f);
+                Path folder = new Path();
+                folder.moveTo(3, 7);
+                folder.quadTo(3, 5, 5, 5);
+                folder.lineTo(9, 5);
+                folder.lineTo(11, 7);
+                folder.lineTo(19, 7);
+                folder.quadTo(21, 7, 21, 9);
+                folder.lineTo(21, 18);
+                folder.quadTo(21, 20, 19, 20);
+                folder.lineTo(5, 20);
+                folder.quadTo(3, 20, 3, 18);
+                folder.close();
+                c.drawPath(folder, paint);
                 break;
             case BACK:
-                line(c, 20, 12, 4, 12);
-                poly(c, 10, 6, 4, 12, 10, 18);
+                poly(c, 15, 18, 9, 12, 15, 6);
                 break;
             case ARROW:
-                line(c, 4, 12, 20, 12);
-                poly(c, 14, 6, 20, 12, 14, 18);
+                poly(c, 9, 6, 15, 12, 9, 18);
                 break;
             case MORE:
                 fill();
@@ -131,20 +139,19 @@ final class Icons extends Drawable {
                 circle(c, 12, 19, 1.9f);
                 break;
             case SEND:
-                fill();
-                closed(c, 3, 3.5f, 21.5f, 12, 3, 20.5f, 6, 12);
+                paint.setStrokeWidth(2.4f);
+                line(c, 12, 19, 12, 5);
+                poly(c, 6, 11, 12, 5, 18, 11);
                 break;
             case MIC:
                 rect(c, 9, 3, 15, 14, 3);
-                arc(c, 5.5f, 4.5f, 18.5f, 17.5f, 0, 180);
-                line(c, 12, 17.5f, 12, 21);
-                line(c, 8.5f, 21, 15.5f, 21);
+                arc(c, 5, 4, 19, 18, 0, 180);
+                line(c, 12, 18, 12, 21);
                 break;
             case MIC_OFF:
                 rect(c, 9, 3, 15, 14, 3);
-                arc(c, 5.5f, 4.5f, 18.5f, 17.5f, 0, 180);
-                line(c, 12, 17.5f, 12, 21);
-                line(c, 8.5f, 21, 15.5f, 21);
+                arc(c, 5, 4, 19, 18, 0, 180);
+                line(c, 12, 18, 12, 21);
                 line(c, 3.5f, 3, 20.5f, 20);
                 break;
             case TRASH:
@@ -171,38 +178,34 @@ final class Icons extends Drawable {
                 line(c, 5, 12, 19, 12);
                 break;
             case POWER:
-                arc(c, 4, 5, 20, 21, -60, 300);
-                line(c, 12, 2.5f, 12, 11);
+                line(c, 12, 3, 12, 12);
+                arc(c, 4, 4.3f, 20, 20.3f, -41, 262);
                 break;
-            case SILENCE: // динамик, перечёркнутый крестиком
-                closed(c, 3, 9, 7, 9, 12, 4.5f, 12, 19.5f, 7, 15, 3, 15);
-                line(c, 15.5f, 9, 21, 15);
-                line(c, 21, 9, 15.5f, 15);
+            case SILENCE:
+                // перечёркнутый динамик
+                closed(c, 11, 5, 6, 9, 2, 9, 2, 15, 6, 15, 11, 19);
+                line(c, 22, 9, 16, 15);
+                line(c, 16, 9, 22, 15);
                 break;
-            case ROBOT:
-                robot(c);
+            case TASKS:
+                for (int y = 6; y <= 18; y += 6) {
+                    line(c, 9, y, 20, y);
+                }
+                poly(c, 3, 6, 4.5f, 7.5f, 7, 5);
+                poly(c, 3, 12, 4.5f, 13.5f, 7, 11);
+                break;
+            case SEARCH:
+                circle(c, 11, 11, 7);
+                line(c, 20, 20, 16.5f, 16.5f);
+                break;
+            case REFRESH:
+                arc(c, 4, 4, 20, 20, 0, 315);
+                poly(c, 20, 4, 20, 9, 15, 9);
                 break;
             default:
                 break;
         }
         c.restore();
-    }
-
-    /** Цветной аватар Джарвиса: светлая голова, тёмный экран и голубые глаза. */
-    private void robot(Canvas c) {
-        fill();
-        paint.setColor(0xFF2F7BFF);
-        rect(c, 1.8f, 10, 4.4f, 15.5f, 1.2f);
-        rect(c, 19.6f, 10, 22.2f, 15.5f, 1.2f);
-        paint.setColor(0xFFDDE6F5);
-        line(c, 12, 5, 12, 2.6f);
-        circle(c, 12, 2.2f, 1.3f);
-        rect(c, 3.8f, 5, 20.2f, 20.5f, 6.5f);
-        paint.setColor(0xFF0B1430);
-        rect(c, 6.3f, 8.2f, 17.7f, 17, 4.2f);
-        paint.setColor(0xFF52C6FF);
-        circle(c, 9.6f, 12.6f, 1.7f);
-        circle(c, 14.4f, 12.6f, 1.7f);
     }
 
     private void stroke() {

@@ -35,8 +35,7 @@ public class ShareActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        getWindow().setStatusBarColor(Palette.BG_TOP);
-        getWindow().setNavigationBarColor(Palette.NAV);
+        Backdrop.apply(this);
         Intent intent = getIntent();
         CharSequence extra = Intent.ACTION_SEND.equals(intent.getAction())
                 ? intent.getCharSequenceExtra(Intent.EXTRA_TEXT) : null;
@@ -44,20 +43,20 @@ public class ShareActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(Ui.SIDE), dp(18), dp(Ui.SIDE), dp(24));
+        box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
         box.setFilterTouchesWhenObscured(true); // чужое окно поверх не должно подсунуть нажатие
-        box.addView(Ui.pageTitle(this, "Поделиться с Джарвисом", ""));
+        box.addView(Ui.header(this, "Поделиться", "Передать текст или ссылку J.a.r.v.i.s."));
         if (shared.isEmpty()) {
             box.addView(text("Принять можно только текст или ссылку.", 15, Palette.MUTED, false), spaced(12));
         } else {
             TextView preview = text(shared.length() > PREVIEW_CHARS
                     ? shared.substring(0, PREVIEW_CHARS) + "…" : shared, 14, Palette.MUTED, false);
             preview.setPadding(dp(14), dp(12), dp(14), dp(12));
-            preview.setBackground(card(Palette.CARD));
+            preview.setBackground(card(Palette.GLASS));
             box.addView(preview, spaced(14));
             if (shared.length() > MAX_CHARS) {
                 box.addView(text("Слишком длинный текст: максимум " + MAX_CHARS + " символов.", 15,
-                        Palette.RED, false), spaced(12));
+                        Palette.DANGER_TEXT, false), spaced(12));
             } else if (prefs.getString("key", "").isEmpty()) {
                 box.addView(text("Сначала настройте подключение к компьютеру.", 15, Palette.TEXT, false),
                         spaced(12));
@@ -75,7 +74,7 @@ public class ShareActivity extends Activity {
         result.setTextIsSelectable(true);
         result.setVisibility(View.GONE);
         result.setPadding(dp(14), dp(12), dp(14), dp(12));
-        result.setBackground(card(Palette.BOT_BUBBLE));
+        result.setBackground(card(Palette.GLASS));
         box.addView(result, spaced(16));
         box.addView(button("Закрыть", new View.OnClickListener() {
             public void onClick(View v) {
@@ -83,7 +82,6 @@ public class ShareActivity extends Activity {
             }
         }), spaced(16));
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Palette.BG);
         scroll.addView(box);
         setContentView(scroll);
     }
@@ -137,7 +135,7 @@ public class ShareActivity extends Activity {
 
     private void send(final String action, final String value) {
         enable(false);
-        show("Отправляю на компьютер…", Palette.BOT_BUBBLE);
+        show("Отправляю на компьютер…", Palette.GLASS);
         // Результат пересказа и перевода сервер допишет в текущий чат.
         String saved = prefs.getString("session", "");
         if (saved.isEmpty()) {
@@ -178,7 +176,7 @@ public class ShareActivity extends Activity {
                         }
                         enable(true);
                         show(failed.isEmpty() ? Markup.render(done, 0) : failed,
-                                failed.isEmpty() ? Palette.BOT_BUBBLE : Palette.ERROR_BUBBLE);
+                                failed.isEmpty() ? Palette.GLASS : Palette.ERROR_BUBBLE);
                     }
                 });
             }
@@ -207,7 +205,7 @@ public class ShareActivity extends Activity {
     }
 
     private GradientDrawable card(int color) {
-        return Ui.rounded(this, color, Ui.CARD_RADIUS);
+        return Ui.outlined(this, color, Palette.LINE, 1);
     }
 
     private LinearLayout.LayoutParams spaced(int top) {

@@ -377,7 +377,7 @@
       spoken.add(`${r.id}@${r.at}`);
       store.set('spoken', [...spoken].slice(-50).join(','));
       try { if (window.Notification?.permission === 'granted') new Notification('Напоминание', { body: r.text }); } catch {}
-      speak('Напоминание. ' + r.text);
+      if (!talk.quiet) speak('Напоминание. ' + r.text); // микрофон принял бы это за слова пользователя
     }
   }
 
@@ -496,7 +496,7 @@
 
   // since — когда запрос отправлен: «стоп», нажатый позже, отменяет и ещё не прозвучавший ответ.
   function speak(text, since = performance.now()) {
-    if (!S.tts || !text || !synth || since <= voice.mutedAt) return;
+    if (!S.tts || !text || !synth || talk.quiet || since <= voice.mutedAt) return;
     const u = new SpeechSynthesisUtterance(Markup.plain(text));
     u.lang = /[а-яё]/i.test(text) ? 'ru-RU' : 'en-US';
     u.rate = voice.rate;
@@ -555,6 +555,14 @@
     voice.watching = false;
   }
 
+  const talk = Voice({
+    api, explain, sessionId, sync,
+    rate: () => voice.rate,
+    isLocal: () => state?.local === true,
+    began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
+    hush: () => silence(),
+  });
+
   // Настройки
   const dlg = $('dlg');
   function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); }
@@ -575,9 +583,19 @@
   $('ttsBtn').onclick = () => { S.tts = !S.tts; store.set('tts', S.tts ? '1' : '0'); if (!S.tts) silence(); syncTts(); };
   syncTts();
   $('stopTts').onclick = stopSpeech; // работает всегда: и пока идёт ответ, и при выключенной озвучке
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open) stopSpeech(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open && !talk.active) stopSpeech(); });
 
-  $('talk').onclick = () => { if (S.busy) return; show('chat'); start(); };
+  $('talk').onclick = () => {
+    if (S.busy || S.recorder?.state === 'recording') return;
+    if (!serverUrl() || !store.get('apiKey')) { openSettings(); return err('Сначала укажите API Key в настройках.'); }
+    if (!state) return toast('Нет связи с ассистентом. Нажмите «Повторить».');
+    // Прежний сервер паузы не умеет: фразу услышали бы и окно, и «Джарвис».
+    const here = ['localhost', '127.0.0.1'].includes(new URL(serverUrl()).hostname);
+    if (state.local === undefined && here && state.permissions.mic) {
+      return toast('Перезапустите ассистента: прежняя версия не умеет ставить «Джарвиса» на паузу.');
+    }
+    talk.open();
+  };
   $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };
   $('sendBtn').onclick = sendText;
   $('text').onkeydown = (e) => {

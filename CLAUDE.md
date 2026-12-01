@@ -35,7 +35,7 @@ assistant/
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), speech (Speaker: голос ПК и «стоп»),
                      scheduler, power, child_process, screen (снимок экрана по кнопке)
   storage/           db, chats, notes (+напоминания), permissions, shelf
-  api/               app (middleware, ошибки), chat, share, shelf, browse, sync (/api/state), actions, screen, speech, deps
+  api/               app (middleware, ошибки), chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 ## Как добавить
@@ -75,6 +75,7 @@ assistant/
   `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
-- Разговор в Android — только `/api/voice`, подтверждения только касанием. Пока открыт `VoiceActivity`, телефон сам
-  ничего не произносит (микрофон принял бы это за команду); после ухода, тишины и ошибки микрофон сам не включается.
+- Разговор — только `/api/voice`, подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.
+  Пока идёт разговор, вслух — только его ответ (микрофон принял бы остальное за команду), а «Джарвис» на ПК на паузе:
+  окно включает микрофон после `ready` (`wake.pause`), пауза истекает сама, ставит её лишь этот ПК (`api/local.py`).
 - Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

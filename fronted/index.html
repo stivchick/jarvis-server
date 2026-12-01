@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0D1424">
 <title>Джарвис</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body data-state="idle" data-view="home">
 <nav id="menu" aria-label="Разделы">
@@ -60,6 +60,20 @@
 
   <section class="view" data-view="tasks"><div class="list" id="tasks"></div></section>
 </div>
+<div id="voice" role="dialog" aria-modal="true" aria-label="Разговор с Джарвисом" data-voice="wait" hidden>
+  <h2 id="voiceTitle" aria-live="polite"></h2>
+  <p class="muted" id="voiceHint"></p>
+  <button type="button" id="voiceOrb" aria-label="Состояние разговора"><span class="core" id="voiceIcon"></span></button>
+  <div id="voiceWords">
+    <p class="muted" id="voiceSaid"></p>
+    <div class="md" id="voiceAnswer" aria-live="polite"></div>
+    <div id="voiceAsk"></div>
+  </div>
+  <div id="voiceButtons">
+    <button type="button" id="voiceMic"><span id="voiceMicIcon"></span><small id="voiceMicLabel"></small></button>
+    <button type="button" id="voiceExit" data-icon="close"><small>Выйти</small></button>
+  </div>
+</div>
 <div id="toast" role="alert" hidden></div>
 
 <dialog id="dlg">
@@ -81,8 +95,10 @@
     </div>
   </form>
 </dialog>
-<script src="icons.js?v=4"></script>
-<script src="markup.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="icons.js?v=5"></script>
+<script src="markup.js?v=5"></script>
+<script src="vad.js?v=5"></script>
+<script src="voice.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

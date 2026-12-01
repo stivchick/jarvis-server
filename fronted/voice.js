@@ -1,0 +1,489 @@
+// Разговор голосом, как VoiceActivity в Android: слушает одну фразу, шлёт её в /api/voice, озвучивает ответ и снова
+// слушает. Пока идёт запрос, звучит ответ или ждут кнопки, микрофон выключен: Джарвис не слышит сам себя, а
+// подтверждения даются только кнопкой. Сам микрофон после тишины, ошибки или сворачивания не включается.
+
+// Одна фраза с микрофона. Звук живёт только в памяти. После stop() вызовов больше не будет.
+class VoiceCapture {
+  static SILENCE_FRAMES = 30 * 50; // 30 с без законченной фразы
+  static TAIL_FRAMES = 15;         // 0,3 с тишины остаётся в конце фразы
+
+  constructor(on) { this.on = on; this.stopped = false; }
+
+  async start() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      });
+      if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      stream.getTracks().forEach((t) => { t.onended = () => this.fail('Микрофон отключился.'); });
+      this.context = new AudioContext({ sampleRate: VAD.RATE });
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=5');
+      if (this.stopped) return;
+      const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+      this.vad = new Vad();
+      this.before = [];
+      this.phrase = [];
+      this.total = 0;
+      node.port.onmessage = (e) => this.frame(e.data);
+      this.context.createMediaStreamSource(stream).connect(node);
+      await this.context.resume();
+      if (this.stopped) return;
+      this.watch = setTimeout(() => { if (!this.total) this.fail('Микрофон не отдаёт звук.'); }, 4000);
+      this.on.started();
+    } catch (e) {
+      const known = {
+        NotAllowedError: 'Доступ к микрофону запрещён. Разрешите его для этого окна и повторите.',
+        NotFoundError: 'Микрофон не найден.', NotReadableError: 'Микрофон занят другим приложением.',
+      };
+      this.fail(known[e.name] || 'Не удалось включить микрофон: ' + e.message);
+    }
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.watch);
+    this.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    this.context?.close().catch(() => {});
+    this.stream = this.context = null;
+    this.before = this.phrase = [];
+  }
+
+  fail(why) {
+    if (this.stopped) return;
+    this.stop();
+    this.on.failed(why);
+  }
+
+  frame(samples) {
+    if (this.stopped) return;
+    const level = Vad.level(samples);
+    const was = this.vad.speech;
+    const event = this.vad.add(level);
+    if (was) this.phrase.push(samples);
+    else if (this.before.push(samples) > VAD.LOOKBACK) this.before.shift();
+    if (event === 'started') { this.phrase = this.before; this.before = []; }
+    else if (event === 'discarded') this.phrase = [];
+    else if (event === 'finished') {
+      const extra = Math.max(0, this.vad.quiet - VoiceCapture.TAIL_FRAMES);
+      const wav = VoiceCapture.wav(this.phrase.slice(0, this.phrase.length - extra));
+      this.stop();
+      return this.on.phrase(wav);
+    }
+    // Счётчик идёт и во время шума, который окажется не речью.
+    if (++this.total >= VoiceCapture.SILENCE_FRAMES && !this.vad.speech) {
+      this.stop();
+      return this.on.silence();
+    }
+    if (this.total % 3 === 0) this.on.level(Math.min(1, Math.sqrt(level / 6000)));
+  }
+
+  static wav(frames) {
+    const size = frames.length * VAD.FRAME * 2;
+    const out = new DataView(new ArrayBuffer(44 + size));
+    const text = (at, s) => [...s].forEach((c, i) => out.setUint8(at + i, c.charCodeAt(0)));
+    text(0, 'RIFF'); out.setUint32(4, 36 + size, true); text(8, 'WAVEfmt ');
+    out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+    out.setUint32(24, VAD.RATE, true); out.setUint32(28, VAD.RATE * 2, true);
+    out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+    text(36, 'data'); out.setUint32(40, size, true);
+    let at = 44;
+    for (const frame of frames) for (const s of frame) { out.setInt16(at, s, true); at += 2; }
+    return new Blob([out.buffer], { type: 'audio/wav' });
+  }
+}
+
+// Пауза слова «Джарвис» на этом ПК. Обрыв связи и падение окна безопасны: сервер снимает паузу сам.
+class WakePause {
+  static EVERY = 5000;
+  static TRUST = 10000; // дольше без подтверждения микрофон не держим: через 15 с «Джарвис» снова слушает
+
+  constructor(api, change) { this.api = api; this.change = change; this.id = ''; this.ready = false; this.problem = ''; }
+
+  // needed(): сообщил ли сервер, что это окно на том же компьютере.
+  take(needed) {
+    if (this.id) return;
+    this.id = crypto.randomUUID();
+    this.ready = !needed;
+    this.problem = '';
+    this.okAt = 0;
+    if (needed) this.beat(this.id);
+  }
+
+  get lost() { return Boolean(this.problem); }
+  // Прямо перед отправкой: подтверждена ли пауза недавно (после сна компьютера — уже нет).
+  fresh(needed) { return !needed || (this.ready && performance.now() - this.okAt < WakePause.TRUST); }
+
+  async beat(id) {
+    const asked = performance.now();
+    try {
+      const r = await this.api('/api/wake/pause', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+        signal: AbortSignal.timeout(4500),
+      });
+      const data = await r.json();
+      if (this.id !== id) return this.drop(id);
+      this.okAt = asked;
+      this.ready = data.ready;
+      this.problem = '';
+    } catch (e) {
+      if (this.id !== id) return;
+      if (e.status || !this.okAt || performance.now() - this.okAt > WakePause.TRUST) {
+        this.ready = false;
+        this.problem = e.status ? String(e.detail || `Ошибка сервера ${e.status}.`) : 'Нет связи с ассистентом на компьютере.';
+      }
+    }
+    if (!this.problem) this.timer = setTimeout(() => this.beat(id), this.ready ? WakePause.EVERY : 700);
+    this.change();
+  }
+
+  release() {
+    const id = this.id;
+    clearTimeout(this.timer);
+    this.id = '';
+    this.ready = false;
+    this.problem = '';
+    if (id && this.okAt) this.drop(id);
+  }
+
+  drop(id) {
+    this.api('/api/wake/resume', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }), keepalive: true,
+    }).catch(() => {});
+  }
+}
+
+// app: api, explain, sessionId, sync, rate, isLocal, seenStop(id), began(time)
+const Voice = (app) => {
+  const $ = (id) => document.getElementById(id);
+  const MAX_UNHEARD = 3;
+  const ECHO_PAUSE = 350; // хвост своего же голоса в микрофон не попадает
+  const synth = window.speechSynthesis;
+  const V = { open: false, micOn: true, failed: false, busy: false, speaking: false, muted: false, unheard: 0,
+    capture: null, live: false, run: 0, speech: 0, offReason: '', timer: null };
+  const pause = new WakePause(app.api, () => next());
+  const local = () => app.isLocal();
+
+  // Единственное место, решающее, что происходит дальше. Вызывается после любой перемены.
+  function next() {
+    if (!V.open || document.hidden) return;
+    if (pause.lost && !V.busy && !V.failed && V.micOn) fail(pause.problem);
+    if (!V.busy && !V.speaking && !V.failed && V.micOn && !pause.lost) pause.take(local());
+    if (V.busy) {
+      stopCapture();
+      display('thinking', 'Думаю…', V.muted ? 'Ответ не буду озвучивать: он появится на экране.' : 'Клик или Esc — не озвучивать ответ.');
+    } else if (V.speaking) {
+      stopCapture();
+      display('speaking', 'Говорю', 'Клик или Esc — перебить.');
+    } else if (V.failed) {
+      stopCapture();
+      display('error', 'Ошибка', 'Микрофон выключен. Нажмите на круг, чтобы продолжить.');
+    } else if ($('voiceAsk').children.length) {
+      stopCapture();
+      display('confirm', 'Нужно подтверждение', 'Нажмите кнопку. Голосом подтвердить нельзя.');
+    } else if (!V.micOn) {
+      stopCapture();
+      display('off', 'Микрофон выключен', V.offReason + ' Нажмите на круг, чтобы включить.');
+    } else if (!pause.ready) {
+      stopCapture();
+      display('wait', 'Готовлюсь', 'Жду, пока «Джарвис» на компьютере освободит микрофон.');
+    } else {
+      display(V.live ? 'listening' : 'wait', V.live ? 'Слушаю' : 'Готовлюсь',
+        V.live ? 'Говорите. Паузу я замечу сам.' : 'Включаю микрофон.');
+      if (!V.capture && !V.timer) V.timer = setTimeout(listen, ECHO_PAUSE);
+    }
+    const wanted = V.micOn && !V.failed;
+    $('voiceMicIcon').replaceChildren(Icons.make(wanted ? 'mic' : 'micOff'));
+    $('voiceMicLabel').textContent = wanted ? 'Выключить микрофон' : 'Включить микрофон';
+  }
+
+  let face = '';
+  function display(state, title, hint) {
+    if (face !== state) {
+      face = state;
+      $('voice').dataset.voice = state;
+      const icon = { speaking: 'robot', thinking: 'robot', confirm: 'check', off: 'micOff', error: 'micOff' }[state] || 'mic';
+      $('voiceIcon').replaceChildren(Icons.make(icon));
+      if (state !== 'listening') $('voiceOrb').style.setProperty('--loud', 0);
+    }
+    if ($('voiceTitle').textContent !== title) $('voiceTitle').textContent = title;
+    $('voiceHint').textContent = hint;
+  }
+
+  function tap() {
+    if (V.speaking) stopSpeaking();
+    else if (V.busy) V.muted = true; // запрос уже на компьютере и выполнится; отменяется только озвучка
+    else if (V.failed || (!V.micOn && !$('voiceAsk').children.length)) turnOn();
+    else return;
+    next();
+  }
+  function turnOn() { V.micOn = true; V.failed = false; V.unheard = 0; if (pause.lost) pause.release(); }
+  function turnOff(why) { V.micOn = false; V.offReason = why; stopCapture(); }
+  function fail(why) {
+    turnOff('Микрофон выключен после ошибки.');
+    V.failed = true;
+    $('voiceAnswer').textContent = why;
+  }
+
+  // ---------- микрофон ----------
+  function listen() {
+    V.timer = null;
+    if (!V.open || document.hidden || V.busy || V.speaking || V.failed || !V.micOn || V.capture
+      || !pause.ready || $('voiceAsk').children.length) return;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
+      fail('Микрофон доступен только через localhost или HTTPS.');
+      return next();
+    }
+    const capture = new VoiceCapture({
+      started: () => { V.live = true; next(); },
+      level: (value) => $('voiceOrb').style.setProperty('--loud', value.toFixed(2)),
+      phrase: (wav) => { forget(); send(wav); },
+      silence: () => { forget(); turnOff('Долго было тихо.'); next(); },
+      failed: (why) => { forget(); fail(why); next(); },
+    });
+    const forget = () => { if (V.capture === capture) { V.capture = null; V.live = false; } };
+    V.capture = capture;
+    capture.start();
+  }
+  function stopCapture() {
+    clearTimeout(V.timer);
+    V.timer = null;
+    V.capture?.stop();
+    V.capture = null;
+    V.live = false;
+  }
+
+  // ---------- запросы ----------
+  // Один за раз. Любая неудача, включая 429, выключает микрофон: повторы тратили бы квоту.
+  async function request(path, options, done) {
+    const run = V.run;
+    const asked = performance.now();
+    V.busy = true;
+    V.muted = false;
+    next();
+    let data = null;
+    let problem = '';
+    try {
+      data = await (await app.api(path, { method: 'POST', signal: AbortSignal.timeout(180000), ...options })).json();
+    } catch (e) {
+      if (e.status === 429 || e.status === 401 || e.status >= 500) problem = app.explain(e);
+      else if (e.status) problem = String(e.detail || `Ошибка сервера ${e.status}.`);
+      else problem = 'Нет связи с компьютером. Если запрос успел дойти, он мог выполниться.';
+    }
+    if (run === V.run) { // иначе разговор уже закрыт: ответ останется в чате
+      V.busy = false;
+      if (problem) fail(problem);
+      else done(data, asked);
+      next();
+    }
+    app.sync(true);
+  }
+
+  function send(wav) {
+    if (!pause.fresh(local())) { // сон компьютера или обрыв: «Джарвис» мог услышать эту же фразу
+      fail('Пауза «Джарвиса» прервалась, фраза не отправлена. Повторите её.');
+      pause.release();
+      return next();
+    }
+    const body = new FormData();
+    body.append('audio', wav, 'voice.wav');
+    body.append('session_id', app.sessionId());
+    request('/api/voice', { body }, (data, asked) => {
+      if (!data.transcript) { // шум: не озвучиваем, а после нескольких подряд замолкаем
+        $('voiceSaid').textContent = '';
+        $('voiceAnswer').textContent = data.reply_text;
+        if (++V.unheard >= MAX_UNHEARD) turnOff('Несколько раз подряд не расслышал.');
+        return;
+      }
+      V.unheard = 0;
+      $('voiceSaid').textContent = 'Вы: ' + data.transcript;
+      $('voiceAsk').replaceChildren(...(data.confirm || []).map(ask));
+      answer(data.reply_text, asked);
+      $('voiceAsk').lastElementChild?.scrollIntoView({ block: 'nearest' }); // кнопки видны и под длинным ответом
+    });
+  }
+
+  function answer(text, asked) {
+    $('voiceAnswer').replaceChildren();
+    Markup.render($('voiceAnswer'), text);
+    if (!V.muted && !document.hidden) say(text, asked);
+  }
+
+  function ask(item) {
+    const box = document.createElement('div');
+    box.className = 'ask';
+    box.textContent = item.text; // без разметки
+    box.onclick = (e) => e.stopPropagation();
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (const [label, approve] of [['Отмена', false], ['Разрешить', true]]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn';
+      b.textContent = label;
+      b.onclick = () => {
+        if (V.busy) return;
+        stopSpeaking();
+        box.remove();
+        V.failed = false;
+        request('/api/confirm', {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id, approve }),
+        }, (data, asked) => {
+          answer(data.reply_text, asked);
+          if (data.files?.length) {
+            $('voiceAnswer').append(Object.assign(document.createElement('div'), { textContent: 'Сохранить файл можно в чате.' }));
+          }
+        });
+      };
+      row.append(b);
+    }
+    box.append(row);
+    return box;
+  }
+
+  // ---------- озвучка ----------
+  let parts = []; // ссылки: иначе браузер может выбросить фразу и не сообщить о её конце
+
+  function say(text, asked) {
+    const words = Markup.plain(text);
+    if (!words || !synth) return;
+    const mine = ++V.speech;
+    V.speaking = true;
+    app.began(asked);
+    const russian = /[а-яё]/i.test(words);
+    const voices = synth.getVoices().filter((v) => v.lang.startsWith(russian ? 'ru' : 'en'));
+    const voice = voices.find((v) => v.localService) || voices[0];
+    synth.cancel();
+    parts = split(words).map((piece) => {
+      const u = new SpeechSynthesisUtterance(piece);
+      u.lang = russian ? 'ru-RU' : 'en-US';
+      if (voice) u.voice = voice;
+      u.rate = app.rate();
+      u.onerror = () => spoken(mine);
+      return u;
+    });
+    parts.at(-1).onend = () => spoken(mine);
+    parts.forEach((u) => synth.speak(u));
+    watchEnd(mine);
+    watchStop(mine, asked);
+  }
+
+  // Короткими частями: длинные фразы браузер иногда обрывает.
+  function split(words) {
+    const out = [];
+    while (words.length > 220) {
+      const head = words.slice(0, 220);
+      const cut = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('. ') + 1, head.lastIndexOf('! ') + 1, head.lastIndexOf('? ') + 1);
+      const at = cut > 40 ? cut : Math.max(head.lastIndexOf(' '), 0) || 220;
+      out.push(words.slice(0, at));
+      words = words.slice(at);
+    }
+    out.push(words);
+    return out.filter((piece) => piece.trim());
+  }
+
+  function spoken(mine) {
+    if (!V.speaking || mine !== V.speech) return;
+    V.speaking = false;
+    synth.cancel(); // после ошибки в середине не должно звучать продолжение
+    next();
+  }
+
+  // На случай, если браузер не сообщит о конце.
+  async function watchEnd(mine) {
+    await new Promise((r) => setTimeout(r, 2500));
+    for (let quiet = 0; V.speaking && mine === V.speech;) {
+      quiet = synth.speaking || synth.pending ? 0 : quiet + 1;
+      if (quiet >= 3) return spoken(mine);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  // «Стоп озвучка» с другого устройства.
+  async function watchStop(mine, asked) {
+    let seen = 0;
+    try {
+      while (V.speaking && mine === V.speech) {
+        const at = performance.now();
+        const data = await (await app.api('/api/tts/wait?seen=' + seen, { signal: AbortSignal.timeout(10000) })).json();
+        const stopped = performance.now() - (data.stopped_ago ?? Infinity) * 1000;
+        if (data.stop_id > seen && stopped > asked) {
+          if (V.speaking && mine === V.speech) { stopSpeaking(); next(); }
+          return;
+        }
+        seen = Math.max(seen, data.stop_id);
+        if (performance.now() - at < 200) await new Promise((r) => setTimeout(r, 200));
+      }
+    } catch { /* нет связи или прежний сервер: остаются клик и Esc */ }
+  }
+
+  function stopSpeaking() {
+    V.speech++;
+    V.speaking = false;
+    synth?.cancel();
+    setTimeout(() => { if (!V.speaking) synth?.cancel(); }, 60); // фраза могла только начинаться
+  }
+
+  // ---------- жизнь экрана ----------
+  // Другие вкладки этого браузера молчат, пока идёт разговор.
+  const channel = window.BroadcastChannel ? new BroadcastChannel('jarvis-voice') : null;
+  let others = 0;
+  if (channel) channel.onmessage = (e) => { others = e.data ? performance.now() + 9000 : 0; if (e.data) app.hush(); };
+  setInterval(() => { if (V.open && !document.hidden) channel?.postMessage(true); }, 3000);
+
+  function open() {
+    if (V.open) return;
+    Object.assign(V, { open: true, micOn: true, failed: false, busy: false, speaking: false, muted: false, unheard: 0, run: V.run + 1 });
+    app.hush();
+    channel?.postMessage(true);
+    for (const id of ['voiceSaid', 'voiceAnswer', 'voiceAsk']) $(id).replaceChildren();
+    face = '';
+    $('voice').hidden = false;
+    $('menu').inert = $('page').inert = true;
+    $('voiceOrb').focus({ preventScroll: true });
+    next();
+  }
+
+  function close() {
+    if (!V.open) return;
+    V.open = false;
+    V.run++;
+    V.busy = false;
+    stopCapture();
+    stopSpeaking();
+    pause.release();
+    channel?.postMessage(false);
+    $('voice').hidden = true;
+    $('menu').inert = $('page').inert = false;
+    $('talk').focus({ preventScroll: true });
+    app.sync(true);
+  }
+
+  $('voice').onclick = tap;
+  $('voiceOrb').onclick = (e) => { e.stopPropagation(); tap(); };
+  $('voiceMic').onclick = (e) => {
+    e.stopPropagation();
+    if (V.micOn && !V.failed) turnOff('Вы выключили его.');
+    else turnOn();
+    next();
+  };
+  $('voiceExit').onclick = (e) => { e.stopPropagation(); close(); };
+  document.addEventListener('keydown', (e) => {
+    if (V.open && e.key === 'Escape' && !e.repeat && (V.speaking || V.busy)) tap();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!V.open) return;
+    if (document.hidden) {
+      if (V.micOn) turnOff('Окно было свёрнуто.');
+      stopCapture();
+      stopSpeaking();
+      pause.release();
+    } else {
+      if (!pause.id) pause.take(local());
+      next();
+    }
+  });
+  window.addEventListener('pagehide', () => { if (V.open) close(); });
+
+  return { open, close, get active() { return V.open; }, get quiet() { return V.open || performance.now() < others; } };
+};

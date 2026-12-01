@@ -13,14 +13,14 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from assistant.api import actions, browse, chat, screen, share, shelf, speech, sync
+from assistant.api import actions, browse, chat, screen, share, shelf, speech, sync, wake
 from assistant.config import PROJECT_DIR
 from assistant.container import Container
 
 log = logging.getLogger(__name__)
 
 CLIENT_FOLDERS = ("fronted", "frontend")
-POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait")  # частый опрос не засоряет журнал
+POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait", "/api/wake/pause")  # частый опрос не засоряет журнал
 FORM_OVERHEAD = 64 * 1024
 
 
@@ -88,7 +88,7 @@ def create_app(container: Container) -> FastAPI:
     async def validation_error(_: Request, exc: RequestValidationError):
         return _error(400, "Неверный запрос: для /api/voice нужен файл audio, для /api/chat — поле message.")
 
-    for module in (sync, actions, screen, speech, chat, share, shelf, browse):
+    for module in (sync, actions, screen, speech, chat, share, shelf, browse, wake):
         app.include_router(module.router)
     _mount_client(app)
     return app

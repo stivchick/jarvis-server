@@ -7,6 +7,7 @@ import os
 import queue
 import shutil
 import threading
+import time
 import wave
 import zipfile
 from array import array
@@ -25,6 +26,10 @@ MODEL_NAME = "vosk-model-small-ru-0.22"
 MODEL_URL = f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip"
 DOWNLOAD_TIMEOUT = 60
 RETRY_SECONDS = 15
+PAUSE_SECONDS = 15      # пауза без продления истекает сама: окно могло упасть или потерять связь
+PAUSE_WAIT = 2.0        # сколько ждать, пока освободится микрофон
+MAX_PAUSES = 8          # окон с разговором
+PAUSED = "на паузе: идёт разговор в окне"
 
 Handler = Callable[[bytes], str]
 
@@ -109,9 +114,15 @@ class WakeListener:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.status = "выключен"
+        self._pauses: dict[str, float] = {}  # окно с разговором -> до какого времени пауза
+        self._pause_lock = threading.Lock()
+        self._released = threading.Event()  # микрофон не открыт и команда не выполняется
+        self._released.set()
 
     def start(self, handler: Handler) -> None:
         self._stop.clear()
+        with self._pause_lock:
+            self._pauses.clear()
         self._thread = threading.Thread(target=self._run, args=(handler,), name="wake", daemon=True)
         self._thread.start()
 
@@ -125,8 +136,40 @@ class WakeListener:
             self._thread.join(timeout)
             self._thread = None
 
+    # Пока в окне открыт голосовой разговор, «Джарвис» молчит: иначе одну фразу выполнили бы оба.
+    def pause(self, name: str) -> bool:
+        """Берёт или продлевает паузу. True, когда микрофон отпущен и начатая команда закончена."""
+        with self._pause_lock:
+            self._expire()
+            if name not in self._pauses and len(self._pauses) >= MAX_PAUSES:
+                return False
+            self._pauses[name] = time.monotonic() + PAUSE_SECONDS
+        return self._released.wait(PAUSE_WAIT)
+
+    def resume(self, name: str) -> None:
+        with self._pause_lock:
+            self._pauses.pop(name, None)
+
+    def paused(self) -> bool:
+        with self._pause_lock:
+            self._expire()
+            return bool(self._pauses)
+
+    def _expire(self) -> None:
+        now = time.monotonic()
+        self._pauses = {name: until for name, until in self._pauses.items() if until > now}
+
+    def _claim(self) -> bool:
+        """Занять микрофон. Под одной блокировкой с pause(): пауза либо уже видна, либо дождётся освобождения."""
+        with self._pause_lock:
+            self._expire()
+            if self._pauses:
+                return False
+            self._released.clear()
+            return True
+
     def _active(self) -> bool:
-        return not self._stop.is_set() and self._permissions.allowed("mic")
+        return not self._stop.is_set() and self._permissions.allowed("mic") and not self.paused()
 
     def _model_path(self) -> Path:
         if self._custom_model:
@@ -152,7 +195,14 @@ class WakeListener:
                     path = self._model_path()
                     self.status = "загружается"
                     model = Model(str(path))
-                self._listen(model, handler)
+                if not self._claim():
+                    self.status = PAUSED
+                    self._stop.wait(0.3)
+                    continue
+                try:
+                    self._listen(model, handler)
+                finally:
+                    self._released.set()
             except Exception as exc:
                 log.warning("Модуль «Джарвис»: %r", exc)
                 self.status = f"ошибка: {exc}"[:200]

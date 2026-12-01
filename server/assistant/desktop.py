@@ -118,7 +118,9 @@ class AppWindow:
                 return  # окно ещё открывается: второе не нужно
             process = subprocess.Popen(
                 [str(self._edge), f"--app={_page_url(self._port)}", f"--user-data-dir={BROWSER_PROFILE_DIR}",
-                 "--no-first-run", "--disable-background-mode"])
+                 "--no-first-run", "--disable-background-mode",
+                 # Закрытое другим окном — ещё не свёрнутое: иначе разговор обрывался бы, открыв программу.
+                 "--disable-features=CalculateNativeWinOcclusion"])
             if not running:  # при работающем Edge новый процесс лишь передаёт ему окно и выходит
                 self._process, self._launched, self._shown = process, time.monotonic(), False
 

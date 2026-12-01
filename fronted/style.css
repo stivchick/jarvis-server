@@ -108,6 +108,36 @@ textarea::placeholder,input::placeholder{color:var(--muted)}
 @keyframes ring{from{transform:scale(.9);opacity:.9}to{transform:scale(1.25);opacity:0}}
 @keyframes blink{50%{opacity:.3}}
 
+#voice{position:fixed;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px var(--side) 20px;background:linear-gradient(var(--bg-top),var(--bg));text-align:center;animation:appear .2s ease-out;--tint:var(--accent)}
+#voice[data-voice=wait]{--tint:#22529F}
+#voice[data-voice=thinking]{--tint:var(--violet)}
+#voice[data-voice=speaking]{--tint:var(--green)}
+#voice[data-voice=confirm]{--tint:var(--amber)}
+#voice[data-voice=off]{--tint:var(--off)}
+#voice[data-voice=error]{--tint:var(--rec)}
+#voice h2{font-size:1.4rem}
+#voiceHint{min-height:1.5em}
+#voiceOrb{position:relative;flex:none;width:clamp(150px,34vh,290px);aspect-ratio:1;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:none;--loud:0}
+#voiceOrb::before,#voiceOrb::after{content:"";position:absolute;border-radius:50%;background:var(--tint);transition:background .3s,transform .12s}
+#voiceOrb::before{inset:11%;opacity:.12;transform:scale(calc(1 + .28*var(--loud)))}
+#voiceOrb::after{inset:17%;opacity:.24;transform:scale(calc(1 + .15*var(--loud)))}
+#voiceOrb .core{background:var(--tint);width:60%}
+[data-voice=speaking] #voiceOrb::before,[data-voice=speaking] #voiceOrb::after{animation:wave 1.5s linear infinite}
+[data-voice=speaking] #voiceOrb::after{animation-delay:.75s}
+[data-voice=confirm] #voiceOrb::before{animation:breathe 3.8s ease-in-out infinite}
+[data-voice=thinking] #voiceOrb::after{background:none;opacity:1;border:5px solid transparent;border-top-color:var(--tint);border-bottom-color:var(--tint);inset:13%;animation:spin 1.2s linear infinite}
+[data-voice=error] #voiceOrb{animation:shake .5s ease-out}
+@keyframes wave{from{transform:scale(.75);opacity:.35}to{transform:scale(1.25);opacity:0}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes shake{25%,75%{transform:translateX(-6px)}50%{transform:translateX(6px)}}
+#voiceWords{flex:1;min-height:0;width:100%;max-width:760px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+#voiceAnswer{font-size:1.08rem;text-align:left;overflow-wrap:anywhere}
+#voiceAsk .ask{text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+#voiceButtons{flex:none;display:flex;justify-content:center;gap:48px;padding-top:8px}
+#voiceButtons button{display:flex;flex-direction:column;align-items:center;gap:8px;width:130px;padding:0;border:0;background:none;color:var(--muted)}
+#voiceButtons .icon{width:60px;height:60px;padding:18px;border-radius:50%;background:var(--card-hi);color:var(--ink)}
+#voiceExit .icon{background:var(--rec)!important}
+
 #toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);width:max-content;max-width:min(92vw,620px);padding:12px 18px;border-radius:14px;background:var(--err);overflow-wrap:anywhere;z-index:5}
 dialog{width:min(92vw,460px);max-height:90vh;padding:22px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);color:var(--ink)}
 dialog::backdrop{background:rgba(4,8,18,.65)}

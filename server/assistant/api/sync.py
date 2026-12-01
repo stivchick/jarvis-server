@@ -3,9 +3,10 @@
 import asyncio
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from assistant.api.deps import Services
+from assistant.api.local import is_local
 from assistant.errors import ToolError
 from assistant.storage.chats import MAX_CHATS
 from assistant.storage.permissions import TITLES
@@ -37,7 +38,7 @@ async def health(services: Services):
 
 
 @router.get("/api/state")
-def state(services: Services, chat: str = ""):
+def state(request: Request, services: Services, chat: str = ""):
     """Всё, что нужно клиентам для синхронизации, одним запросом."""
     chats = services.chats.all_chats()
     if chat not in [c["id"] for c in chats]:
@@ -57,7 +58,7 @@ def state(services: Services, chat: str = ""):
         "reminders": {"due": [r for r in reminders if r["at"] <= now],
                       "upcoming": _upcoming([r for r in reminders if r["at"] > now])},
         "permissions": services.permissions.get_all(), "permission_titles": TITLES,
-        "pc_control": services.pc is not None, "jarvis": services.wake.status,
+        "local": is_local(request), "pc_control": services.pc is not None, "jarvis": services.wake.status,
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
         "system": hardware.quick_status(), "wake": hardware.wake_targets(),
     }

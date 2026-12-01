@@ -7,6 +7,7 @@ import atexit
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -1901,6 +1902,245 @@ class TrayTests(unittest.TestCase):
     def test_missing_library_does_not_break_start(self):
         with patch.dict(sys.modules, {"pystray": None}), self.assertLogs("assistant.tray", "WARNING"):
             self.assertIsNone(tray.create("Ассистент", Mock(), Mock()))
+
+
+def local_client(base="http://localhost:8000", host="127.0.0.1"):
+    return TestClient(main.app, base_url=base, client=(host, 50000))
+
+
+class LocalRequestTests(unittest.TestCase):
+    """«Этот ПК» решает сервер: через туннель запросы тоже приходят с 127.0.0.1."""
+
+    def local(self, client, **headers):
+        return client.get("/api/state", headers={**KEY, **headers}).json()["local"]
+
+    def test_own_window_is_local(self):
+        for base in ("http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000"):
+            self.assertTrue(self.local(local_client(base)), base)
+        self.assertTrue(self.local(local_client(host="::1")))
+        self.assertTrue(self.local(local_client(), Origin="http://localhost:8000"))
+
+    def test_everything_doubtful_is_not_local(self):
+        for name in ("CF-Connecting-IP", "CF-Ray", "Cdn-Loop", "X-Forwarded-For", "X-Forwarded-Proto", "Forwarded",
+                     "X-Real-IP", "Via"):
+            self.assertFalse(self.local(local_client(), **{name: "127.0.0.1"}), name)
+        for base in ("http://abc.trycloudflare.com", "http://192.168.0.5:8000", "http://localhost.evil.com",
+                     "http://evil.localhost:8000"):
+            self.assertFalse(self.local(local_client(base)), base)
+        for host in ("192.168.0.7", "8.8.8.8", "testclient"):
+            self.assertFalse(self.local(local_client(host=host)), host)
+        for origin in ("https://evil.com", "null", "http://localhost:5173", "https://localhost:8000"):
+            self.assertFalse(self.local(local_client(), Origin=origin), origin)
+
+
+class WakePauseTests(unittest.TestCase):
+    """Пока в окне идёт разговор, «Джарвис» не слушает: одна фраза не выполняется дважды."""
+
+    def setUp(self):
+        outer = self
+        self.streams = 0
+        self.say = False      # прозвучало слово «Джарвис»
+        self.calls = []
+
+        class Stream:
+            def __init__(self, callback, **_):
+                self.callback, self.done = callback, threading.Event()
+
+            def __enter__(self):
+                outer.streams += 1
+                self.thread = threading.Thread(target=self.feed, daemon=True)
+                self.thread.start()
+
+            def feed(self):
+                while not self.done.wait(0.005):
+                    self.callback(bytes(wake.BLOCK * 2), wake.BLOCK, None, None)
+
+            def __exit__(self, *_):
+                self.done.set()
+                self.thread.join(2)
+                outer.streams -= 1
+
+        class Recognizer:
+            def __init__(self, *_):
+                pass
+
+            def AcceptWaveform(self, block):
+                return False
+
+            def PartialResult(self):
+                word, outer.say = outer.say, False
+                return "джарвис" if word else ""
+
+            def Reset(self):
+                pass
+
+        modules = {"sounddevice": Mock(RawInputStream=Stream),
+                   "vosk": Mock(KaldiRecognizer=Recognizer, Model=Mock(), SetLogLevel=Mock())}
+        for patcher in (patch.dict(sys.modules, modules), patch.object(wake, "beep"),
+                        patch.object(wake.WakeListener, "_model_path", return_value=Path("model")),
+                        patch.object(wake, "PAUSE_WAIT", 1.0)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.permissions = Mock(allowed=lambda name: name == "mic")
+        self.speaker = Mock(ticket=lambda: 0)
+        self.hold = threading.Event()
+        self.hold.set()
+        self.listener = wake.WakeListener(S.settings, self.permissions, self.speaker)
+        self.listener.start(self.command)
+        self.addCleanup(self.listener.stop)
+        self.until(lambda: self.listener.status == "слушает")
+
+    def command(self, wav):
+        self.calls.append(wav)
+        self.hold.wait(5)
+        return "готово"
+
+    def until(self, check, seconds=4):
+        deadline = time.monotonic() + seconds
+        while not check():
+            self.assertLess(time.monotonic(), deadline, "не дождались")
+            time.sleep(0.005)
+
+    def test_pause_releases_microphone_and_resume_returns_it(self):
+        self.assertTrue(self.listener.pause("window-1"))
+        self.assertEqual(self.streams, 0)
+        self.until(lambda: self.listener.status == wake.PAUSED)
+        self.say = True
+        time.sleep(0.1)
+        self.assertEqual(self.calls, [])
+        self.say = False
+        self.listener.resume("window-1")
+        self.until(lambda: self.streams == 1 and self.listener.status == "слушает")
+        self.say = True
+        self.until(lambda: self.calls)
+
+    def test_command_being_recorded_is_dropped(self):
+        started = threading.Event()
+
+        def record(next_block, preroll, threshold):
+            started.set()
+            while next_block() is not None:
+                pass
+            return preroll
+
+        with patch.object(wake, "record_command", record):
+            self.say = True
+            self.assertTrue(started.wait(3))
+            self.assertTrue(self.listener.pause("window-1"))
+        self.assertEqual(self.calls, [])
+
+    def test_window_waits_until_started_command_is_finished_and_spoken(self):
+        spoken = threading.Event()
+        self.speaker.speak.side_effect = lambda *_: spoken.wait(5)
+        self.hold.clear()
+        with patch.object(wake, "record_command", lambda *_: [b""]), patch.object(wake, "PAUSE_WAIT", 0.1):
+            self.say = True
+            self.until(lambda: self.calls)
+            self.assertFalse(self.listener.pause("window-1"))  # ещё выполняется
+            self.hold.set()
+            self.until(lambda: self.speaker.speak.called)
+            self.assertFalse(self.listener.pause("window-1"))  # ещё говорит
+            spoken.set()
+            self.until(lambda: self.listener.pause("window-1"))
+        self.assertEqual((len(self.calls), self.streams), (1, 0))
+
+    def test_lost_window_does_not_leave_jarvis_deaf(self):
+        with patch.object(wake, "PAUSE_SECONDS", 0.2):
+            self.assertTrue(self.listener.pause("window-1"))
+            self.until(lambda: self.listener.status == "слушает")  # продления не было
+
+    def test_renewal_keeps_pause_and_windows_are_independent(self):
+        with patch.object(wake, "PAUSE_SECONDS", 0.5):
+            for _ in range(8):
+                self.assertTrue(self.listener.pause("window-1"))
+                time.sleep(0.1)
+                self.assertEqual(self.streams, 0)
+        self.listener.pause("window-2")
+        self.listener.resume("window-1")
+        self.assertTrue(self.listener.paused())
+        self.listener.resume("window-2")
+        self.assertFalse(self.listener.paused())
+
+    def test_microphone_is_never_claimed_during_pause(self):
+        self.listener.pause("window-1")
+        self.assertFalse(self.listener._claim())
+        self.assertTrue(self.listener._released.is_set())
+
+    def test_number_of_windows_is_limited(self):
+        for i in range(wake.MAX_PAUSES):
+            self.assertTrue(self.listener.pause(f"window-{i}"))
+        self.assertFalse(self.listener.pause("window-more"))
+        self.assertEqual(len(self.listener._pauses), wake.MAX_PAUSES)
+
+    def test_stop_works_during_pause_and_restart_forgets_it(self):
+        self.listener.pause("window-1")
+        thread = self.listener._thread
+        self.listener.stop()
+        self.assertFalse(thread.is_alive())
+        self.listener.start(self.command)
+        self.until(lambda: self.streams == 1)
+
+
+class WakePauseApiTests(unittest.TestCase):
+    ID = {"id": "0123abcd-0000-4000-8000-000000000000"}
+
+    def setUp(self):
+        self.addCleanup(S.wake.resume, self.ID["id"])
+
+    def test_only_own_window_can_pause(self):
+        tunnel = {**KEY, "CF-Connecting-IP": "1.2.3.4"}
+        for client, headers in ((local_client(), tunnel), (local_client("http://a.trycloudflare.com"), KEY),
+                                (local_client(), {**KEY, "Origin": "https://evil.com"})):
+            for path in ("/api/wake/pause", "/api/wake/resume"):
+                self.assertEqual(client.post(path, headers=headers, json=self.ID).status_code, 400)
+        self.assertEqual(local_client().post("/api/wake/pause", json=self.ID).status_code, 401)
+        self.assertFalse(S.wake.paused())
+
+    def test_pause_and_resume(self):
+        before = PERMISSIONS.get_all()
+        answer = local_client().post("/api/wake/pause", headers=KEY, json=self.ID).json()
+        self.assertEqual(answer, {"ready": True, "seconds": wake.PAUSE_SECONDS})
+        self.assertTrue(S.wake.paused())
+        self.assertEqual(PERMISSIONS.get_all(), before)  # разрешение микрофона не тронуто
+        for _ in range(2):
+            self.assertEqual(local_client().post("/api/wake/resume", headers=KEY, json=self.ID).json(), {"ok": True})
+        self.assertFalse(S.wake.paused())
+
+    def test_bad_id_is_refused(self):
+        for value in ("", "short", "x" * 65, "a b c d e f g", 5, None):
+            answer = local_client().post("/api/wake/pause", headers=KEY, json={"id": value})
+            self.assertEqual(answer.status_code, 400, value)
+        self.assertFalse(S.wake.paused())
+
+
+class VoiceClientTests(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_pause_rules_are_the_same_as_on_the_phone(self):
+        java = (self.ROOT / "android/src/app/jarvis/remote/Vad.java").read_text(encoding="utf-8")
+        script = (self.ROOT / "fronted/vad.js").read_text(encoding="utf-8")
+        numbers = dict(re.findall(r"static final int (\w+) = ([\d *]+);", java))
+        numbers["FRAME"] = "320"  # RATE / 50
+        names = re.findall(r"(\w+): (\d+)", script.split("};")[0])
+        self.assertGreaterEqual(len(names), 12)
+        for name, value in names:
+            self.assertEqual(int(value), eval(numbers[name], {}), name)
+
+    def test_conversation_files_are_served(self):
+        page = local_client().get("/").text
+        self.assertIn('id="voice"', page)
+        for path in ("/vad.js", "/voice.js", "/mic-worklet.js", "/icons.js"):
+            answer = local_client().get(path)
+            self.assertEqual(answer.status_code, 200, path)
+            self.assertIn("javascript", answer.headers["content-type"])
+
+    def test_wav_of_the_window_is_accepted(self):
+        with patch.object(S.gemini, "transcribe", new=AsyncMock(return_value="")) as heard:
+            answer = local_client().post("/api/voice", headers=KEY, data={"session_id": "x1"},
+                                         files={"audio": ("voice.wav", wake.to_wav([bytes(6400)]), "audio/wav")})
+        self.assertEqual((answer.status_code, answer.json()["transcript"]), (200, ""))
+        self.assertEqual(heard.call_args.args[1], "audio/wav")
+        self.assertFalse(CHATS.exists("x1"))
 
 
 class AppWindowTests(unittest.TestCase):

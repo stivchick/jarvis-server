@@ -555,6 +555,132 @@ public class ScreenTest {
         voice.pause().stop().destroy();
     }
 
+    private static void set(Object owner, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(owner, value);
+    }
+
+    private void call(String name) throws Exception {
+        java.lang.reflect.Method method = VoiceActivity.class.getDeclaredMethod(name);
+        method.setAccessible(true);
+        method.invoke(talk);
+    }
+
+    /** Ответ звучит: так же, как после события синтезатора onStart. */
+    private void speaking() throws Exception {
+        settle();
+        call("stopCapture");
+        set(talk, "follow", true);
+        set(talk, "speaking", true);
+        call("next");
+        call("startBarge");
+    }
+
+    @Test
+    public void bargeInStopsSpeechAndSendsNothing() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        speaking();
+        assertNotNull("слушает, не перебьют ли", field(talk, "barge"));
+        assertNull("обычный микрофон выключен", field(talk, "capture"));
+        Thread.sleep(900);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("тишина не перебивает", true, field(talk, "speaking"));
+        sound = 8000;
+        for (int i = 0; i < 30 && (Boolean) field(talk, "speaking"); i++) {
+            Thread.sleep(50);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+        sound = 10;
+        assertEquals("замолчал", false, field(talk, "speaking"));
+        assertNull(field(talk, "barge"));
+        settle();
+        assertEquals("тем же путём, что «стоп»", 1, count("POST /api/tts/stop"));
+        assertEquals("речь поверх ответа не отправляется", 0, count("POST /api/voice"));
+        VoiceCapture capture = (VoiceCapture) field(talk, "capture");
+        assertNotNull("слушает заново", capture);
+        assertEquals("окно продолжения", 8 * 50, field(capture, "silenceFrames"));
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void bargeInCanBeSwitchedOff() throws Exception {
+        prefs.edit().putBoolean("bargeIn", false).apply();
+        ActivityController<VoiceActivity> voice = talkScreen();
+        speaking();
+        assertNull(field(talk, "barge"));
+        assertEquals(true, field(talk, "speaking"));
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void bargeInNeverListensWithMicrophoneOffOrAfterLeaving() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        speaking();
+        assertNotNull(field(talk, "barge"));
+        set(talk, "micOn", false);
+        call("next");
+        assertNull("микрофон выключили", field(talk, "barge"));
+        call("startBarge");
+        assertNull(field(talk, "barge"));
+        set(talk, "micOn", true);
+        speaking();
+        voice.pause();
+        assertNull("ушли с экрана", field(talk, "barge"));
+        assertEquals(false, field(talk, "speaking"));
+        voice.resume();
+        settle();
+        assertNull("сам микрофон не включился", field(talk, "capture"));
+        voice.stop().destroy();
+    }
+
+    @Test
+    public void bargeInKeepsConfirmationForButton() throws Exception {
+        ActivityController<VoiceActivity> voice = talkScreen();
+        java.lang.reflect.Method ask = VoiceActivity.class.getDeclaredMethod("ask", JSONObject.class);
+        ask.setAccessible(true);
+        ask.invoke(talk, new JSONObject().put("id", "a1").put("text", "Выключить компьютер?"));
+        speaking();
+        Thread.sleep(900);
+        sound = 8000;
+        for (int i = 0; i < 40 && (Boolean) field(talk, "speaking"); i++) {
+            Thread.sleep(50);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+        settle();
+        assertEquals("замолчал", false, field(talk, "speaking"));
+        assertEquals(Emblem.CONFIRM, ((Emblem) field(talk, "emblem")).state());
+        assertNull(field(talk, "capture"));
+        assertNull(field(talk, "barge"));
+        assertEquals(0, count("POST /api/confirm"));
+        voice.pause().stop().destroy();
+    }
+
+    @Test
+    public void followUpWindowClosesWithSilence() throws Exception {
+        state = new JSONObject(state).put("voice", new JSONObject().put("follow_up", 3)).toString();
+        open();
+        assertEquals(3, prefs.getInt("followUp", 0));
+        ActivityController<VoiceActivity> voice = talkScreen();
+        settle();
+        assertEquals("первой фразы ждёт долго", 30 * 50, field(field(talk, "capture"), "silenceFrames"));
+        call("stopCapture");
+        set(talk, "follow", true);
+        call("listen");
+        assertEquals(3 * 50, field(field(talk, "capture"), "silenceFrames"));
+        for (int i = 0; i < 100 && field(talk, "capture") != null; i++) {
+            Thread.sleep(50);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+        }
+        assertEquals(Emblem.OFF, ((Emblem) field(talk, "emblem")).state());
+        settle();
+        assertNull("сам не включился", field(talk, "capture"));
+        ((View) field(talk, "emblem")).performClick();
+        settle();
+        assertEquals("после касания — снова долго", 30 * 50, field(field(talk, "capture"), "silenceFrames"));
+        voice.pause().stop().destroy();
+    }
+
     @Test
     public void listenLeavingTurnsMicrophoneOff() throws Exception {
         ActivityController<VoiceActivity> voice = talkScreen();

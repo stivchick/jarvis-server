@@ -77,7 +77,16 @@ public class SettingsActivity extends Activity {
                 prefs.edit().putBoolean("speak", on).apply();
             }
         });
-        section(page, "Телефон").addView(voice);
+        Switch barge = toggle("Прерывание: замолкать, если заговорили во время ответа");
+        barge.setChecked(prefs.getBoolean("bargeIn", true));
+        barge.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            public void onCheckedChanged(CompoundButton view, boolean on) {
+                prefs.edit().putBoolean("bargeIn", on).apply();
+            }
+        });
+        LinearLayout phone = section(page, "Телефон");
+        phone.addView(voice);
+        phone.addView(barge);
 
         LinearLayout access = section(page, "Разрешения на ПК");
         rights = Ui.column(this);

@@ -36,6 +36,15 @@ public final class VadTest {
             events.append(feed(vad, 15, 3000, 500)).append(feed(vad, 5, 80, 20));
         }
         check("фраза не длиннее минуты", events.substring(0, 2), "SF");
+        check("тишина не перебивает", "" + barge(400, 50), "-1");
+        check("эхо не перебивает", "" + barge(400, 3000), "-1");
+        check("эхо с колебаниями не перебивает", "" + barge(25, 3000, 100, 5000, 100, 2000, 100, 5900), "-1");
+        check("хлопок не перебивает", "" + barge(25, 100, 10, 9000, 100, 100), "-1");
+        check("тихая речь не перебивает", "" + barge(25, 100, 200, 1100), "-1");
+        check("речь перебивает через 0,24 с", "" + barge(25, 100, 50, 4000), "36");
+        check("в начале ответа не перебивает", "" + barge(25, 9000), "-1");
+        check("речь поверх эха", "" + (barge(25, 1500, 50, 100, 50, 6000) > 75), "true");
+
         System.out.println("OK");
     }
 
@@ -65,6 +74,20 @@ public final class VadTest {
             }
         }
         return events.toString();
+    }
+
+    /** Номер кадра, на котором прерывание сработало; levels — пары «сколько кадров, громкость». */
+    private static int barge(int... levels) {
+        Barge barge = new Barge();
+        int frame = 0;
+        for (int i = 0; i < levels.length; i += 2) {
+            for (int n = 0; n < levels[i]; n++, frame++) {
+                if (barge.add(levels[i + 1])) {
+                    return frame;
+                }
+            }
+        }
+        return -1;
     }
 
     private static void check(String name, String got, String expected) {

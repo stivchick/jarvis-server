@@ -313,6 +313,10 @@ public class MainActivity extends Activity {
             setStatus("Готов");
         }
         noticeStop(data.optJSONObject("speech"));
+        JSONObject voice = data.optJSONObject("voice");
+        if (voice != null && voice.optInt("follow_up") != prefs.getInt("followUp", 0)) {
+            prefs.edit().putInt("followUp", voice.optInt("follow_up")).apply();
+        }
         if (Chats.contains(data.optJSONArray("chats"), chatId())) {
             Chats.saved(prefs); // первое сообщение дошло: это уже не черновик
         } else if (!Chats.isDraft(prefs) && !data.optString("chat").isEmpty()) {

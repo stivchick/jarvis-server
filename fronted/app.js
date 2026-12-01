@@ -642,6 +642,9 @@
     isLocal: () => state?.local === true,
     began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
     hush: () => silence(),
+    barge: () => store.get('barge', '1') === '1',
+    followUp: () => state?.voice?.follow_up || 8, // прежний сервер числа не сообщает
+    stopSpeech,
   });
 
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
@@ -666,6 +669,8 @@
   const syncTts = () => { $('ttsBtn').setAttribute('aria-pressed', S.tts); $('ttsBtn').textContent = 'Озвучка: ' + (S.tts ? 'вкл' : 'выкл'); };
   $('ttsBtn').onclick = () => { S.tts = !S.tts; store.set('tts', S.tts ? '1' : '0'); if (!S.tts) silence(); syncTts(); };
   syncTts();
+  $('barge').checked = store.get('barge', '1') === '1';
+  $('barge').onchange = (e) => store.set('barge', e.target.checked ? '1' : '0');
   $('stopTts').onclick = stopSpeech; // работает всегда: и пока идёт ответ, и при выключенной озвучке
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open && !talk.active) stopSpeech(); });
 

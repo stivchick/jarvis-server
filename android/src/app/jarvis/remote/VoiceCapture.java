@@ -26,15 +26,16 @@ final class VoiceCapture {
         void failed(String why);
     }
 
-    private static final int SILENCE_FRAMES = 30 * 50; // 30 с без законченной фразы
     private static final int TAIL_FRAMES = 15;         // 0,3 с тишины оставляем в конце фразы
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Listener listener;
+    private final int silenceFrames; // столько без законченной фразы — и микрофон выключается
     private volatile boolean stopped;
     private volatile boolean finishing;
 
-    VoiceCapture(Listener listener) {
+    VoiceCapture(Listener listener, int seconds) {
+        silenceFrames = seconds * 50;
         this.listener = listener;
     }
 
@@ -140,7 +141,7 @@ final class VoiceCapture {
                 return;
             }
             // Счётчик идёт и во время шума, который окажется не речью.
-            if (++total >= SILENCE_FRAMES && !vad.speaking()) {
+            if (++total >= silenceFrames && !vad.speaking()) {
                 post(new Runnable() {
                     public void run() {
                         listener.silence();

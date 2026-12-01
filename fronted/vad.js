@@ -56,3 +56,23 @@ class Vad {
     return floor;
   }
 }
+
+// Заговорил ли пользователь поверх ответа: те же правила и числа, что в Barge.java. Громкое эхо порог только
+// поднимает, поэтому ошибка — не перебить, а не замолчать зря.
+const BARGE = { WARM: 25, SPAN: 15, LOUD: 12, LEAST: 1200, RATIO: 2 };
+
+class Barge {
+  constructor() { this.recent = new Array(BARGE.SPAN).fill(false); this.frames = this.echo = 0; }
+
+  // Громкость кадра -> true, когда пора замолчать.
+  add(level) {
+    if (this.frames++ < BARGE.WARM) { // в начале ответа только измеряется эхо
+      this.echo = Math.max(this.echo, level);
+      return false;
+    }
+    const loud = level > Math.max(BARGE.LEAST, this.echo * BARGE.RATIO);
+    this.recent[this.frames % BARGE.SPAN] = loud;
+    if (!loud) this.echo = Math.max(this.echo * 0.995, level);
+    return this.recent.filter(Boolean).length >= BARGE.LOUD;
+  }
+}

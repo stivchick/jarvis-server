@@ -30,8 +30,9 @@ import java.util.Locale;
 
 /**
  * Разговор голосом без текстового поля: слушает одну фразу, отправляет её в /api/voice, озвучивает ответ и снова
- * слушает. Пока идёт запрос, звучит ответ или ждут кнопки, микрофон выключен: Джарвис не слышит сам себя, а
- * подтверждения даются только касанием. Сам микрофон не включается: после ухода с экрана, долгой тишины или
+ * слушает. Пока идёт запрос или ждут кнопки, микрофон выключен, подтверждения даются только касанием. Пока звучит
+ * ответ, микрофон лишь замечает, что пользователь заговорил (настройка «Прерывание»): этот звук не хранится и не
+ * отправляется. После ответа ждёт продолжения недолго. Сам микрофон не включается: после ухода с экрана, долгой тишины или
  * ошибки нужно нажать.
  */
 public class VoiceActivity extends Activity {
@@ -39,6 +40,8 @@ public class VoiceActivity extends Activity {
     static volatile boolean open;
 
     private static final int ASK_MIC = 1;
+    private static final int FIRST_SECONDS = 30;   // сколько ждать первой фразы
+    private static final int FOLLOW_SECONDS = 8;   // после ответа, если компьютер числа не сообщил
     private static final int MAX_UNHEARD = 3;
     private static final int ECHO_PAUSE_MS = 350; // хвост своего же голоса в микрофон не попадает
     private static final int SPEECH_CHUNK = 3000; // синтезатор не принимает слишком длинный текст
@@ -47,6 +50,8 @@ public class VoiceActivity extends Activity {
     private SharedPreferences prefs;
     private AudioManager audio;
     private VoiceCapture capture;
+    private BargeIn barge;
+    private boolean follow;        // только что был ответ: окно продолжения короткое
     private TextToSpeech tts;
     private boolean ttsChecked;
     private boolean ttsReady;
@@ -246,13 +251,17 @@ public class VoiceActivity extends Activity {
         if (!visible) {
             return;
         }
+        if (!speaking || !micOn || failed) {
+            stopBarge();
+        }
         if (busy) {
             stopCapture();
             display(Emblem.THINKING, "Думаю…", muted
                     ? "Ответ не буду озвучивать: он появится на экране." : "Коснитесь, чтобы не озвучивать ответ.");
         } else if (speaking) {
             stopCapture();
-            display(Emblem.SPEAKING, "Говорю", "Коснитесь, чтобы перебить.");
+            display(Emblem.SPEAKING, "Говорю", micOn && !failed && interrupts()
+                    ? "Заговорите, чтобы перебить, или коснитесь." : "Коснитесь, чтобы перебить.");
         } else if (failed) {
             stopCapture();
             display(Emblem.ERROR, "Ошибка", "Микрофон выключен. Коснитесь, чтобы продолжить.");
@@ -342,6 +351,7 @@ public class VoiceActivity extends Activity {
         micOn = true;
         failed = false;
         unheard = 0;
+        follow = false;
     }
 
     private void turnOff(String why) {
@@ -389,7 +399,7 @@ public class VoiceActivity extends Activity {
                 fail(why);
                 next();
             }
-        });
+        }, follow ? Math.max(3, prefs.getInt("followUp", FOLLOW_SECONDS)) : FIRST_SECONDS);
         capture = mine[0];
         capture.start();
     }
@@ -400,6 +410,55 @@ public class VoiceActivity extends Activity {
             capture.stop();
             capture = null;
         }
+    }
+
+    // ---------- прерывание ----------
+
+    private boolean interrupts() {
+        return prefs.getBoolean("bargeIn", true);
+    }
+
+    /** Начинается, когда ответ уже звучит: сначала измеряется эхо. */
+    private void startBarge() {
+        if (barge != null || !visible || busy || !speaking || !micOn || failed || !interrupts()
+                || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        barge = new BargeIn(new BargeIn.Listener() {
+            public void spoke() {
+                barge = null;
+                if (speaking) {
+                    stopSpeaking();
+                    tellStop();
+                    next();
+                }
+            }
+        });
+        barge.start();
+    }
+
+    private void stopBarge() {
+        if (barge != null) {
+            barge.stop();
+            barge = null;
+        }
+    }
+
+    /** Тем же путём, что «Стоп озвучка»: замолчит и компьютер, и остальные устройства. */
+    private void tellStop() {
+        final Api api = api();
+        new Thread() {
+            public void run() {
+                try {
+                    Api.Reply reply = api.send("POST", "/api/tts/stop", null);
+                    if (reply.status == 200) {
+                        seenStop = Math.max(seenStop, new JSONObject(reply.body).optLong("stop_id"));
+                    }
+                } catch (Exception ignored) {
+                    // телефон уже замолчал; до компьютера команда не дошла
+                }
+            }
+        }.start();
     }
 
     // ---------- запросы ----------
@@ -453,6 +512,7 @@ public class VoiceActivity extends Activity {
                             return;
                         }
                         busy = false;
+                        follow = result != null; // окно продолжения — только после ответа
                         if (result == null) {
                             fail(text);
                         } else {
@@ -551,7 +611,14 @@ public class VoiceActivity extends Activity {
 
     private void listenToSpeech() {
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            public void onStart(String utterance) {
+            public void onStart(final String utterance) {
+                handler.post(new Runnable() {
+                    public void run() {
+                        if (speaking && utterance.endsWith("-" + speech)) {
+                            startBarge();
+                        }
+                    }
+                });
             }
 
             public void onDone(String utterance) {
@@ -623,6 +690,7 @@ public class VoiceActivity extends Activity {
 
     private void spoken() {
         speaking = false;
+        stopBarge();
         handler.removeCallbacks(speechWatch);
         next();
     }
@@ -630,6 +698,7 @@ public class VoiceActivity extends Activity {
     private void stopSpeaking() {
         speech++;
         speaking = false;
+        stopBarge();
         unspoken = null;
         handler.removeCallbacks(speechWatch);
         tts.stop();
@@ -719,6 +788,7 @@ public class VoiceActivity extends Activity {
             stopSpeaking();
         }
         visible = false;
+        stopBarge();
         stopCapture();
         audio.abandonAudioFocus(focus);
         super.onPause();
@@ -732,6 +802,7 @@ public class VoiceActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopBarge();
         stopCapture();
         tts.shutdown();
         super.onDestroy();

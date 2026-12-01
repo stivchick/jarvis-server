@@ -1,0 +1,150 @@
+<!-- Проверка разговора в окне без микрофона: запускает test_features.py в Edge. Пользователю не отдаётся. -->
+<script>
+const results = [];
+const check = (name, got, want) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${name}: получилось ${JSON.stringify(got)}, нужно ${JSON.stringify(want)}`);
+  results.push(name);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (id) => document.getElementById(id);
+
+// Выдуманные микрофон, голос и сервер.
+const mics = [];
+class FakeMic {
+  constructor(on, seconds) { this.on = on; this.seconds = seconds; this.alive = false; mics.push(this); }
+  start() { this.alive = true; this.on.started?.(); }
+  stop() { this.alive = false; }
+}
+let barges = [];
+class FakeBarge {
+  constructor(spoke) { this.spoke = spoke; this.alive = false; barges.push(this); }
+  start() { this.alive = true; }
+  stop() { this.alive = false; }
+}
+VoiceCapture = FakeMic;
+BargeIn = FakeBarge;
+const said = [];
+const fake = { speaking: false, pending: false, getVoices: () => [], cancel() { this.speaking = false; },
+  speak(u) { said.push(u); this.speaking = true; u.onstart?.(); } };
+Object.defineProperty(window, 'speechSynthesis', { value: fake });
+Object.defineProperty(window, 'isSecureContext', { value: true });
+Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia() {} } });
+let hidden = false;
+Object.defineProperty(document, 'hidden', { get: () => hidden });
+
+const calls = [];
+let reply = { transcript: 'привет', reply_text: 'Здравствуйте.' };
+let failWith = null;
+let allowBarge = true;
+let stops = 0;
+const app = {
+  api: async (path, options) => {
+    calls.push(path);
+    if (path.startsWith('/api/tts/wait')) { await sleep(2000); return { json: async () => ({ stop_id: 0, stopped_ago: null }) }; }
+    if (path.startsWith('/api/wake')) return { json: async () => ({ ready: true, ok: true }) };
+    if (failWith) throw failWith;
+    return { json: async () => reply };
+  },
+  explain: () => 'ошибка', sessionId: () => 'x', sync: () => {}, rate: () => 1, isLocal: () => true, began: () => {}, hush: () => {},
+  barge: () => allowBarge, followUp: () => 8, stopSpeech: () => { stops++; },
+};
+const state = () => $('voice').dataset.voice;
+const mic = () => mics.filter((m) => m.alive);
+const barge = () => barges.filter((b) => b.alive);
+const interrupt = () => { const b = barge()[0]; b.stop(); b.spoke(); }; // как настоящий: сначала отпускает микрофон
+const phrase = async () => { const m = mic()[0]; m.stop(); m.on.phrase(new Blob(['x'])); await sleep(50); };
+const ended = async () => { fake.speaking = false; said.at(-1).onend?.(); await sleep(450); };
+
+(async () => {
+  // Порог прерывания.
+  const run = (...levels) => { const b = new Barge(); return levels.flatMap(([n, l]) => Array(n).fill(l)).findIndex((l) => b.add(l)); };
+  check('тишина не перебивает', run([400, 50]), -1);
+  check('эхо не перебивает', run([400, 3000]), -1);
+  check('эхо с колебаниями не перебивает', run([25, 3000], [100, 5000], [100, 2000], [100, 5900]), -1);
+  check('хлопок не перебивает', run([25, 100], [10, 9000], [100, 100]), -1);
+  check('тихая речь не перебивает', run([25, 100], [200, 1100]), -1);
+  check('речь перебивает через 0,24 с', run([25, 100], [50, 4000]), 36);
+  check('в начале ответа не перебивает', run([25, 9000]), -1);
+  check('речь поверх эха', run([25, 1500], [50, 100], [50, 6000]) > 75, true);
+
+  const talk = Voice(app);
+  talk.open();
+  await sleep(500);
+  check('слушает', [state(), mic().length, barge().length], ['listening', 1, 0]);
+  check('сначала ждёт долго', mic()[0].seconds, 30);
+  await phrase();
+  check('отвечает, обычный микрофон выключен', [state(), mic().length], ['speaking', 0]);
+  check('слушает только, не перебьют ли', barge().length, 1);
+  await ended();
+  check('после ответа открыто окно продолжения', [state(), mic().length, barge().length, mic()[0].seconds], ['listening', 1, 0, 8]);
+  const quiet = mic()[0];
+  quiet.stop(); // настоящий микрофон перед этим отпускает себя сам
+  quiet.on.silence();
+  await sleep(500);
+  check('тишина закрывает окно', [state(), mic().length], ['off', 0]);
+  await sleep(1000);
+  check('сам микрофон не включается', mic().length, 0);
+  $('voiceOrb').click();
+  await sleep(450);
+  check('после нажатия снова долгое ожидание', mic()[0].seconds, 30);
+
+  await phrase();
+  const before = calls.filter((c) => c === '/api/voice').length;
+  interrupt();
+  await sleep(450);
+  check('перебили: замолчал и слушает', [fake.speaking, state(), mic().length, barge().length], [false, 'listening', 1, 0]);
+  check('«стоп» ушёл тем же путём', stops, 1);
+  check('речь поверх ответа не отправляется', calls.filter((c) => c === '/api/voice').length, before);
+
+  reply = { transcript: 'удали', reply_text: 'Подтвердите.', confirm: [{ id: 'a', text: 'Удалить?' }] };
+  await phrase();
+  interrupt();
+  await sleep(450);
+  check('кнопка: после прерывания микрофон выключен', [state(), mic().length, barge().length], ['confirm', 0, 0]);
+  check('голосом ничего не подтверждено', calls.includes('/api/confirm'), false);
+  reply = { reply_text: 'Отменено.' };
+  $('voiceAsk').querySelector('button').click();
+  await sleep(50);
+  check('после кнопки отвечает', state(), 'speaking');
+  await ended();
+  check('и снова окно продолжения', [state(), mic()[0].seconds], ['listening', 8]);
+
+  allowBarge = false;
+  reply = { transcript: 'ещё', reply_text: 'Ответ.' };
+  await phrase();
+  check('прерывание выключено в настройках', [state(), barge().length, mic().length], ['speaking', 0, 0]);
+  allowBarge = true;
+  await ended();
+
+  await phrase();
+  $('voiceMic').click();
+  await sleep(50);
+  check('микрофон выключен — не слушает и прерывание', barge().length, 0);
+  await ended();
+  check('выключенный микрофон не включился', [state(), mic().length], ['off', 0]);
+  $('voiceMic').click();
+  await sleep(450);
+
+  await phrase();
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  check('свернули во время ответа', [mic().length, barge().length, fake.speaking], [0, 0, false]);
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await sleep(500);
+  check('после ухода микрофон сам не включается', [state(), mic().length, barge().length], ['off', 0, 0]);
+  $('voiceOrb').click();
+  await sleep(450);
+
+  failWith = { status: 429 };
+  await phrase();
+  await sleep(500);
+  check('ошибка: микрофон выключен', [state(), mic().length, barge().length], ['error', 0, 0]);
+  failWith = null;
+  talk.close();
+  check('закрыто', [mic().length, barge().length], [0, 0]);
+  return 'OK ' + results.length;
+})().catch((e) => 'FAIL ' + e.message + ' ' + (e.stack || '')).then((text) => {
+  document.body.replaceChildren(Object.assign(document.createElement('pre'), { id: 'result', textContent: text }));
+});
+</script>

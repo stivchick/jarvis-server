@@ -2268,14 +2268,50 @@ class VoiceClientTests(unittest.TestCase):
         numbers["FRAME"] = "320"  # RATE / 50
         names = re.findall(r"(\w+): (\d+)", script.split("};")[0])
         self.assertGreaterEqual(len(names), 12)
+        barge = (self.ROOT / "android/src/app/jarvis/remote/Barge.java").read_text(encoding="utf-8")
+        ours = dict(re.findall(r"(\w+): (\d+)", script.split("const BARGE = {")[1].split("};")[0]))
+        self.assertEqual(ours, dict(re.findall(r"static final int (\w+) = (\d+);", barge)))
+        self.assertEqual(len(ours), 5)
         for name, value in names:
             self.assertEqual(int(value), eval(numbers[name], {}), name)
 
     def test_microphone_sound_is_not_processed_by_the_browser(self):
         # Шумоподавление и автогромкость подстраиваются на ходу: ровный шум в начале уходил бы как короткая фраза.
         script = (self.ROOT / "fronted/voice.js").read_text(encoding="utf-8")
-        for name in ("noiseSuppression", "autoGainControl", "echoCancellation"):
-            self.assertEqual(re.findall(name + r": (\w+)", script), ["false"], name)
+        phrases, interruption = script.split("class BargeIn")
+        for part in (phrases, interruption):
+            for name in ("noiseSuppression", "autoGainControl"):
+                self.assertEqual(re.findall(name + r": (\w+)", part), ["false"], name)
+        # Подавление эха — только у прерывания: его звук никуда не отправляется.
+        self.assertEqual(re.findall(r"echoCancellation: (\w+)", phrases), ["false"])
+        self.assertEqual(re.findall(r"echoCancellation: (\w+)", interruption), ["true"])
+        for word in ("push", "wav", "api(", "FormData"):
+            self.assertNotIn(word, interruption.split("class WakePause")[0], word)
+
+    @WINDOWS
+    def test_conversation_window_and_interruption(self):
+        edge = desktop._edge_path()
+        if not edge:
+            self.skipTest("нет Edge")
+        front = self.ROOT / "fronted"
+        page = re.sub(r"<script src=[^>]*></script>|<link[^>]*>", "", (front / "index.html").read_text(encoding="utf-8"))
+        scripts = "".join(f"<script>{(front / name).read_text(encoding='utf-8')}</script>"
+                          for name in ("icons.js", "markup.js", "vad.js", "voice.js"))
+        # Объявления классов в отдельных <script> общие, и заглушки могут их заменить.
+        check = (self.ROOT / "server/voice_check.html").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            file = Path(folder) / "check.html"
+            file.write_text(page.replace("</body>", scripts + check + "</body>"), encoding="utf-8")
+            done = subprocess.run([str(edge), "--headless=new", "--disable-gpu", "--no-first-run",
+                                   f"--user-data-dir={folder}\\profile", "--virtual-time-budget=60000", "--dump-dom",
+                                   file.as_uri()], capture_output=True, timeout=90)
+        found = re.search(r'id="result">([^<]*)', done.stdout.decode("utf-8", "replace"))
+        self.assertIsNotNone(found, done.stderr.decode("utf-8", "replace")[-500:])
+        self.assertTrue(found[1].startswith("OK "), found[1])
+
+    def test_follow_up_seconds_are_told_to_clients(self):
+        state = TestClient(main.app).get("/api/state", headers=KEY).json()
+        self.assertEqual(state["voice"], {"follow_up": 8})
 
     def test_conversation_files_are_served(self):
         page = local_client().get("/").text

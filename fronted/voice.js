@@ -1,15 +1,15 @@
 // Разговор голосом, как VoiceActivity в Android: слушает одну фразу, шлёт её в /api/voice, озвучивает ответ и снова
-// слушает. Пока идёт запрос, звучит ответ или ждут кнопки, микрофон выключен: Джарвис не слышит сам себя, а
-// подтверждения даются только кнопкой. Сам микрофон после тишины, ошибки или сворачивания не включается.
+// слушает. Пока идёт запрос или ждут кнопки, микрофон выключен, подтверждения даются только кнопкой. Пока звучит
+// ответ, микрофон лишь замечает, что пользователь заговорил («Прерывание»): этот звук не хранится и не отправляется.
+// После ответа ждёт продолжения недолго. Сам микрофон после тишины, ошибки или сворачивания не включается.
 
 // Одна фраза с микрофона. Звук живёт только в памяти. После stop() вызовов больше не будет.
 class VoiceCapture {
-  static SILENCE_FRAMES = 30 * 50; // 30 с без законченной фразы
   static TAIL_FRAMES = 15;         // 0,3 с тишины остаётся в конце фразы
   static BOOST = 2;                // микрофоны ПК тише телефонных; влияет только на поиск паузы, не на запись
   static WARM_UP = 25;             // столько нулевых кадров микрофон может отдать при включении
 
-  constructor(on) { this.on = on; this.stopped = false; }
+  constructor(on, seconds) { this.on = on; this.silence = seconds * 50; this.stopped = false; }
 
   async start() {
     try {
@@ -76,7 +76,7 @@ class VoiceCapture {
       return this.on.phrase(wav);
     }
     // Счётчик идёт и во время шума, который окажется не речью.
-    if (++this.total >= VoiceCapture.SILENCE_FRAMES && !this.vad.speech) {
+    if (++this.total >= this.silence && !this.vad.speech) {
       this.stop();
       return this.on.silence();
     }
@@ -95,6 +95,41 @@ class VoiceCapture {
     let at = 44;
     for (const frame of frames) for (const s of frame) { out.setInt16(at, s, true); at += 2; }
     return new Blob([out.buffer], { type: 'audio/wav' });
+  }
+}
+
+// Слушает, пока звучит ответ, только чтобы заметить речь. Звук не копится и не отправляется: в нём эхо ответа, и
+// чужой текст не должен стать командой. Любая неудача молча оставляет клик и Esc.
+class BargeIn {
+  constructor(spoke) { this.spoke = spoke; this.stopped = false; }
+
+  async start() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+      });
+      if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      this.context = new AudioContext({ sampleRate: VAD.RATE });
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=8');
+      if (this.stopped) return;
+      const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
+      const barge = new Barge();
+      node.port.onmessage = (e) => {
+        if (this.stopped || !barge.add(Vad.level(e.data) * VoiceCapture.BOOST)) return;
+        this.stop();
+        this.spoke();
+      };
+      this.context.createMediaStreamSource(stream).connect(node);
+      await this.context.resume();
+    } catch { this.stop(); }
+  }
+
+  stop() {
+    this.stopped = true;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.context?.close().catch(() => {});
+    this.stream = this.context = null;
   }
 }
 
@@ -158,20 +193,23 @@ class WakePause {
   }
 }
 
-// app: api, explain, sessionId, sync, rate, isLocal, seenStop(id), began(time)
+// app: api, explain, sessionId, sync, rate, isLocal, began(time), hush, barge() — включено ли «Прерывание»,
+// followUp() — сколько секунд ждать продолжения, stopSpeech() — «стоп озвучка»
 const Voice = (app) => {
   const $ = (id) => document.getElementById(id);
   const MAX_UNHEARD = 3;
+  const FIRST_SECONDS = 30; // сколько ждать первой фразы; после ответа — app.followUp()
   const ECHO_PAUSE = 350; // хвост своего же голоса в микрофон не попадает
   const synth = window.speechSynthesis;
   const V = { open: false, micOn: true, failed: false, busy: false, speaking: false, muted: false, unheard: 0,
-    capture: null, live: false, run: 0, speech: 0, offReason: '', timer: null };
+    capture: null, live: false, run: 0, speech: 0, offReason: '', timer: null, barge: null, follow: false };
   const pause = new WakePause(app.api, () => next());
   const local = () => app.isLocal();
 
   // Единственное место, решающее, что происходит дальше. Вызывается после любой перемены.
   function next() {
     if (!V.open || document.hidden) return;
+    if (!V.speaking || !V.micOn || V.failed || pause.lost) stopBarge();
     if (pause.lost && !V.busy && !V.failed && V.micOn) fail(pause.problem);
     if (!V.busy && !V.speaking && !V.failed && V.micOn && !pause.lost) pause.take(local());
     if (V.busy) {
@@ -179,7 +217,7 @@ const Voice = (app) => {
       display('thinking', 'Думаю…', V.muted ? 'Ответ не буду озвучивать: он появится на экране.' : 'Клик или Esc — не озвучивать ответ.');
     } else if (V.speaking) {
       stopCapture();
-      display('speaking', 'Говорю', 'Клик или Esc — перебить.');
+      display('speaking', 'Говорю', V.micOn && !V.failed && app.barge() ? 'Заговорите, чтобы перебить, или нажмите Esc.' : 'Клик или Esc — перебить.');
     } else if (V.failed) {
       stopCapture();
       display('error', 'Ошибка', 'Микрофон выключен. Нажмите на круг, чтобы продолжить.');
@@ -222,7 +260,7 @@ const Voice = (app) => {
     else return;
     next();
   }
-  function turnOn() { V.micOn = true; V.failed = false; V.unheard = 0; if (pause.lost) pause.release(); }
+  function turnOn() { V.micOn = true; V.failed = false; V.unheard = 0; V.follow = false; if (pause.lost) pause.release(); }
   function turnOff(why) { V.micOn = false; V.offReason = why; stopCapture(); }
   function fail(why) {
     turnOff('Микрофон выключен после ошибки.');
@@ -245,7 +283,7 @@ const Voice = (app) => {
       phrase: (wav) => { forget(); send(wav); },
       silence: () => { forget(); turnOff('Долго было тихо.'); next(); },
       failed: (why) => { forget(); fail(why); next(); },
-    });
+    }, V.follow ? app.followUp() : FIRST_SECONDS);
     const forget = () => { if (V.capture === capture) { V.capture = null; V.live = false; } };
     V.capture = capture;
     capture.start();
@@ -257,6 +295,21 @@ const Voice = (app) => {
     V.capture = null;
     V.live = false;
   }
+
+  // ---------- прерывание ----------
+  function startBarge() {
+    if (V.barge || !V.open || document.hidden || !V.speaking || V.busy || !V.micOn || V.failed || !app.barge()
+      || !pause.fresh(local()) || !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) return;
+    V.barge = new BargeIn(() => {
+      V.barge = null;
+      if (!V.speaking) return;
+      stopSpeaking();
+      app.stopSpeech(); // тем же путём, что кнопка «стоп»: замолчит и ПК, и остальные устройства
+      next();
+    });
+    V.barge.start();
+  }
+  function stopBarge() { V.barge?.stop(); V.barge = null; }
 
   // ---------- запросы ----------
   // Один за раз. Любая неудача, включая 429, выключает микрофон: повторы тратили бы квоту.
@@ -277,6 +330,7 @@ const Voice = (app) => {
     }
     if (run === V.run) { // иначе разговор уже закрыт: ответ останется в чате
       V.busy = false;
+      V.follow = !problem; // окно продолжения — только после ответа
       if (problem) fail(problem);
       else done(data, asked);
       next();
@@ -367,6 +421,7 @@ const Voice = (app) => {
       u.onerror = () => spoken(mine);
       return u;
     });
+    parts[0].onstart = () => { if (mine === V.speech) startBarge(); }; // эхо меряется, когда звук уже идёт
     parts.at(-1).onend = () => spoken(mine);
     parts.forEach((u) => synth.speak(u));
     watchEnd(mine);
@@ -390,6 +445,7 @@ const Voice = (app) => {
   function spoken(mine) {
     if (!V.speaking || mine !== V.speech) return;
     V.speaking = false;
+    stopBarge();
     synth.cancel(); // после ошибки в середине не должно звучать продолжение
     next();
   }
@@ -425,6 +481,7 @@ const Voice = (app) => {
   function stopSpeaking() {
     V.speech++;
     V.speaking = false;
+    stopBarge();
     synth?.cancel();
     setTimeout(() => { if (!V.speaking) synth?.cancel(); }, 60); // фраза могла только начинаться
   }
@@ -438,7 +495,7 @@ const Voice = (app) => {
 
   function open() {
     if (V.open) return;
-    Object.assign(V, { open: true, micOn: true, failed: false, busy: false, speaking: false, muted: false, unheard: 0, run: V.run + 1 });
+    Object.assign(V, { open: true, micOn: true, failed: false, busy: false, speaking: false, muted: false, unheard: 0, follow: false, run: V.run + 1 });
     app.hush();
     channel?.postMessage(true);
     for (const id of ['voiceSaid', 'voiceAnswer', 'voiceAsk']) $(id).replaceChildren();

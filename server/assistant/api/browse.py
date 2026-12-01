@@ -25,7 +25,8 @@ def _browser(services: Services) -> FolderBrowser:
 
 
 @router.get("/api/browse")
-def browse(request: Request, services: Services, root: int | None = None, path: str = "", query: str = "", offset: int = 0):
+def browse(request: Request, services: Services, root: int | None = None, path: str = "", query: str = "",
+           offset: int = 0):
     browser = _browser(services)
     if root is None:
         return {"roots": browser.roots()}

@@ -2269,6 +2269,12 @@ class VoiceClientTests(unittest.TestCase):
         for name, value in names:
             self.assertEqual(int(value), eval(numbers[name], {}), name)
 
+    def test_microphone_sound_is_not_processed_by_the_browser(self):
+        # Шумоподавление и автогромкость подстраиваются на ходу: ровный шум в начале уходил бы как короткая фраза.
+        script = (self.ROOT / "fronted/voice.js").read_text(encoding="utf-8")
+        for name in ("noiseSuppression", "autoGainControl", "echoCancellation"):
+            self.assertEqual(re.findall(name + r": (\w+)", script), ["false"], name)
+
     def test_conversation_files_are_served(self):
         page = local_client().get("/").text
         self.assertIn('id="voice"', page)

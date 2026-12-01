@@ -6,25 +6,29 @@
 class VoiceCapture {
   static SILENCE_FRAMES = 30 * 50; // 30 с без законченной фразы
   static TAIL_FRAMES = 15;         // 0,3 с тишины остаётся в конце фразы
+  static BOOST = 2;                // микрофоны ПК тише телефонных; влияет только на поиск паузы, не на запись
+  static WARM_UP = 25;             // столько нулевых кадров микрофон может отдать при включении
 
   constructor(on) { this.on = on; this.stopped = false; }
 
   async start() {
     try {
+      // Звук без обработки, как на телефоне: шумоподавление и автогромкость подстраиваются на ходу, и ровный шум
+      // в начале становится похож на короткую фразу. Эхо не мешает: пока Джарвис говорит, микрофон выключен.
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
       });
       if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
       this.stream = stream;
       stream.getTracks().forEach((t) => { t.onended = () => this.fail('Микрофон отключился.'); });
       this.context = new AudioContext({ sampleRate: VAD.RATE });
-      await this.context.audioWorklet.addModule('mic-worklet.js?v=7');
+      await this.context.audioWorklet.addModule('mic-worklet.js?v=8');
       if (this.stopped) return;
       const node = new AudioWorkletNode(this.context, 'mic-frames', { numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit' });
       this.vad = new Vad();
       this.before = [];
       this.phrase = [];
-      this.total = 0;
+      this.total = this.zeros = 0;
       node.port.onmessage = (e) => this.frame(e.data);
       this.context.createMediaStreamSource(stream).connect(node);
       await this.context.resume();
@@ -57,7 +61,8 @@ class VoiceCapture {
 
   frame(samples) {
     if (this.stopped) return;
-    const level = Vad.level(samples);
+    const level = Vad.level(samples) * VoiceCapture.BOOST;
+    if (!level && !this.total && ++this.zeros <= VoiceCapture.WARM_UP) return; // иначе фоном сочтётся тишина
     const was = this.vad.speech;
     const event = this.vad.add(level);
     if (was) this.phrase.push(samples);

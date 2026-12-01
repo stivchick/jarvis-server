@@ -32,6 +32,8 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <activity android:name=".VoiceActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
         <receiver android:name=".Reminders" android:exported="false">

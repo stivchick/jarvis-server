@@ -13,7 +13,8 @@ import android.graphics.drawable.Drawable;
 final class Icons extends Drawable {
     static final int MONITOR = 0, GEAR = 1, CPU = 2, MEMORY = 3, DISK = 4, DOWNLOAD = 5, CHAT = 6,
             CHECK = 7, BARS = 8, HOME = 9, FOLDER = 10, BACK = 11, ARROW = 12, MORE = 13, SEND = 14,
-            MIC = 15, STOP = 16, FILE = 17, ROBOT = 18, PLUS = 19, POWER = 20, SILENCE = 21;
+            MIC = 15, STOP = 16, FILE = 17, ROBOT = 18, PLUS = 19, POWER = 20, SILENCE = 21,
+            MIC_OFF = 22, CLOSE = 23;
 
     private final int kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -138,6 +139,17 @@ final class Icons extends Drawable {
                 arc(c, 5.5f, 4.5f, 18.5f, 17.5f, 0, 180);
                 line(c, 12, 17.5f, 12, 21);
                 line(c, 8.5f, 21, 15.5f, 21);
+                break;
+            case MIC_OFF:
+                rect(c, 9, 3, 15, 14, 3);
+                arc(c, 5.5f, 4.5f, 18.5f, 17.5f, 0, 180);
+                line(c, 12, 17.5f, 12, 21);
+                line(c, 8.5f, 21, 15.5f, 21);
+                line(c, 3.5f, 3, 20.5f, 20);
+                break;
+            case CLOSE:
+                line(c, 6, 6, 18, 18);
+                line(c, 18, 6, 6, 18);
                 break;
             case STOP:
                 fill();

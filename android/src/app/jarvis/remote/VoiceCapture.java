@@ -1,0 +1,199 @@
+package app.jarvis.remote;
+
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayDeque;
+
+/**
+ * Слушает микрофон до конца одной фразы и сразу отпускает его. Тишина никуда не отправляется и не сохраняется:
+ * звук живёт только в памяти. Все вызовы Listener приходят в главный поток и не приходят после stop().
+ */
+final class VoiceCapture {
+    interface Listener {
+        void level(float loudness, boolean speech); // от 0 до 1, для анимации
+
+        void phrase(byte[] wav);
+
+        void silence(); // долго никто не говорил
+
+        void failed(String why);
+    }
+
+    private static final int SILENCE_FRAMES = 30 * 50; // 30 с без законченной фразы
+    private static final int TAIL_FRAMES = 15;         // 0,3 с тишины оставляем в конце фразы
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Listener listener;
+    private volatile boolean stopped;
+
+    VoiceCapture(Listener listener) {
+        this.listener = listener;
+    }
+
+    void start() {
+        new Thread() {
+            public void run() {
+                try {
+                    record();
+                } catch (RuntimeException e) { // нет разрешения или микрофон занят
+                    fail("Не удалось включить микрофон: " + e.getMessage());
+                }
+            }
+        }.start();
+    }
+
+    /** Вызывать из главного потока: после этого ни одного вызова Listener уже не будет. */
+    void stop() {
+        stopped = true;
+    }
+
+    private void record() {
+        int least = AudioRecord.getMinBufferSize(Vad.RATE, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, Vad.RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(least, Vad.FRAME * 2) * 4);
+        try {
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                fail("Не удалось включить микрофон. Возможно, он занят другим приложением.");
+                return;
+            }
+            record.startRecording();
+            listen(record);
+        } finally {
+            record.release();
+        }
+    }
+
+    private void listen(AudioRecord record) {
+        Vad vad = new Vad();
+        short[] frame = new short[Vad.FRAME];
+        ArrayDeque<byte[]> before = new ArrayDeque<byte[]>();
+        ByteArrayOutputStream phrase = new ByteArrayOutputStream();
+        int total = 0;
+        while (!stopped) {
+            int filled = 0;
+            while (filled < frame.length && !stopped) {
+                int read = record.read(frame, filled, frame.length - filled);
+                if (read <= 0) {
+                    fail("Микрофон перестал отдавать звук.");
+                    return;
+                }
+                filled += read;
+            }
+            if (stopped) {
+                return;
+            }
+            final double level = Vad.level(frame, filled);
+            byte[] bytes = bytes(frame);
+            boolean was = vad.speaking();
+            int event = vad.add(level);
+            if (was) {
+                phrase.write(bytes, 0, bytes.length);
+            } else {
+                before.add(bytes);
+                if (before.size() > Vad.LOOKBACK) {
+                    before.remove();
+                }
+            }
+            if (event == Vad.STARTED) {
+                phrase.reset();
+                for (byte[] earlier : before) {
+                    phrase.write(earlier, 0, earlier.length);
+                }
+                before.clear();
+            } else if (event == Vad.DISCARDED) {
+                phrase.reset();
+            } else if (event == Vad.FINISHED) {
+                int extra = Math.max(0, vad.trailingQuiet() - TAIL_FRAMES) * Vad.FRAME * 2;
+                final byte[] wav = wav(phrase.toByteArray(), Math.max(0, phrase.size() - extra));
+                post(new Runnable() {
+                    public void run() {
+                        listener.phrase(wav);
+                    }
+                });
+                return;
+            }
+            // Счётчик идёт и во время шума, который окажется не речью.
+            if (++total >= SILENCE_FRAMES && !vad.speaking()) {
+                post(new Runnable() {
+                    public void run() {
+                        listener.silence();
+                    }
+                });
+                return;
+            }
+            if (total % 3 == 0) {
+                final float loudness = (float) Math.min(1, Math.sqrt(level / 6000));
+                final boolean speech = vad.speaking();
+                post(new Runnable() {
+                    public void run() {
+                        listener.level(loudness, speech);
+                    }
+                });
+            }
+        }
+    }
+
+    private void fail(final String why) {
+        post(new Runnable() {
+            public void run() {
+                listener.failed(why);
+            }
+        });
+    }
+
+    private void post(final Runnable call) {
+        main.post(new Runnable() {
+            public void run() {
+                if (!stopped) {
+                    call.run();
+                }
+            }
+        });
+    }
+
+    private static byte[] bytes(short[] samples) {
+        byte[] out = new byte[samples.length * 2];
+        for (int i = 0; i < samples.length; i++) {
+            out[2 * i] = (byte) samples[i];
+            out[2 * i + 1] = (byte) (samples[i] >> 8);
+        }
+        return out;
+    }
+
+    /** Первые length байт PCM (16 бит, моно) с заголовком WAV. */
+    private static byte[] wav(byte[] pcm, int length) {
+        byte[] out = new byte[44 + length];
+        text(out, 0, "RIFF");
+        number(out, 4, 36 + length, 4);
+        text(out, 8, "WAVEfmt ");
+        number(out, 16, 16, 4);
+        number(out, 20, 1, 2); // PCM
+        number(out, 22, 1, 2); // моно
+        number(out, 24, Vad.RATE, 4);
+        number(out, 28, Vad.RATE * 2, 4);
+        number(out, 32, 2, 2);
+        number(out, 34, 16, 2);
+        text(out, 36, "data");
+        number(out, 40, length, 4);
+        System.arraycopy(pcm, 0, out, 44, length);
+        return out;
+    }
+
+    private static void text(byte[] out, int at, String value) {
+        for (int i = 0; i < value.length(); i++) {
+            out[at + i] = (byte) value.charAt(i);
+        }
+    }
+
+    private static void number(byte[] out, int at, int value, int size) {
+        for (int i = 0; i < size; i++) {
+            out[at + i] = (byte) (value >> (8 * i));
+        }
+    }
+}

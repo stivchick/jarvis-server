@@ -333,7 +333,7 @@ public class MainActivity extends Activity {
 
     /** since — когда запрошено: «стоп», нажатый позже, отменяет и ещё не прозвучавший ответ. */
     private void say(String words, int queue, long since) {
-        if (!ttsReady || since <= mutedAt) {
+        if (!ttsReady || since <= mutedAt || VoiceActivity.open) {
             return;
         }
         boolean queued = queue == TextToSpeech.QUEUE_ADD && spokenSince > 0 && tts.isSpeaking();
@@ -1259,7 +1259,7 @@ public class MainActivity extends Activity {
         card.addView(body);
         box.addView(card, spaced(-1, 18));
 
-        box.addView(banner(), spaced(-1, 16));
+        box.addView(talkButton(), spaced(-1, 16));
 
         TextView actions = text("Быстрые действия", 18, Palette.TEXT, true);
         actions.setPadding(0, dp(22), 0, dp(2));
@@ -1280,34 +1280,41 @@ public class MainActivity extends Activity {
         return scrolling(box);
     }
 
-    private View banner() {
-        LinearLayout banner = row();
-        banner.setPadding(dp(14), dp(14), dp(14), dp(14));
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {0xFF1F48B0, 0xFF142B6A, 0xFF0F1B42});
-        bg.setCornerRadius(dp(22));
-        bg.setStroke(dp(1), 0xFF2D52AA);
-        pressable(banner, bg);
-        ImageView bot = new ImageView(this);
-        bot.setImageDrawable(new Icons(Icons.ROBOT, 0));
-        banner.addView(bot, new LinearLayout.LayoutParams(dp(78), dp(78)));
-        LinearLayout words = column();
-        words.setPadding(dp(12), 0, dp(8), 0);
-        words.addView(text("Чат с Джарвисом", 18, Palette.TEXT, true));
-        TextView sub = text("Задай вопрос или\nотдай команду…", 14, 0xFFB8C6E6, false);
-        sub.setPadding(0, dp(4), 0, 0);
-        words.addView(sub);
-        banner.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
-        ImageView go = icon(Icons.ARROW, Palette.TEXT);
-        go.setBackground(oval(0x33FFFFFF));
-        go.setPadding(dp(11), dp(11), dp(11), dp(11));
-        banner.addView(go, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        banner.setOnClickListener(new View.OnClickListener() {
+    /** Большая кнопка Джарвиса: открывает разговор голосом. */
+    private View talkButton() {
+        LinearLayout box = column();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        Orb orb = new Orb(this);
+        orb.setContentDescription("Поговорить с Джарвисом");
+        View.OnClickListener start = new View.OnClickListener() {
             public void onClick(View v) {
-                show(CHAT);
+                talk();
             }
-        });
-        return banner;
+        };
+        orb.setOnClickListener(start);
+        box.addView(orb, new LinearLayout.LayoutParams(dp(200), dp(200)));
+        TextView label = text("Поговорить", 17, Palette.TEXT, true);
+        label.setOnClickListener(start);
+        box.addView(label, new LinearLayout.LayoutParams(-2, -2));
+        box.addView(text("Нажмите и говорите", 14, Palette.MUTED, false), new LinearLayout.LayoutParams(-2, -2));
+        return box;
+    }
+
+    private void talk() {
+        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+            settings();
+            return;
+        }
+        if (busy || recorder != null) {
+            notice("Сначала дождитесь ответа в чате.");
+            return;
+        }
+        // Всё, что звучит сейчас, замолкает до включения микрофона.
+        spokenSince = 0;
+        tts.stop();
+        Reminders.silence();
+        VoiceActivity.open = true; // уже сейчас: запоздавший ответ или напоминание не должны заговорить
+        startActivity(new Intent(this, VoiceActivity.class));
     }
 
     /** page == -1 — «Статистика»: спросить Джарвиса в чате. */

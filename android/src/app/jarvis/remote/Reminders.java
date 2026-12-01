@@ -141,6 +141,9 @@ public class Reminders extends BroadcastReceiver {
             return;
         }
         notify(context, id, text);
+        if (VoiceActivity.open) { // идёт разговор: микрофон принял бы напоминание за слова пользователя
+            return;
+        }
         speak(context.getApplicationContext(), "Напоминание. " + text, goAsync());
     }
 

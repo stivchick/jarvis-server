@@ -30,13 +30,23 @@ public final class Api {
         this.key = key;
     }
 
+    /** Запись кнопкой в чате (AAC в MP4). */
     public Reply voice(byte[] audio, String sessionId) throws IOException {
+        return voice(audio, "voice.m4a", "audio/mp4", sessionId);
+    }
+
+    /** Фраза из голосового разговора. */
+    public Reply voiceWav(byte[] audio, String sessionId) throws IOException {
+        return voice(audio, "voice.wav", "audio/wav", sessionId);
+    }
+
+    private Reply voice(byte[] audio, String name, String type, String sessionId) throws IOException {
         String boundary = "jarvis" + System.nanoTime();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"session_id\"\r\n\r\n"
                 + sessionId + "\r\n--" + boundary
-                + "\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voice.m4a\"\r\n"
-                + "Content-Type: audio/mp4\r\n\r\n").getBytes("UTF-8"));
+                + "\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"" + name + "\"\r\n"
+                + "Content-Type: " + type + "\r\n\r\n").getBytes("UTF-8"));
         body.write(audio);
         body.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
         return post("/api/voice", "multipart/form-data; boundary=" + boundary, body.toByteArray());

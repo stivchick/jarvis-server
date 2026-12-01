@@ -20,6 +20,9 @@ final class Palette {
     static final int REMINDER_BUBBLE = 0xFF143E3A;
     static final int CONFIRM_BUBBLE = 0xFF4A3614;
     static final int NAV = 0xFF0D1424;
+    static final int VIOLET = 0xFF7C5CFF;
+    static final int AMBER = 0xFFD9962B;
+    static final int OFF = 0xFF2A3550;
 
     private Palette() {
     }

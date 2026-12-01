@@ -12,7 +12,8 @@
   `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
 - Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py` — **отдельными
   процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
-- APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`
+- APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа проверять
+  `javac` и dex; определение паузы — `android/test/VadTest.java`.
 
 ## Структура `server/`
 ```
@@ -39,7 +40,6 @@ assistant/
   api/               app (middleware, ошибки), chat, share, shelf, sync (/api/state), actions, screen, speech, deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
-
 ## Как добавить
 - **Инструмент:** функция в `tools/`, запись `Tool` в `tools/catalog.py`. Флаги: `permission`, `also_needs`,
   `untrusted` (чужой текст), `private` (личные данные), `confirm`, `safe`, `opens_url`; `verbs` + `targets` —
@@ -47,7 +47,6 @@ assistant/
   попадут в журнал действий (только пути, имена, параметры).
 - **Настройку:** поле в `Settings`, чтение в `get_settings()`, строка в `.env.example`.
 - **Эндпоинт:** `api/`, `API_CONTRACT.md` и тест; сервисы — `deps.py: Services`. **Таблицу:** `storage/db.py: SCHEMA`.
-
 ## Правила
 - Окружение читает только `config.py` (исключение — системные пути Windows). После чтения ключи удаляются из `os.environ`.
 - Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`.
@@ -60,7 +59,6 @@ assistant/
 - Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять.
 - Разметка — набор из `core/style.py` (и в `markup.js`, `Markup.java`, `speech.plain_speech`): без HTML и ссылок;
   слова пользователя и текст у кнопки подтверждения не размечать.
-
 ## Безопасность (не ослаблять)
 - Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
   открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
@@ -77,4 +75,6 @@ assistant/
 - «Файлы» — не инструмент: `api/shelf.py` по действию пользователя; `safe_file` (и заново для списка), `download.py`.
 - Присланное через «Поделиться» — только `/api/share` (не `/api/chat`): Gemini без инструментов, не роль `user`,
   чат помечен до чтения; такая заметка метит чат при чтении (`foreign_result`).
+- Разговор в Android — только `/api/voice`, подтверждения только касанием. Пока открыт `VoiceActivity`, телефон сам
+  ничего не произносит (микрофон принял бы это за команду); после ухода, тишины и ошибки микрофон сам не включается.
 - Права и питание модель менять не может. `web.py`: локальные адреса закрыты, проверяется и адрес соединения.

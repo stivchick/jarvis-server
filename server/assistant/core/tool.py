@@ -90,6 +90,18 @@ class Tool:
     # Результат нужен и в следующих сообщениях чата (прочитанный документ, найденное): сохраняется в базе.
     keep_result: bool = False
 
+    # Сложные задачи. mode: "" — виден модели всегда, "chat" — только в обычном ответе, "task" — только при
+    # выполнении задачи (управление её ходом). starts_task — заводит задачу: только первым вызовом ответа на слова
+    # пользователя, после чужого текста — по кнопке.
+    mode: str = ""
+    starts_task: bool = False
+
+    @property
+    def changes(self) -> bool:
+        """Меняет что-то вне разговора (файл, программу, напоминание, память): повтор не безвреден. Безопасные и
+        читающие (их результат сохраняется для следующих сообщений) — не меняют."""
+        return not (self.safe or self.keep_result)
+
     def declaration(self) -> types.FunctionDeclaration:
         return types.FunctionDeclaration(
             name=self.name, description=self.about,

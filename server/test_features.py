@@ -950,7 +950,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_marks_survive_when_first_answer_fails(self):
         async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None, shown=None,
-                                 results=None):
+                                 results=None, task=None, info=None):
             trust.tainted = True
             raise RuntimeError("сбой")
 

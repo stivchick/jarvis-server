@@ -104,6 +104,45 @@ def memory_tools(memory: Memory, saved: SavedResults) -> list[Tool]:
     ]
 
 
+def task_tools(tasks: Any) -> list[Tool]:
+    """Сложные задачи (core/tasks.py). start_task модель видит в обычном ответе: это лишь предложение, задачу заводит
+    сервер. Остальные — только внутри задачи: ими модель отмечает ход, а сервер проверяет и решает итог. Ничего вне
+    разговора они не меняют и прав не дают."""
+    step = {"type": "object", "properties": {"title": TEXT, "expect": TEXT}, "required": ["title"]}
+    texts = {"type": "array", "items": TEXT}
+    plan = {"title": TEXT, "goal": TEXT, "criteria": texts, "constraints": texts,
+            "steps": {"type": "array", "items": step}}
+    return [
+        Tool("start_task", "Завести сложную задачу, если просьба в последнем сообщении пользователя действительно "
+             "требует нескольких зависимых этапов: собрать сведения из разных источников, сравнить, составить итог из "
+             "найденного, долгая работа с проверкой. Короткие вопросы, разговор и одно-два действия выполняй сразу, "
+             "без задачи. Вызывай только первым и единственным действием ответа. title — коротко; goal — цель "
+             "словами пользователя; criteria — по чему понять, что готово; constraints — ограничения из просьбы; "
+             "steps — 2–10 осмысленных шагов {title, expect}", tasks.start_tool, plan, ("title", "goal", "steps"),
+             safe=True, mode="chat", starts_task=True, title="Начать задачу", describe=_describe_task,
+             render=tasks.render_start),
+        Tool("task_plan", "План задачи. Первый — с title, goal, criteria, constraints и steps. Пересмотр — только "
+             "когда план не годится: reason и новые ОСТАВШИЕСЯ шаги; выполненные сохраняются сами", tasks.plan_tool,
+             {**plan, "reason": TEXT}, ("steps",), safe=True, mode="task"),
+        Tool("task_step", "Отметить шаг плана (номер с 1): done — с кратким проверяемым результатом, failed или "
+             "skipped — с причиной", tasks.step_tool,
+             {"step": ID, "status": choice("done", "failed", "skipped"), "result": TEXT}, ("step", "status", "result"),
+             safe=True, mode="task"),
+        Tool("task_ask", "Спросить пользователя, если без его ответа задачу не продолжить. Задача ждёт ответа",
+             tasks.ask_tool, {"question": TEXT}, ("question",), safe=True, mode="task"),
+        Tool("task_finish", "Завершить задачу: outcome done — все критерии выполнены, partial — результат неполный, "
+             "failed — не получилось; summary — итог для пользователя; unverified — что не удалось проверить",
+             tasks.finish_tool, {"outcome": choice("done", "partial", "failed"), "summary": TEXT, "unverified": TEXT},
+             ("outcome", "summary"), safe=True, mode="task"),
+    ]
+
+
+def _describe_task(args: Args) -> str:
+    steps = args.get("steps") if isinstance(args.get("steps"), list) else []
+    lines = [f"{n}. {step.get('title', '') if isinstance(step, dict) else step}" for n, step in enumerate(steps, 1)]
+    return "\n".join([f"Начать задачу «{args.get('title', '')}»:", *lines[:10]])
+
+
 def trigger_tools(rules: triggers.TriggerTools) -> list[Tool]:
     """Триггер только говорит и показывает уведомление; создаётся всегда кнопкой, на которой видно всё правило."""
     return [

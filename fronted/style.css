@@ -133,6 +133,22 @@ progress::-moz-progress-bar{background:var(--fill)}
 .load div:nth-child(3) b{color:var(--online-text)}
 .ask{margin-top:10px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--ask);font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ask .row{margin-top:8px}
+.taskcard{margin-top:10px;display:flex;flex-direction:column;gap:8px;width:100%;max-width:640px;align-self:flex-start;text-align:left}
+.taskcard-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font:600 16px/1.3 var(--head)}
+.taskcard-status{flex:none;color:var(--muted);font:600 13px/1 "IBM Plex Sans",sans-serif}
+.taskcard[data-status=completed] .taskcard-status{color:var(--online-text)}
+.taskcard[data-status=failed] .taskcard-status,.taskcard[data-status=interrupted] .taskcard-status{color:var(--danger-text)}
+.taskcard-steps{list-style:none;display:flex;flex-direction:column;gap:4px}
+.taskcard-steps li{display:flex;gap:8px;justify-content:flex-start}
+.taskcard-steps li.current{font-weight:600}
+.taskcard-steps li.failed{color:var(--danger-text)}
+.taskcard-steps li.skipped{color:var(--muted)}
+.taskcard-mark{flex:none;width:14px;text-align:center}
+.taskcard-note{font-size:13px}
+.taskcard-reason,.taskcard-question{padding:10px 12px;border-radius:var(--radius);background:var(--ask);white-space:pre-wrap;overflow-wrap:anywhere}
+.taskcard .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-start;margin-top:0}
+.taskcard-input{flex:1;min-width:160px;min-height:44px;padding:0 12px;border:1.5px solid var(--line);border-radius:var(--radius);background:var(--solid);font:inherit}
+.taskcard-older summary{cursor:pointer;color:var(--muted);font-size:13px}
 footer{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px var(--side) 16px;border-top:2px solid var(--line)}
 .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
 #timer{font:600 14px/1 var(--head);color:var(--ink)}

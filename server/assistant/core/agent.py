@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
-from typing import Any
+from typing import Any, Protocol
 
 from google.genai import types
 
@@ -20,6 +20,7 @@ from assistant.tools.info import get_time
 log = logging.getLogger(__name__)
 
 MAX_STEPS = 8
+TASK_LOOPS = 64  # в задаче шаги ограничивает её бюджет; это — лишь страховка от ошибки в нём
 STEP_TIMEOUT = 20  # один шаг сценария, секунд
 WAITING = {"status": "ждёт подтверждения пользователя кнопкой, ещё НЕ выполнено"}
 PERSONAL_NOTE = "Здесь сведения из вашей долговременной памяти: после «Разрешить» они уйдут во внешний сервис."
@@ -27,20 +28,42 @@ PERSONAL_NOTE = "Здесь сведения из вашей долговрем�
 Generate = Callable[[list[types.Content], types.GenerateContentConfig],
                     Awaitable[types.GenerateContentResponse]]
 Confirmation = dict[str, str]
+UNKNOWN = "итог неизвестен"  # статус для TaskHooks.end: действие могло выполниться
+
+
+class TaskHooks(Protocol):
+    """Как задача (core/tasks.py) управляет общим циклом: бюджет, отмена, отметки до и после действий. Права, кнопки
+    и проверки остаются здесь же, в Agent: у задачи нет своего способа вызывать инструменты."""
+
+    id: str
+    stop: str            # непусто — задача останавливается после текущего вызова (итог, вопрос, отмена, лимит)
+    tool_timeout: float  # сколько ждать одно действие
+
+    async def check_model(self) -> str: ...                          # причина не звать модель или ""
+    def counted(self, response: types.GenerateContentResponse) -> None: ...
+    async def check_tool(self, tool: Tool) -> str: ...               # причина не выполнять или ""
+    def guard(self, tool: Tool, args: Args) -> bool: ...             # True — только кнопкой; ToolError — отказ
+    async def begin(self, tool: Tool, args: Args) -> None: ...       # до действия, меняющего что-то
+    async def end(self, tool: Tool, args: Args, status: str, output: Any = None) -> None: ...
+    async def waiting(self, key: str, text: str) -> None: ...
 
 
 class _Turn:
     """Состояние одного ответа: что ждёт кнопки и что уже сделано."""
 
-    def __init__(self, trust: Trust, chat: str, command: Command) -> None:
+    def __init__(self, trust: Trust, chat: str, command: Command, task: TaskHooks | None = None) -> None:
         self.trust = trust
         self.chat = chat
         self.command = command
+        self.task = task
         self.waiting: list[Confirmation] = []
         self.done: list[str] = []
         self.log: list[journal.Entry] = []
         self.shown: list[str] = []
         self.results: list[dict[str, Any]] = []
+        self.calls = 0
+        self.final = ""   # ответ уже готов (задача заведена): модель больше не спрашиваем
+        self.info: dict[str, Any] = {}
 
 
 class Agent:
@@ -84,68 +107,107 @@ class Agent:
                        " Папки пользователя, только в них можно работать с файлами: "
                        f"{'; '.join(self._folders) or 'нет'}.")
 
-    async def execute(self, name: str, args: Args, chat: str = "") -> Any:
+    async def execute(self, name: str, args: Args, chat: str = "", timeout: float | None = None) -> Any:
+        """timeout — только для задач: по его истечении поток инструмента не останавливается, итог неизвестен."""
         tool = self._tool(name)
         self.policy.check_permission(tool, args)  # проверяется и при нажатии «Разрешить»
         log.info("Инструмент %s", name)
         current_chat.set(chat)  # to_thread передаёт контекст в поток инструмента
         try:
-            return await asyncio.to_thread(tool.function, **args)
-        except ToolError:
+            work = asyncio.to_thread(tool.function, **args)
+            return await (asyncio.wait_for(work, timeout) if timeout else work)
+        except (ToolError, TimeoutError):
             raise
         except Exception as exc:
             log.exception("Сбой инструмента %s", name)
             raise ToolError(f"Действие не выполнено: {exc}") from exc
 
+    @staticmethod
+    def _visible(tool: Tool, task: bool) -> bool:
+        return tool.mode == "" or tool.mode == ("task" if task else "chat")
+
     async def run(self, generate: Generate, contents: list[types.Content], system: str, trust: Trust,
                   chat: str = "", log_to: list[journal.Entry] | None = None,
                   shown: list[str] | None = None,
-                  results: list[dict[str, Any]] | None = None) -> tuple[str, list[Confirmation]]:
+                  results: list[dict[str, Any]] | None = None, task: TaskHooks | None = None,
+                  info: dict[str, Any] | None = None) -> tuple[str, list[Confirmation]]:
         """Возвращает текст ответа и действия, ждущие подтверждения. Обновляет contents, trust, log_to, shown
         (тексты только для пользователя: модели они не передаются) и results (что сохранить для следующих
-        сообщений чата)."""
+        сообщений чата). task — отрезок сложной задачи: тот же цикл, но лимиты, отмену и итог ведёт задача, а ошибка
+        Gemini не скрывается. info получает {"task": id}, если ответ завёл задачу."""
         config = types.GenerateContentConfig(
             system_instruction=self.instructions(system),
-            tools=[types.Tool(function_declarations=[t.declaration() for t in self.tools.values()])],
+            tools=[types.Tool(function_declarations=[t.declaration() for t in self.tools.values()
+                                                     if self._visible(t, task is not None)])],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        turn = _Turn(trust, chat, Command.of(contents))
+        turn = _Turn(trust, chat, Command.of(contents), task)
         if log_to is not None:
             turn.log = log_to
         if shown is not None:
             turn.shown = shown
         if results is not None:
             turn.results = results
-        for _ in range(MAX_STEPS):
+        if info is not None:
+            turn.info = info
+        for _ in range(TASK_LOOPS if task else MAX_STEPS):
+            if task and (task.stop or await task.check_model()):
+                return "", turn.waiting
             try:
                 response = await generate(contents, config)
             except Exception as exc:
-                if not turn.done and not turn.waiting:
+                if task or (not turn.done and not turn.waiting):
                     raise
                 # Что-то уже сделано: не теряем это, иначе повтор выполнит действие дважды.
                 log.warning("Gemini прервался посреди ответа: %r", exc)
                 return (f"Связь с Gemini прервалась: {getattr(exc, 'detail', 'ошибка')} "
                         f"Уже выполнено: {', '.join(turn.done) or 'ничего'}."), turn.waiting
+            if task:
+                task.counted(response)
             calls = response.function_calls or []
             if not calls:
-                return response.text or "Не получилось сформулировать ответ.", turn.waiting
+                return response.text or ("" if task else "Не получилось сформулировать ответ."), turn.waiting
             contents.append(response.candidates[0].content)  # вместе с thought signatures
-            parts = [await self._answer_call(call, turn) for call in calls]
+            parts = []
+            for call in calls:
+                if turn.final or (task and task.stop):  # остальные вызовы этого ответа не выполняются
+                    parts.append(self._part(call, {"error": "Не выполнено: ответ уже завершён."}))
+                else:
+                    parts.append(await self._answer_call(call, turn))
             contents.append(types.Content(role="user", parts=parts))
-        return "Слишком много шагов. Разбейте просьбу на части.", turn.waiting
+            if turn.final:
+                return turn.final, turn.waiting
+            if task and (task.stop or turn.waiting):  # кнопку задача ждёт без модели и без потока
+                return "", turn.waiting
+        return "" if task else "Слишком много шагов. Разбейте просьбу на части.", turn.waiting
+
+    @staticmethod
+    def _part(call: types.FunctionCall, result: dict[str, Any]) -> types.Part:
+        return types.Part(function_response=types.FunctionResponse(id=call.id, name=call.name, response=result))
 
     async def _answer_call(self, call: types.FunctionCall, turn: _Turn) -> types.Part:
         args = dict(call.args or {})
+        turn.calls += 1
         try:
             result = await self._handle(call.name, args, turn)
         except ToolError as exc:
             result = {"error": str(exc)}
             self._record(turn.log, call.name, args, journal.FAILED)
+            await self._ended(turn, call.name, args, journal.FAILED)
+        except TimeoutError:
+            result = {"error": "Действие не ответило вовремя: выполнено ли оно, неизвестно. Не повторяй его."}
+            self._record(turn.log, call.name, args, journal.STARTED)
+            await self._ended(turn, call.name, args, UNKNOWN)
         except Exception:
             log.exception("Неверные аргументы %s", call.name)
             result = {"error": "Неверные аргументы."}
             self._record(turn.log, call.name, args, journal.FAILED)
-        return types.Part(function_response=types.FunctionResponse(id=call.id, name=call.name, response=result))
+            await self._ended(turn, call.name, args, journal.FAILED)
+        return self._part(call, result)
+
+    async def _ended(self, turn: _Turn, name: str, args: Args, status: str, output: Any = None) -> None:
+        if turn.task and name in self.tools:
+            await turn.task.end(self.tools[name], args, status, output)
 
     def _button(self, tool: Tool, args: Args, turn: _Turn) -> str:
         """Текст у кнопки — ровно те аргументы, что выполнятся, и предупреждение, если в них личное из памяти."""
@@ -157,36 +219,62 @@ class Agent:
     def _record(self, log_to: list[journal.Entry] | None, name: str, args: Args, status: str,
                 result: Any = None) -> None:
         """Выдуманные моделью названия инструментов в журнал не попадают."""
-        if log_to is not None and name in self.tools:
+        if log_to is not None and name in self.tools and self.tools[name].mode != "task":
             log_to.append(journal.entry(self.tools[name], args, status, result))
 
     async def _handle(self, name: str, args: Args, turn: _Turn) -> dict[str, Any]:
         tool = self._tool(name)
+        if not self._visible(tool, turn.task is not None):
+            raise ToolError("Такого инструмента нет.")
+        if turn.task and (why := await turn.task.check_tool(tool)):
+            raise ToolError(f"Не выполнено: {why}")
         args.pop("exact", None)  # служебный аргумент window_action, модели недоступен
         if tool.expand:
             args.pop("steps", None)  # шаги берутся только из сохранённого сценария
+        if tool.starts_task:
+            if turn.calls > 1:  # после результатов инструментов задачу мог бы подсказать чужой текст
+                raise ToolError("Задачу заводят только первым действием в ответ на просьбу. Выполни просьбу сам.")
+            args["request"] = turn.command.text  # цель задачи — слова пользователя, а не пересказ модели
         self.policy.check_permission(tool, args)
         if tool.check:
             tool.check(args)
-        if self.policy.needs_confirmation(tool, args, turn.trust, turn.command):
+        confirm = self.policy.needs_confirmation(tool, args, turn.trust, turn.command)
+        if turn.task:
+            confirm = turn.task.guard(tool, args) or confirm  # повтор сделанного — отказ, неизвестного — кнопка
+        if confirm:
             if tool.freeze and tool.freezes(args):
                 turn.trust.observe(tool)  # уточнение уже показывает модели чужой текст, даже если откажет
                 args = tool.freeze(args)
-            key = self.pending.add(name, args, turn.chat)
-            turn.waiting.append({"id": key, "text": self._button(tool, args, turn)})
+            key = self.pending.add(name, args, turn.chat, turn.task.id if turn.task else "")
+            text = self._button(tool, args, turn)
+            turn.waiting.append({"id": key, "text": text})
             self._record(turn.log, name, args, journal.WAITING)
+            if turn.task:
+                await turn.task.waiting(key, text)
+                await turn.task.end(tool, args, journal.WAITING)
             return dict(WAITING)
         turn.trust.observe(tool)
         if tool.expand:
             self._record(turn.log, name, args, journal.STARTED)
-            return {"result": await self._run_steps(tool, args, turn)}
-        output = await self.execute(name, args, turn.chat)
+            if turn.task:
+                await turn.task.begin(tool, args)
+            report = await self._run_steps(tool, args, turn)
+            await self._ended(turn, name, args, journal.DONE, report)
+            return {"result": report}
+        if turn.task and tool.changes:
+            await turn.task.begin(tool, args)  # намерение записано до действия: после сбоя итог не сочтут известным
+        output = await self.execute(name, args, turn.chat, turn.task.tool_timeout if turn.task else None)
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
         if tool.reveals:
             turn.trust.reveal(tool.reveals(output))
         turn.done.append(name)
-        self._record(turn.log, name, args, journal.STARTED if tool.unfinished(output) else journal.DONE, output)
+        status = journal.STARTED if tool.unfinished(output) else journal.DONE
+        self._record(turn.log, name, args, status, output)
+        await self._ended(turn, name, args, status, output)
+        if tool.starts_task:
+            turn.final = tool.render(output)
+            turn.info["task"] = output.get("id", "")
         if tool.found_urls:
             turn.trust.found.update(tool.found_urls(output))
         if tool.for_user:
@@ -227,8 +315,10 @@ class Agent:
                     report.append(f"{label} — пропущено: {exc}")
                     continue
                 if not approved and self.policy.needs_confirmation(tool, step_args, turn.trust, turn.command):
-                    key = self.pending.add(tool.name, step_args, turn.chat)
+                    key = self.pending.add(tool.name, step_args, turn.chat, turn.task.id if turn.task else "")
                     turn.waiting.append({"id": key, "text": self._button(tool, step_args, turn)})
+                    if turn.task:
+                        await turn.task.waiting(key, turn.waiting[-1]["text"])
                     self._record(turn.log, tool.name, step_args, journal.WAITING)
                     report.append(f"{label} — {WAITING['status']}")
                     continue
@@ -246,31 +336,41 @@ class Agent:
             report.append(f"{label} — выполнено")
         return "\n".join(report)
 
-    async def confirm(self, key: str, approve: bool,
-                      log_to: list[journal.Entry] | None = None) -> tuple[str, list[dict[str, Any]], str]:
-        """Возвращает текст, файлы и чат, из которого пришла просьба. Дописывает итог в log_to."""
+    async def confirm(self, key: str, approve: bool, log_to: list[journal.Entry] | None = None,
+                      outcome: dict[str, Any] | None = None) -> tuple[str, list[dict[str, Any]], str]:
+        """Возвращает текст, файлы и чат, из которого пришла просьба. Дописывает итог в log_to, а в outcome — для
+        задачи: её id, инструмент, аргументы, итог (статус журнала) и была ли в результате чужая речь."""
         action = self.pending.take(key)
         if action is None:
             return "Подтверждение устарело. Повторите просьбу.", [], ""
+        report = outcome if outcome is not None else {}
+        report.update(task=action.task, tool=action.tool, args=action.args, status="", untrusted=False)
         if action.expired:
             self._record(log_to, action.tool, action.args, journal.EXPIRED)
+            report["status"] = journal.EXPIRED
             return "Подтверждение устарело. Повторите просьбу.", [], action.chat
         if not approve:
             self._record(log_to, action.tool, action.args, journal.CANCELLED)
+            report["status"] = journal.CANCELLED
             return "Отменено.", [], action.chat
         tool = self._tool(action.tool)
+        report["untrusted"] = tool.untrusted
         if tool.expand:
-            return await self._confirm_steps(tool, action, log_to)
+            reply, files, chat = await self._confirm_steps(tool, action, log_to)
+            report["status"] = journal.DONE
+            return reply, files, chat
         pressed = by_button.set(True)  # запись в память после кнопки — «подтверждено кнопкой»
         try:
             result = await self.execute(action.tool, action.args, action.chat)
         except ToolError as exc:
             self._record(log_to, action.tool, action.args, journal.FAILED)
+            report["status"] = journal.FAILED
             return str(exc), [], action.chat
         finally:
             by_button.reset(pressed)
-        self._record(log_to, action.tool, action.args,
-                     journal.STARTED if tool.unfinished(result) else journal.DONE)
+        status = journal.STARTED if tool.unfinished(result) else journal.DONE
+        self._record(log_to, action.tool, action.args, status)
+        report.update(status=status, untrusted=tool.untrusted or tool.foreign_result(result))
         return tool.render(result), [result] if tool.gives_file else [], action.chat
 
     async def _confirm_steps(self, tool: Tool, action: PendingAction,

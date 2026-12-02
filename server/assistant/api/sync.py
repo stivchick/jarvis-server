@@ -16,6 +16,7 @@ router = APIRouter()
 
 MAX_UPCOMING = 20  # разных напоминаний
 MAX_ALARMS = 60    # вместе с повторами, заведёнными вперёд
+MAX_STATE_TASKS = 3
 
 
 def _upcoming(items: list[dict]) -> list[dict]:
@@ -62,6 +63,9 @@ def state(request: Request, services: Services, chat: str = ""):
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
         "voice": {"follow_up": services.settings.follow_up_seconds},
         "alerts": services.triggers.alerts(), "system": hardware.quick_status(), "wake": hardware.wake_targets(),
+        # Последние задачи этого чата: карточку клиент рисует из того же опроса, без отдельного.
+        "tasks": [services.tasks.view(task) for task in services.tasks.store.tasks(chat, MAX_STATE_TASKS)]
+        if services.tasks.enabled and chat else [],
     }
 
 

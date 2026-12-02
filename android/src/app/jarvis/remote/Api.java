@@ -82,6 +82,24 @@ public final class Api {
         return send("POST", "/api/confirm", "{\"id\":\"" + safe(id) + "\",\"approve\":" + approve + "}");
     }
 
+    /** Задача: pause, resume или cancel. Решает сервер; при отказе он отвечает 409 с объяснением. */
+    public Reply task(String id, String action) throws IOException {
+        if (!action.equals("pause") && !action.equals("resume") && !action.equals("cancel")) {
+            throw new IOException("Неизвестное действие");
+        }
+        return send("POST", "/api/tasks/" + safe(id) + "/" + action, null);
+    }
+
+    /** Ответ пользователя на вопрос задачи. */
+    public Reply taskAnswer(String id, String text) throws IOException {
+        try {
+            return send("POST", "/api/tasks/" + safe(id) + "/input",
+                    new org.json.JSONObject().put("text", text).toString());
+        } catch (org.json.JSONException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
     /** Подпись записи об адресе: HMAC-SHA256 ключом доступа от "url\nupdated". */
     public static boolean signed(String key, String url, long updated, String signature) {
         try {

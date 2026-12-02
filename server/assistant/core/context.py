@@ -86,7 +86,9 @@ def history_contents(history: list[tuple[str, str, list[journal.Entry]]],
     слова пользователя."""
     contents = [] if contents is None else contents
     for role, text, actions in history:
-        if role != FOREIGN:
+        if role == "assistant":  # итог задачи идёт вслед за «Начинаю задачу»: две реплики модели — одна запись
+            _as_model(contents, text)
+        elif role != FOREIGN:
             contents.append(_content(role, text))
         else:
             _as_model(contents, f"{FOREIGN_HEADER}\n{text}")
@@ -174,12 +176,15 @@ class ContextBuilder:
 
     # ---------- чтение ----------
 
-    def read(self, chat_id: str, limit: int, max_chars: int) -> Window:
+    def read(self, chat_id: str, limit: int, max_chars: int, upto: int | None = None) -> Window:
         """Ничего не создаёт и не меняет. limit — сколько последних реплик можно отдать модели; 0 в любом из
-        пределов — без истории: тогда нет и сводки, и сохранённых результатов."""
+        пределов — без истории: тогда нет и сводки, и сохранённых результатов. upto — только сообщения до этого
+        номера включительно (беседа до начала задачи)."""
         if limit <= 0 or max_chars <= 0:
             return Window()
         entries = self._chats.entries(chat_id)
+        if upto is not None:
+            entries = [entry for entry in entries if entry[0] <= upto]
         if self._summaries:
             limit = min(limit, KEEP_RECENT)
         tail = entries[-limit:] if limit > 0 else []
@@ -244,8 +249,9 @@ class ContextBuilder:
 
     # ---------- сборка ----------
 
-    async def build(self, window: Window | None, text: str, trust: Trust) -> list[types.Content]:
-        """Содержимое запроса. Личные записи памяти отмечают чат ДО того, как их увидит модель."""
+    async def build(self, window: Window | None, text: str, trust: Trust, note: str = "") -> list[types.Content]:
+        """Содержимое запроса. Личные записи памяти отмечают чат ДО того, как их увидит модель. note — запись
+        программы прямо перед словами пользователя (ход задачи): от имени модели, как и прочие."""
         contents: list[types.Content] = []
         if window and window.summary:
             _as_model(contents, summary_note(window.summary))
@@ -260,6 +266,8 @@ class ContextBuilder:
             if any(entry["category"] not in STYLE for entry in memories):
                 trust.private = True  # сведения о человеке: страницы в таком чате открываются по кнопке
             _as_model(contents, memory_note(memories))
+        if note:
+            _as_model(contents, note)
         contents.append(_content("user", text))
         return contents
 

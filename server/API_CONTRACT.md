@@ -48,7 +48,8 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
 В ответе может быть `confirm: [{"id": "...", "text": "..."}]` — действия, ждущие кнопки. `text` — то, что
 выполнится, с аргументами; если в них сведения из долговременной памяти, в конце отдельная строка об этом.
 
-- `POST /api/confirm`, JSON `{"id": "...", "approve": true}` → `{"reply_text": "...", "files": [{"id","name","size"}]}`
+- `POST /api/confirm`, JSON `{"id": "...", "approve": true}` → `{"reply_text": "...", "files": [{"id","name","size"}]}`;
+  у кнопки задачи ещё `task_id` — задача после решения продолжается сама.
 - `GET /api/files/{id}` → файл. Ссылка одноразовая, действует 10 минут.
 
 ## Разметка ответов
@@ -214,6 +215,35 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 делает компьютер. У прежнего сервера этих полей нет.
 
 `system` — нагрузка ПК для главного экрана; `disk_percent` — системный диск, `null`, если не прочитан.
+
+`tasks` — до 3 последних задач показанного чата, новые первыми (вид — как у `GET /api/tasks/{id}`, без `events`). У
+прежнего сервера поля нет, при `TASKS=0` — пустой список.
+
+## Сложные задачи: `/api/tasks`
+Подробно — `TASKS.md`. Ответ `/api/chat` и `/api/voice`, который завёл задачу или относится к ней (сообщения «Задача: …»,
+«отмени задачу», ответ на её вопрос), содержит необязательные `task_id` и `task_status`; `reply_text` понятен и без них.
+Итог задачи появляется в чате сообщением `assistant` с полем `task`, кнопки её действий — сообщением `note` с `confirm`.
+
+- `POST /api/tasks`, `{"message": "...", "session_id": "..."}` — явный запуск (как «Задача: …»; без `session_id` — новый
+  чат) → `{"chat", "reply_text", "task"}`. 409 — в чате уже есть незавершённая задача или их слишком много.
+- `GET /api/tasks?chat=ID&limit=20` → `{"tasks": [...]}`, новые первыми.
+- `GET /api/tasks/{id}?after=N` → задача и события с номером больше `N` (не больше 50): `events: [{"id","at","kind",
+  "text"}]`, `next` — номер последнего; его и передавать в следующий раз.
+- `POST /api/tasks/{id}/pause|resume|cancel` → задача. 409 — так сейчас нельзя (текст в `detail`).
+- `POST /api/tasks/{id}/input`, `{"text": "..."}` (до 1000 символов) — ответ на вопрос задачи → задача.
+
+Задача:
+```json
+{"id": "a1b2c3", "chat_id": "...", "title": "...", "goal": "...", "status": "running", "status_title": "выполняется",
+ "created": 0, "updated": 0, "steps": [{"title": "...", "status": "done|failed|skipped|pending", "result": "..."}],
+ "current": 1, "done": 1, "plan_version": 1, "reason": "", "result": "", "question": "",
+ "confirm": [{"id": "...", "text": "..."}], "actions": ["pause", "cancel"], "stopping": "",
+ "budget": {"model": 3, "model_max": 16, "tools": 2, "tools_max": 30, "seconds": 12, "seconds_max": 240}}
+```
+`status`: `queued`, `planning`, `running`, `waiting_confirmation`, `waiting_input`, `paused`, `interrupted`, `completed`,
+`partial`, `failed`, `cancelled`. `actions` — что можно нажать сейчас (`input` — ответить на `question`). `stopping` —
+`pause` или `cancel`, пока заканчивается уже начатое действие. `current` — номер шага с 0, `null` у завершённой. Процент
+выполнения сервер не считает. Аргументы инструментов, отметки доверия и рассуждения модели не отдаются.
 
 ## Пауза слова «Джарвис»
 Пока в окне на ПК открыт голосовой разговор, прослушивание слова «Джарвис» стоит на паузе: иначе одну фразу услышали

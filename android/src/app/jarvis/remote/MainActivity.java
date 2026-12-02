@@ -588,7 +588,9 @@ public class MainActivity extends Activity {
         JSONArray due = reminders == null ? null : reminders.optJSONArray("due");
         boolean empty = messages == null || messages.length() == 0;
         JSONArray chats = empty && latest != null ? latest.optJSONArray("chats") : null;
-        String signature = chatId() + messages + due + errors + chats;
+        JSONArray tasks = latest != null && latest.optString("chat").equals(chatId()) ? latest.optJSONArray("tasks")
+                : null; // прежний сервер поля не присылает
+        String signature = chatId() + messages + due + errors + chats + tasks;
         if (signature.equals(shown) && !force) {
             return;
         }
@@ -619,6 +621,10 @@ public class MainActivity extends Activity {
                 offerFile(files.optJSONObject(j));
             }
         }
+        View task = TaskCard.build(this, tasks, messages, taskActions);
+        if (task != null) {
+            feed.addView(task, spaced(-1, 14));
+        }
         for (int i = 0; due != null && i < due.length(); i++) {
             reminder(due.optJSONObject(i));
         }
@@ -638,6 +644,45 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    /** Действия карточки задачи: тот же фоновый запрос, что у кнопок подтверждения; после него — новый опрос. */
+    private final TaskCard.Actions taskActions = new TaskCard.Actions() {
+        public void act(final String id, final String action) {
+            if (busy) {
+                return;
+            }
+            if (action.equals("cancel")) {
+                new AlertDialog.Builder(MainActivity.this).setMessage("Отменить задачу? Уже сделанное не откатывается.")
+                        .setPositiveButton("Отменить задачу", new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface dialog, int which) {
+                                sendTask(id, action, null);
+                            }
+                        })
+                        .setNegativeButton("Нет", null)
+                        .show();
+                return;
+            }
+            sendTask(id, action, null);
+        }
+
+        public void answer(String id, String text) {
+            if (!busy) {
+                sendTask(id, null, text);
+            }
+        }
+    };
+
+    private void sendTask(final String id, final String action, final String text) {
+        request("Отправляю...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                return text == null ? api.task(id, action) : api.taskAnswer(id, text);
+            }
+        }, new Done() {
+            public void ok(JSONObject data) {
+                errors.clear();
+            }
+        });
     }
 
     private void reminder(final JSONObject item) {

@@ -34,6 +34,13 @@ class Trust:
         for text in texts:
             self.personal.update(personal_marks(str(text)))
 
+    def merge(self, other: "Trust") -> None:
+        """Отметки только добавляются: задача и чат обмениваются ими, ничего не снимая."""
+        self.tainted = self.tainted or other.tainted
+        self.private = self.private or other.private
+        self.found |= other.found
+        self.personal |= other.personal
+
     @classmethod
     def load(cls, saved: dict[str, Any]) -> "Trust":
         return cls(saved.get("tainted", False), saved.get("private", False), set(saved.get("found", [])),
@@ -77,6 +84,8 @@ class Policy:
     @staticmethod
     def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:
         if tool.confirm(args):
+            return True
+        if tool.starts_task and trust.tainted:  # чужой текст не заводит задач: только кнопкой пользователя
             return True
         if trust.personal and Policy.leaks(tool, args, trust, command):
             return True

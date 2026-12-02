@@ -12,6 +12,7 @@ from assistant.storage.db import Database
 
 MAX_CHATS = 10
 MAX_MESSAGES = 200
+MAX_FOUND = 60   # как MAX_FOUND_URLS в Trust.dump
 FOREIGN = "foreign"  # пометка в extra и роль в history(): результат по присланному чужому тексту
 
 
@@ -86,9 +87,11 @@ class ChatStore:
 
     @staticmethod
     def _delete(db, chat_id: str) -> None:
-        """Вместе с чатом — его сохранённые результаты инструментов и сводка."""
+        """Вместе с чатом — его сохранённые результаты инструментов, сводка и задачи (исполнитель, заметив это,
+        останавливает задачу)."""
+        db.execute("DELETE FROM task_events WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", (chat_id,))
         for table, column in (("messages", "chat_id"), ("tool_results", "chat_id"), ("chat_summaries", "chat_id"),
-                              ("chats", "id")):
+                              ("tasks", "chat_id"), ("chats", "id")):
             db.execute(f"DELETE FROM {table} WHERE {column} = ?", (chat_id,))
 
     def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
@@ -150,5 +153,20 @@ class ChatStore:
         return json.loads(row["trust"]) if row else {}
 
     def set_trust(self, chat_id: str, trust: dict[str, Any]) -> None:
+        """Добавляет отметки к сохранённым, а не заменяет их: ответ в чате и задача того же чата пишут отметки
+        независимо, и ни один не должен стереть отметки другого. Снять отметку нельзя."""
         with self._db.connect() as db:
-            db.execute("UPDATE chats SET trust = ? WHERE id = ?", (json.dumps(trust), chat_id))
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT trust FROM chats WHERE id = ?", (chat_id,)).fetchone()
+            if row is None:
+                return
+            db.execute("UPDATE chats SET trust = ? WHERE id = ?",
+                       (json.dumps(merge_trust(json.loads(row["trust"] or "{}"), trust)), chat_id))
+
+
+def merge_trust(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Объединение отметок Trust (формат Trust.dump): флаги — «или», наборы — объединение."""
+    return {"tainted": bool(old.get("tainted") or new.get("tainted")),
+            "private": bool(old.get("private") or new.get("private")),
+            "found": sorted(set(old.get("found", [])) | set(new.get("found", [])))[-MAX_FOUND:],
+            "personal": sorted(set(old.get("personal", [])) | set(new.get("personal", [])))}

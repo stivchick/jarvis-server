@@ -11,6 +11,7 @@ from assistant.core.context import ContextBuilder
 from assistant.core.conversation import Conversation
 from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
+from assistant.core.tasks import TaskRuntime
 from assistant.services import scheduler
 from assistant.services.endpoint import Endpoint
 from assistant.services.gemini import GeminiClient
@@ -28,10 +29,11 @@ from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
 from assistant.storage.scenarios import ScenarioStore
 from assistant.storage.shelf import ShelfStore
+from assistant.storage.tasks import TaskStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import base_tools, memory_tools, pc_tools, scenario_tools, trigger_tools
+from assistant.tools.catalog import base_tools, memory_tools, pc_tools, scenario_tools, task_tools, trigger_tools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
@@ -84,6 +86,7 @@ class Container:
     endpoint: Endpoint
     tunnel: Tunnel
     triggers: Triggers
+    tasks: TaskRuntime
     pc: PcControl | None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -107,6 +110,7 @@ class Container:
         if WAKE_WORD_ENABLED:
             self.wake.start(handle)
         self.tunnel.start()
+        await self.tasks.start()
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
                  "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")
 
@@ -116,6 +120,7 @@ class Container:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.tasks.stop()  # выполняемая задача становится «прерванной»: её состояние уже в базе
         self.wake.request_stop()  # раньше отмены: прерванная команда не должна озвучить ошибку
         for command in list(self._commands):
             command.cancel()
@@ -157,6 +162,9 @@ def build(settings: Settings) -> Container:
     triggers = Triggers(rules, speaker, wake, safe, hardware.get_pc_status)
     tools += trigger_tools(TriggerTools(rules))
     tools += memory_tools(memory, SavedResults(context_store))
+    tasks = TaskRuntime(TaskStore(db), chats, settings.tasks_enabled)
+    if settings.tasks_enabled:
+        tools += task_tools(tasks)
     pc = None
     if pc_config is not None:
         pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
@@ -170,11 +178,13 @@ def build(settings: Settings) -> Container:
     context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
                              settings.history_summary)
     conversation = Conversation(agent, gemini, chats, context, settings.system_prompt, settings.history_max_messages,
-                                settings.history_max_chars)
+                                settings.history_max_chars, tasks)
+    tasks.attach(agent, context, lambda contents, config: gemini.generate(contents, config), settings.system_prompt,
+                 settings.history_max_messages, settings.history_max_chars, conversation.hold)
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
-        wake=wake, endpoint=Endpoint(settings), triggers=triggers, tunnel=Tunnel(settings), pc=pc)
+        wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, tunnel=Tunnel(settings), pc=pc)
 
 
 def _short(folder: Path) -> str:

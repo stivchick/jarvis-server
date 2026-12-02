@@ -298,6 +298,30 @@ public class ScreenTest {
     }
 
     @Test
+    public void chatShowsTaskCardAndControls() throws Exception {
+        JSONObject task = new JSONObject().put("id", "t1").put("title", "Сравнить погоду").put("status", "running")
+                .put("status_title", "выполняется").put("current", 1).put("done", 1).put("plan_version", 1)
+                .put("stopping", "").put("reason", "").put("question", "")
+                .put("steps", new JSONArray().put(new JSONObject().put("title", "Погода в Москве").put("status", "done"))
+                        .put(new JSONObject().put("title", "Погода в Казани").put("status", "pending")))
+                .put("actions", new JSONArray().put("pause").put("cancel"))
+                .put("budget", new JSONObject().put("model", 3).put("model_max", 16).put("tools", 2).put("tools_max", 30));
+        state = new JSONObject(state).put("tasks", new JSONArray().put(task)).toString();
+        tab("Чат");
+        assertTrue(shown("Сравнить погоду"));
+        assertTrue(shown("▸  Погода в Казани"));
+        assertTrue(shown("Шагов выполнено: 1 из 2"));
+        shot(main, "chat-task");
+        click("Пауза");
+        assertEquals(1, count("POST /api/tasks/t1/pause"));
+        click("Отменить");
+        assertEquals(0, count("POST /api/tasks/t1/cancel")); // сначала вопрос
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, count("POST /api/tasks/t1/cancel"));
+    }
+
+    @Test
     public void chatSendsOnlyByButton() throws Exception {
         tab("Чат");
         edit("Напишите Jarvis").setText("Привет");

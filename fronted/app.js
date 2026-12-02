@@ -465,7 +465,8 @@
     if (S.busy && !force) return;
     const messages = state.chat === chatId ? state.messages : [];
     const due = state.reminders.due;
-    const signature = JSON.stringify([chatId, messages, due, errors, draft && state.chats]);
+    const tasks = state.chat === chatId ? state.tasks || [] : [];
+    const signature = JSON.stringify([chatId, messages, due, errors, draft && state.chats, tasks]);
     if (signature === shownFeed && !force) return;
     shownFeed = signature;
     const top = $('feed').scrollTop;
@@ -477,6 +478,8 @@
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
     }
+    const job = jobs.render(tasks, messages); // карточка сложной задачи — под её сообщениями
+    if (job) { $('empty')?.remove(); $('feed').append(job); }
     for (const r of due) {
       const again = REPEATS[r.repeat] ? `, ${REPEATS[r.repeat]}` : ''; // у прежнего сервера поля нет
       const box = addMsg('bot', `Напоминание (${r.due}${again}): ${r.text}`);
@@ -716,6 +719,7 @@
 
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
   const memory = MemoryView({ api, explain, button, card, toast });
+  const jobs = TaskCard({ api, button, explain, err, sync });
 
   // Настройки
   const dlg = $('dlg');

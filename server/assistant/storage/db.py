@@ -42,6 +42,16 @@ SCHEMA = (
     # Вектор записи памяти; digest — от какого текста. Удаляется вместе с записью.
     "CREATE TABLE IF NOT EXISTS memory_vectors (memory_id INTEGER PRIMARY KEY, model TEXT NOT NULL, "
     "digest TEXT NOT NULL, vector BLOB NOT NULL)",
+    # Сложные задачи: request — слова пользователя, origin — последнее сообщение чата до задачи, state — план, шаги,
+    # бюджет, отметки Trust и прочее состояние выполнения (JSON). Удаляются вместе с чатом.
+    "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, status TEXT NOT NULL, "
+    "created REAL NOT NULL, updated REAL NOT NULL, origin INTEGER NOT NULL, request TEXT NOT NULL, "
+    "state TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS tasks_chat ON tasks (chat_id, created)",
+    # События задачи для показа хода: только понятные описания, без аргументов, результатов и рассуждений модели.
+    "CREATE TABLE IF NOT EXISTS task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, "
+    "at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, id)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

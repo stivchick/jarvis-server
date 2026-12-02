@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
     private static final int FILES = 1;
     private static final int CHAT = 2;
     private static final int TASKS = 3;
+    private static final int MEMORY = 4;
 
     private SharedPreferences prefs;
     private TextToSpeech tts;
@@ -108,11 +109,11 @@ public class MainActivity extends Activity {
     };
 
     // Каркас
-    private final View[] pages = new View[4];
+    private final View[] pages = new View[5];
     private LinearLayout nav;
-    private final Icons[] navIcons = new Icons[4];
-    private final TextView[] navLabels = new TextView[4];
-    private final View[] navItems = new View[4];
+    private final Icons[] navIcons = new Icons[5];
+    private final TextView[] navLabels = new TextView[5];
+    private final View[] navItems = new View[5];
     private int tab = HOME;
     private int backTab = HOME;
 
@@ -150,6 +151,7 @@ public class MainActivity extends Activity {
     private boolean exploring = true;
     private LinearLayout filesList;
     private LinearLayout tasksList;
+    private MemoryTab memory;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -170,6 +172,7 @@ public class MainActivity extends Activity {
         pages[FILES] = buildFiles();
         pages[CHAT] = buildChat();
         pages[TASKS] = buildTasks();
+        pages[MEMORY] = buildMemory();
         for (View page : pages) {
             holder.addView(page, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -299,6 +302,9 @@ public class MainActivity extends Activity {
                         apply(result);
                         if (returned && tab == FILES) {
                             browser.reconnected();
+                        }
+                        if (returned && tab == MEMORY) {
+                            memory.reconnected();
                         }
                     }
                 });
@@ -1415,6 +1421,9 @@ public class MainActivity extends Activity {
         if (page == FILES && exploring && !prefs.getString("key", "").isEmpty()) {
             browser.open();
         }
+        if (page == MEMORY && !prefs.getString("key", "").isEmpty()) {
+            memory.open();
+        }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
             drawFolderChip();
@@ -1447,8 +1456,8 @@ public class MainActivity extends Activity {
         column.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
         LinearLayout bar = new LinearLayout(this);
         bar.setPadding(dp(10), dp(8), dp(10), dp(14));
-        String[] titles = {"Главная", "Файлы", "Чат", "Задачи"};
-        int[] kinds = {Icons.HOME, Icons.FOLDER, Icons.CHAT, Icons.TASKS};
+        String[] titles = {"Главная", "Файлы", "Чат", "Задачи", "Память"};
+        int[] kinds = {Icons.HOME, Icons.FOLDER, Icons.CHAT, Icons.TASKS, Icons.BOOKMARK};
         for (int i = 0; i < titles.length; i++) {
             final int page = i;
             LinearLayout item = column();
@@ -1459,6 +1468,9 @@ public class MainActivity extends Activity {
             image.setImageDrawable(navIcons[i]);
             item.addView(image, new LinearLayout.LayoutParams(dp(22), dp(22)));
             navLabels[i] = text(titles[i], 12, Palette.TEXT, true);
+            // Пять подписей в ряд: крупный шрифт телефона увеличивает их не больше чем на 10 %, иначе «Главная» обрезается.
+            navLabels[i].setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP,
+                    12 * Math.min(1.1f, Ui.fontScale(this)));
             navLabels[i].setPadding(0, dp(4), 0, 0);
             navLabels[i].setGravity(Gravity.CENTER); // подпись во всю ширину кнопки, текст — под значком
             navLabels[i].setSingleLine(true);
@@ -1471,7 +1483,7 @@ public class MainActivity extends Activity {
             });
             navItems[i] = item;
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            params.leftMargin = i == 0 ? 0 : dp(6);
+            params.leftMargin = i == 0 ? 0 : dp(4);
             bar.addView(item, params);
         }
         column.addView(bar, new LinearLayout.LayoutParams(-1, -2));
@@ -2028,6 +2040,23 @@ public class MainActivity extends Activity {
                         talk();
                     }
                 }), spaced(-1, 18));
+        return scrolling(box);
+    }
+
+    /** Долговременная память: что Jarvis запомнил для всех чатов. Сам список — MemoryTab. */
+    private View buildMemory() {
+        LinearLayout box = column();
+        box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
+        memory = new MemoryTab(this);
+        box.addView(Ui.header(this, "Память", "Что Jarvis запомнил надолго, для всех чатов", silenceButton(),
+                Ui.iconButton(this, Icons.REFRESH, Palette.TEXT, "Обновить память", new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (!prefs.getString("key", "").isEmpty()) {
+                            memory.open();
+                        }
+                    }
+                })));
+        box.addView(memory.view());
         return scrolling(box);
     }
 

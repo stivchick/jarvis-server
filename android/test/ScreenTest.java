@@ -114,6 +114,16 @@ public class ScreenTest {
                     + "{\"name\":\"план.pdf\",\"size\":20480,\"modified\":1796200000,\"sendable\":true},"
                     + "{\"name\":\"кино.mp4\",\"size\":99999999,\"modified\":1796200000,\"sendable\":false}],"
                     + "\"total\":3,\"next\":null}";
+        } else if (path.startsWith("/api/memory?")) {
+            reply = "{\"total\":2,\"categories\":{\"profile\":\"О пользователе\",\"preferences\":\"Предпочтения\","
+                    + "\"projects\":\"Проекты\",\"other\":\"Прочее\"},\"items\":["
+                    + "{\"id\":1,\"text\":\"я разрабатываю Jarvis на Python\",\"category\":\"projects\","
+                    + "\"category_title\":\"Проекты\",\"source_title\":\"сказано в чате\",\"created\":1796200000,"
+                    + "\"updated\":1796200000},{\"id\":2,\"text\":\"я предпочитаю краткие ответы\","
+                    + "\"category\":\"preferences\",\"category_title\":\"Предпочтения\",\"outdated\":true,"
+                    + "\"source_title\":\"добавлено во вкладке «Память»\",\"created\":1796200000,\"updated\":1796200000}]}";
+        } else if (path.startsWith("/api/memory")) {
+            reply = "{\"deleted\":1,\"saved\":true,\"message\":\"Запомнил: №3.\"}";
         } else if (path.equals("/api/power")) {
             reply = "{\"delay\":30}";
         } else if (path.equals("/api/chat")) {
@@ -244,7 +254,7 @@ public class ScreenTest {
     @Test
     public void silenceButtonOnEveryTab() throws Exception {
         open();
-        String[] tabs = {"Главная", "Файлы", "Задачи", "Чат"};
+        String[] tabs = {"Главная", "Файлы", "Задачи", "Память", "Чат"};
         for (int i = 0; i < tabs.length; i++) {
             described(tabs[i]).performClick();
             settle();
@@ -790,12 +800,51 @@ public class ScreenTest {
         assertEquals(0xFF, bitmap.getPixel(108, 10) >>> 24);
     }
 
+    // ---------- память ----------
+
+    @Test
+    public void memoryTab() throws Exception {
+        tab("Память");
+        assertEquals(1, count("GET /api/memory?query=&category= "));
+        assertTrue(shown("я разрабатываю Jarvis на Python"));
+        assertTrue(shown("Проекты"));
+        assertTrue(shown("Предпочтения"));
+        assertTrue(shown("Записей: 2"));
+        touchTargets(main);
+
+        click("я предпочитаю краткие ответы");
+        AlertDialog menu = (AlertDialog) ShadowDialog.getLatestDialog();
+        menu.getListView().performItemClick(null, 1, 1); // «Удалить»
+        settle();
+        assertEquals("без согласия ничего не удаляется", 0, count("DELETE"));
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, count("DELETE /api/memory/2 "));
+
+        click("Запомнить новое");
+        AlertDialog ask = (AlertDialog) ShadowDialog.getLatestDialog();
+        for (View view : all(ask.getWindow().getDecorView())) {
+            if (view instanceof EditText) {
+                ((EditText) view).setText("я люблю чай");
+            }
+        }
+        ask.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        ((AlertDialog) ShadowDialog.getLatestDialog()).getListView().performItemClick(null, 1, 1); // «Предпочтения»
+        settle();
+        assertEquals("POST /api/memory {\"text\":\"я люблю чай\",\"category\":\"preferences\"}", last("POST /api/memory"));
+
+        edit("Найти по смыслу").setText("проект");
+        settle();
+        assertEquals(1, count("GET /api/memory?query=%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82&category= "));
+    }
+
     // ---------- размеры экранов ----------
 
     @Test
     public void touchTargetsAndLabels() throws Exception {
         open();
-        for (String name : new String[] {"Главная", "Файлы", "Задачи", "Чат"}) {
+        for (String name : new String[] {"Главная", "Файлы", "Задачи", "Память", "Чат"}) {
             described(name).performClick();
             settle();
             touchTargets(main);
@@ -834,7 +883,7 @@ public class ScreenTest {
 
     private void everyTab(String name) throws Exception {
         open();
-        String[] tabs = {"Главная", "Файлы", "Задачи", "Чат"};
+        String[] tabs = {"Главная", "Файлы", "Задачи", "Память", "Чат"};
         for (int i = 0; i < tabs.length; i++) {
             described(tabs[i]).performClick();
             settle();
@@ -844,7 +893,7 @@ public class ScreenTest {
         controller.pause().stop().destroy();
         controller = null;
         ActivityController<VoiceActivity> voice = talkScreen();
-        shot(talk, name + "-4");
+        shot(talk, name + "-voice");
         inside(talk);
         voice.pause().stop().destroy();
     }

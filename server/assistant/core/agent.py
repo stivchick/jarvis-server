@@ -175,6 +175,8 @@ class Agent:
         output = await self.execute(name, args, turn.chat)
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
+        if tool.reveals:
+            turn.trust.reveal(tool.reveals(output))
         turn.done.append(name)
         self._record(turn.log, name, args, journal.STARTED if tool.unfinished(output) else journal.DONE, output)
         if tool.found_urls:

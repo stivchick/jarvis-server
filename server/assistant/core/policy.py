@@ -1,36 +1,49 @@
 """Что разрешено и что требует кнопки. Единственное место с правилами безопасности агента."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from assistant.core.command import Command
+from assistant.core.command import Command, stems
 from assistant.core.tool import Args, Tool
 from assistant.errors import ToolError
 from assistant.storage.permissions import TITLES, Permissions
 from assistant.tools.apps import AppCatalog
 
 MAX_FOUND_URLS = 60
+PERSONAL_STEM = 5  # «Мытищах» и «Мытищи», «Иванова» и «Иванов» — одна основа
 
 
 @dataclass
 class Trust:
     """Что уже побывало в разговоре. Живёт вместе с историей чата, а не один запрос."""
 
-    tainted: bool = False
-    private: bool = False
+    tainted: bool = False   # был чужой текст: страницы, файлы, поиск, присланное
+    private: bool = False   # читались личные данные: страницы открываются только по кнопке
     found: set[str] = field(default_factory=set)  # адреса из результатов поиска
+    # Основы слов записей долговременной памяти, которые видела модель (любой категории). Запомнить — не значит
+    # разрешить отправлять наружу: такие слова уходят во внешний сервис, только если пользователь назвал их сам.
+    personal: set[str] = field(default_factory=set)
 
     def observe(self, tool: Tool) -> None:
         """Вызывается ДО выполнения: чужой текст бывает и в сообщении об ошибке."""
         self.tainted = self.tainted or tool.untrusted
         self.private = self.private or tool.private
 
+    def reveal(self, texts: Iterable[str]) -> None:
+        """Вызывается ДО того, как модель увидит записи памяти. Отметка не снимается до конца чата."""
+        for text in texts:
+            self.personal.update(stems(str(text), PERSONAL_STEM))
+
     @classmethod
     def load(cls, saved: dict[str, Any]) -> "Trust":
-        return cls(saved.get("tainted", False), saved.get("private", False), set(saved.get("found", [])))
+        return cls(saved.get("tainted", False), saved.get("private", False), set(saved.get("found", [])),
+                   set(saved.get("personal", [])))
 
     def dump(self) -> dict[str, Any]:
-        return {"tainted": self.tainted, "private": self.private, "found": sorted(self.found)[-MAX_FOUND_URLS:]}
+        """personal не обрезается: потеря основы открыла бы утечку. Её объём ограничен самой памятью."""
+        return {"tainted": self.tainted, "private": self.private, "found": sorted(self.found)[-MAX_FOUND_URLS:],
+                "personal": sorted(self.personal)}
 
 
 class Policy:
@@ -49,8 +62,27 @@ class Policy:
                     "Действие не выполнено; скажи об этом пользователю.")
 
     @staticmethod
+    def outgoing(tool: Tool, args: Args) -> list[str]:
+        """Что уйдёт внешнему сервису: текст запроса (outbound) и адрес, выбранный моделью."""
+        values = [str(value) for value in (tool.outbound(args) if tool.outbound else [])]
+        if tool.opens_url:
+            values.append(str(args.get("url", "")))
+        return [value for value in values if value.strip()]
+
+    @staticmethod
+    def leaks(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> set[str]:
+        """Слова записей памяти в том, что уйдёт наружу, кроме названных пользователем в последнем сообщении.
+        Независимо от чужого текста: без него модель тоже может сама вписать личное в запрос."""
+        sent: set[str] = set()
+        for value in Policy.outgoing(tool, args):
+            sent |= stems(value, PERSONAL_STEM)
+        return (sent & trust.personal) - stems(command.text, PERSONAL_STEM)
+
+    @staticmethod
     def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:
         if tool.confirm(args):
+            return True
+        if trust.personal and Policy.leaks(tool, args, trust, command):
             return True
         # Слова, которые модель приписывает пользователю, должны быть в его последнем сообщении вместе с глаголом.
         if tool.needs_order and not command.orders(tool.verbs):

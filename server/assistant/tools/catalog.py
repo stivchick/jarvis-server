@@ -88,6 +88,7 @@ def memory_tools(memory: Memory, saved: SavedResults) -> list[Tool]:
         Tool("recall", "Найти в долговременной памяти то, что пользователь просил запомнить, по смыслу query (без "
              "query — список). Нашлось — это его слова; не нашлось — так и скажи, не придумывай",
              memory.recall_tool, {"query": TEXT, "category": choice(*CATEGORIES)}, private=True, safe=True,
+             reveals=lambda found: [entry["text"] for entry in found.get("found", [])],
              journal=("category",), journal_counts=lambda found: {"найдено": len(found.get("found", []))}),
         Tool("forget", "Забыть из долговременной памяти: memory_ids — номера записей (из recall или записей "
              "памяти в контексте), category — всю категорию, everything — всё. Только то, что пользователь просит "
@@ -145,8 +146,8 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
         Tool("open_url", "Открыть страницу в основном браузере", apps.open_url, {"url": TEXT}, ("url",),
              permission="browser", opens_url=True, title="Открыть страницу", journal=("url",)),
         Tool("browser_search", "Показать результаты поиска в браузере пользователя", apps.browser_search,
-             {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",),
-             permission="browser", title="Открыть поиск в браузере", journal=("engine",)),
+             {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",), permission="browser",
+             outbound=lambda args: [args.get("query", "")], title="Открыть поиск в браузере", journal=("engine",)),
         Tool("open_app", "Запустить разрешённую программу или игру", apps.open_app, {"name": TEXT}, ("name",),
              permission="apps", verbs=command.OPEN, targets=app, check=check_app, title="Запустить",
              journal=("name",)),

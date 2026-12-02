@@ -255,8 +255,10 @@ class ContextBuilder:
                 _as_model(contents, results_note(window.results))
         memories = await self._relevant(text)
         if memories:
+            # Любая категория: и в «предпочтениях» бывает личное. Внешние запросы с этими словами — по кнопке.
+            trust.reveal(entry["text"] for entry in memories)
             if any(entry["category"] not in STYLE for entry in memories):
-                trust.private = True
+                trust.private = True  # сведения о человеке: страницы в таком чате открываются по кнопке
             _as_model(contents, memory_note(memories))
         contents.append(_content("user", text))
         return contents

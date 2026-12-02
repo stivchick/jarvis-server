@@ -12,11 +12,12 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
+from assistant.core.command import stems
 from assistant.core.tool import by_button, current_chat
 from assistant.errors import ToolError
 from assistant.services.ollama import QUERY_TIMEOUT, OllamaEmbedder, OllamaError
 from assistant.storage.context import ContextStore
-from assistant.storage.memory import CATEGORIES, OUTDATED, MemoryStore, check_category, normalize
+from assistant.storage.memory import CATEGORIES, OUTDATED, MemoryStore, check_category
 
 log = logging.getLogger(__name__)
 
@@ -34,32 +35,10 @@ CONTEXT_WORDS = 0.5
 BACKFILL = 32             # сколько недостающих векторов досчитать за раз
 SLEEP_SECONDS = 300       # после сбоя Ollama не дёргаем её на каждом сообщении
 
-ENDINGS = "аеиоуыэюяьй"
-STOP_WORDS = {
-    "что", "как", "мой", "моя", "мое", "мои", "моего", "моей", "моих", "мне", "меня", "мной", "это", "этот", "эта",
-    "эти", "про", "для", "все", "всё", "его", "она", "они", "оно", "так", "там", "тут", "был", "была", "было", "были",
-    "есть", "ещё", "еще", "уже", "или", "если", "чтобы", "когда", "где", "кто", "чем", "тебе", "тебя", "твой", "ты",
-    "помнишь", "помню", "знаешь", "запомни", "запомнил", "забудь", "вспомни", "скажи", "расскажи", "напомни", "ли",
-    "какой", "какая", "какое", "какие", "каком", "какую", "the", "and", "what", "about", "you", "remember",
-}
-
-
-def _stems(text: str) -> set[str]:
-    stems = set()
-    for word in normalize(text).split():
-        if len(word) < 3 or word in STOP_WORDS:
-            continue
-        stem = word
-        while len(stem) > max(3, len(word) - 2) and stem[-1] in ENDINGS:
-            stem = stem[:-1]
-        stems.add(stem[:6])  # «проект», «проекта», «проектом» — одна основа
-    return stems
-
-
 def _word_likeness(query: set[str], text: str) -> float:
     if not query:
         return 0.0
-    words = _stems(text)
+    words = stems(text)
     return len(query & words) / len(query)
 
 
@@ -128,7 +107,7 @@ class Memory:
                     likeness = math.sumprod(vector, wanted[0])
                     if likeness >= least:
                         scores[entry["id"]] = (likeness, "по смыслу", entry)
-        words, least = _stems(query), (CONTEXT_WORDS if strict else FIND_WORDS)
+        words, least = stems(query), (CONTEXT_WORDS if strict else FIND_WORDS)
         for entry in self.store.all():
             likeness = _word_likeness(words, entry["text"])
             if likeness >= least and likeness > scores.get(entry["id"], (0,))[0]:
@@ -188,9 +167,9 @@ class Memory:
         others = [o for o in self.store.all(entry["category"]) if o["id"] != entry["id"]]
         if not others:
             return []
-        words = _stems(entry["text"])
+        words = stems(entry["text"])
         found = {o["id"]: o for o in others
-                 if words and len(words & _stems(o["text"])) / len(words | _stems(o["text"])) >= SIMILAR_WORDS}
+                 if words and len(words & stems(o["text"])) / len(words | stems(o["text"])) >= SIMILAR_WORDS}
         if vector:
             for other, other_vector in self.store.vectors(self._embedder.model):
                 if (other["category"] == entry["category"] and other["id"] != entry["id"]

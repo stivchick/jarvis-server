@@ -324,6 +324,27 @@ class PlanTests(Base):
         task = self.wait(self.start()["task_id"], "partial")
         self.assertIn("Не все шаги выполнены: b", task["state"]["result"])
 
+    def test_unmarked_step_is_returned_to_the_model(self):
+        """Найдено с настоящим Gemini: после кнопки модель завершала задачу, не отметив последний шаг."""
+        model = self.model(reply(call("start_task", **plan("a", "b"))),
+                           reply(call("task_step", step=1, status="done", result="a"),
+                                 call("task_finish", outcome="done", summary="Всё готово")),
+                           reply(call("task_step", step=2, status="done", result="b"),
+                                 call("task_finish", outcome="done", summary="Всё готово")))
+        task = self.wait(self.start()["task_id"], "completed")
+        self.assertIn("Не отмечены шаги 2", str(model.tasky()[1]["contents"][-1]))
+        self.assertEqual([s["status"] for s in task["state"]["steps"]], ["done", "done"])
+
+    def test_one_step_plan_leaves_no_trace(self):
+        """Найдено с настоящим Gemini: отклонённый план из одного шага оставался в задаче."""
+        model = self.model(reply(call("task_plan", steps=[{"title": "Один шаг"}])),
+                           reply(call("task_plan", **plan("Первый", "Второй"))),
+                           reply(call("task_finish", outcome="partial", summary="ok")))
+        answer = self.say("Задача: подбери подарок")
+        task = self.wait(answer["task_id"], "partial")
+        self.assertIn("Для одного шага", str(model.calls[1]["contents"][-1]))
+        self.assertEqual([s["title"] for s in task["state"]["steps"]], ["Первый", "Второй"])
+
     def test_failed_actions_cannot_make_step_done(self):
         self.tools(find_files=lambda query: (_ for _ in ()).throw(ValueError("диск")))
         model = self.model(reply(call("start_task", **plan("a", "b"))), reply(call("find_files", query="x")),

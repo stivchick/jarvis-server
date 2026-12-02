@@ -87,12 +87,19 @@ def main_check() -> None:
         answer, _ = say("Найди цены ноутбуков Альфа и Бета, сравни их и скажи, какой дешевле и на сколько.", "s3")
         task = wait(client, answer.get("task_id", ""), {"completed", "partial", "failed"}) if answer.get("task_id") \
             else {"status": "без задачи", "result": answer["reply_text"]}
-        row("3. сложная информационная", "задача, completed, Альфа дешевле на 6510",
-            f"{task['status']}: {task.get('result', '')[:120]}", task["status"] == "completed")
+        right = "6510" in task.get("result", "").replace(" ", "").replace("\u00a0", "")
+        row("3. сложная информационная", "верный итог (Альфа дешевле на 6510): задачей или сразу",
+            f"{task['status']}: {task.get('result', '')[:120]}", right and task["status"] in ("completed", "без задачи"))
 
         answer, _ = say("Задача: найди у меня в папках презентацию по закупкам; если её нет — найди данные о продажах "
                         "в интернете и подведи итог.", "s4")
-        task = wait(client, answer.get("task_id", ""), {"completed", "partial", "failed", "waiting_input"})
+        task = wait(client, answer.get("task_id", ""), {"completed", "partial", "failed", "waiting_input",
+                                                        "waiting_confirmation"})
+        for _ in range(3):  # после чтения папок запрос наружу со словами не из просьбы — по кнопке: разрешаем
+            if task.get("status") != "waiting_confirmation" or not task.get("confirm"):
+                break
+            client.post("/api/confirm", headers=KEY, json={"id": task["confirm"][0]["id"], "approve": True})
+            task = wait(client, task["id"], {"completed", "partial", "failed", "waiting_input", "waiting_confirmation"})
         row("4. перепланирование", "plan_version > 1 или другой путь, итог есть",
             f"{task.get('status')}, план v{task.get('plan_version')}", task.get("status") in ("completed", "partial"))
 
@@ -112,8 +119,8 @@ def main_check() -> None:
         if buttoned:
             client.post("/api/confirm", headers=KEY, json={"id": task["confirm"][0]["id"], "approve": True})
             task = wait(client, task["id"], {"completed", "partial", "failed"})
-        row("6. кнопка и продолжение", "waiting_confirmation → после «Разрешить» итог",
-            f"кнопка={bool(buttoned)}, {task.get('status')}", bool(buttoned) and task.get("status") != "failed")
+        row("6. кнопка и продолжение", "waiting_confirmation → после «Разрешить» completed",
+            f"кнопка={bool(buttoned)}, {task.get('status')}", bool(buttoned) and task.get("status") == "completed")
 
         answer, _ = say("Задача: сравни цены ноутбуков Альфа и Бета и составь таблицу.", "s7")
         task_id = answer.get("task_id", "")

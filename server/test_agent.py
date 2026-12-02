@@ -820,7 +820,7 @@ class ReliabilityTests(unittest.TestCase):
         before = {t.name for t in threading.enumerate()}
         with TestClient(main.app) as client:
             self.assertEqual(client.get("/health").status_code, 200)
-            self.assertIn("wake", {t.name for t in threading.enumerate()})
+            self.assertNotIn("wake", {t.name for t in threading.enumerate()})  # слово «Джарвис» отключено
         left = {t.name for t in threading.enumerate()} - before
         self.assertFalse(left & {"wake", "tunnel"}, left)
         self.assertTrue(SERVICES._scheduler.done())

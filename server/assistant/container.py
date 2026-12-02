@@ -47,6 +47,7 @@ from assistant.tools.windows import KeyboardTools, WindowTools
 log = logging.getLogger(__name__)
 
 VOICE_COMMAND_TIMEOUT = 180
+WAKE_WORD_ENABLED = False  # слово «Джарвис» на ПК временно отключено: микрофон не слушается, модель не грузится
 BRIEFING = ("get_weather", "list_reminders")
 
 
@@ -103,7 +104,8 @@ class Container:
         self._scheduler = asyncio.create_task(scheduler.run(self.reminders))
         self.triggers.start()
         self._trigger_checks = asyncio.create_task(scheduler.run_triggers(self.triggers))
-        self.wake.start(handle)
+        if WAKE_WORD_ENABLED:
+            self.wake.start(handle)
         self.tunnel.start()
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
                  "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")

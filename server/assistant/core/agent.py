@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 8
 STEP_TIMEOUT = 20  # один шаг сценария, секунд
 WAITING = {"status": "ждёт подтверждения пользователя кнопкой, ещё НЕ выполнено"}
+PERSONAL_NOTE = "Здесь сведения из вашей долговременной памяти: после «Разрешить» они уйдут во внешний сервис."
 
 Generate = Callable[[list[types.Content], types.GenerateContentConfig],
                     Awaitable[types.GenerateContentResponse]]
@@ -146,6 +147,13 @@ class Agent:
             self._record(turn.log, call.name, args, journal.FAILED)
         return types.Part(function_response=types.FunctionResponse(id=call.id, name=call.name, response=result))
 
+    def _button(self, tool: Tool, args: Args, turn: _Turn) -> str:
+        """Текст у кнопки — ровно те аргументы, что выполнятся, и предупреждение, если в них личное из памяти."""
+        text = tool.describe_call(args)
+        if turn.trust.personal and self.policy.leaks(tool, args, turn.trust, turn.command):
+            text += "\n" + PERSONAL_NOTE
+        return text
+
     def _record(self, log_to: list[journal.Entry] | None, name: str, args: Args, status: str,
                 result: Any = None) -> None:
         """Выдуманные моделью названия инструментов в журнал не попадают."""
@@ -165,7 +173,7 @@ class Agent:
                 turn.trust.observe(tool)  # уточнение уже показывает модели чужой текст, даже если откажет
                 args = tool.freeze(args)
             key = self.pending.add(name, args, turn.chat)
-            turn.waiting.append({"id": key, "text": tool.describe_call(args)})
+            turn.waiting.append({"id": key, "text": self._button(tool, args, turn)})
             self._record(turn.log, name, args, journal.WAITING)
             return dict(WAITING)
         turn.trust.observe(tool)
@@ -220,7 +228,7 @@ class Agent:
                     continue
                 if not approved and self.policy.needs_confirmation(tool, step_args, turn.trust, turn.command):
                     key = self.pending.add(tool.name, step_args, turn.chat)
-                    turn.waiting.append({"id": key, "text": tool.describe_call(step_args)})
+                    turn.waiting.append({"id": key, "text": self._button(tool, step_args, turn)})
                     self._record(turn.log, tool.name, step_args, journal.WAITING)
                     report.append(f"{label} — {WAITING['status']}")
                     continue

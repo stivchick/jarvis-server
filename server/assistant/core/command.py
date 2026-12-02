@@ -4,8 +4,10 @@
 сам назвал, над тем, что он сам назвал. Остальное — по кнопке."""
 
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+from urllib.parse import unquote_plus
 
 from google.genai import types
 
@@ -61,6 +63,98 @@ def stems(text: str, size: int = 6) -> set[str]:
         while len(stem) > max(3, len(word) - 2) and stem[-1] in ENDINGS:
             stem = stem[:-1]
         found.add(stem[:size])
+    return found
+
+
+# ---------- личные данные: нормализация для сверки того, что уходит наружу ----------
+
+PERSONAL_STEM = 5  # «Мытищах» и «Мытищи», «Иванова» и «Иванов» — одна основа
+# Номер: цифры с пробелами, дефисами, скобками, точками и «+» между ними — «+996 (555) 123-456» и «996555123456».
+NUMBER = re.compile(r"\d(?:[\s\-().+/]*\d)*")
+MIN_NUMBER, MIN_PART = 4, 7  # короче — не номер; кусок номера с этого размера — уже его часть
+# Слова, которые ничего о человеке не говорят, а в запросах встречаются постоянно (из стиля ответов и т. п.).
+COMMON = (
+    "отвечай", "ответ", "кратко", "краткий", "подробно", "подробный", "русский", "английский", "язык", "стиль",
+    "всегда", "никогда", "пиши", "говори", "формат", "список", "пример", "примеры", "код", "вопрос", "новости",
+    "погода", "поиск", "найди", "сайт", "страница", "сегодня", "завтра", "интернет", "люблю", "нравится",
+    "предпочитаю", "использую", "работаю", "живу", "история", "документация", "python", "telegram",
+)
+# Запрет в сообщении: названное в нём — не согласие отправлять («не отправляй мой номер …»).
+FORBID = ("запрещ", "нельз", "никому", "никуда", "никогда", "приват", "секрет")
+CYRILLIC = dict(zip("абвгдежзийклмнопрстуфхцчшщъыьэюя",
+                    ["a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t",
+                     "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"]))
+
+
+def _stem(word: str) -> str:
+    stem = word
+    while len(stem) > max(3, len(word) - 2) and stem[-1] in ENDINGS:
+        stem = stem[:-1]
+    return stem
+
+
+def _plain(text: str) -> str:
+    """Как значение увидит получатель: %-коды (и вложенные) раскрыты, «полноширинные» знаки обычные, xn-- имена
+    доменов прочитаны."""
+    text = unicodedata.normalize("NFKC", str(text))
+    for _ in range(3):
+        decoded = unicodedata.normalize("NFKC", unquote_plus(text))
+        if decoded == text:
+            break
+        text = decoded
+
+    def idna(found: re.Match) -> str:
+        try:
+            return found.group().encode("ascii").decode("idna")
+        except (UnicodeError, ValueError):
+            return found.group()
+
+    return re.sub(r"xn--[a-z0-9-]+", idna, text, flags=re.IGNORECASE)
+
+
+COMMON_STEMS = {_stem(word)[:PERSONAL_STEM] for word in COMMON}
+
+
+def personal_marks(text: str) -> set[str]:
+    """Отметки личных данных: основы слов (и их латиница: «Мытищи» — «Mytishchi») и номера «#цифры»."""
+    text = _plain(text)
+    marks: set[str] = set()
+    for word in _words(text):
+        if word.isdigit() or len(word) < 3 or word in STOP_WORDS:
+            continue
+        stem = _stem(word)
+        if stem[:PERSONAL_STEM] in COMMON_STEMS:
+            continue
+        marks.add(stem[:PERSONAL_STEM])
+        if any(c in CYRILLIC for c in stem):
+            marks.add("".join(CYRILLIC.get(c, c) for c in stem)[:PERSONAL_STEM])
+    for run in NUMBER.findall(text):
+        digits = re.sub(r"\D", "", run)
+        if len(digits) >= MIN_NUMBER and not (len(digits) == 4 and 1900 <= int(digits) <= 2099):  # не год
+            marks.add("#" + digits)
+    return marks
+
+
+def personal_leaks(sent: Iterable[str], personal: set[str], said: str) -> set[str]:
+    """Личное из personal в отправляемом, кроме названного пользователем в said. Сообщение с запретом
+    («не отправляй…», «никому…») согласием не считается."""
+    out: set[str] = set()
+    for value in sent:
+        out |= personal_marks(value)
+    words = set(_words(_plain(said)))
+    forbids = bool(words & NEGATIONS) or any(word.startswith(FORBID) for word in words)
+    named = set() if forbids else personal_marks(said)
+    found = {mark for mark in out if not mark.startswith("#") and mark in personal and mark not in named}
+    numbers = [mark[1:] for mark in personal if mark.startswith("#")]
+    named_numbers = [mark[1:] for mark in named if mark.startswith("#")]
+    for mark in out:
+        if not mark.startswith("#"):
+            continue
+        number = mark[1:]
+        if any(number in own for own in named_numbers):
+            continue
+        if any(known in number or (len(number) >= MIN_PART and number in known) for known in numbers):
+            found.add(mark)
     return found
 
 

@@ -135,7 +135,7 @@ class Conversation:
 
     def _keep_marks(self, chat_id: str, trust: Trust) -> None:
         """Ответа нет, но чужой текст или личные данные уже побывали в разговоре: отметки не теряются."""
-        if trust.tainted or trust.private or trust.found:
+        if trust.tainted or trust.private or trust.found or trust.personal:
             self._chats.ensure(chat_id)
             self._chats.set_trust(chat_id, trust.dump())
 

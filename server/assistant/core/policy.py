@@ -4,14 +4,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from assistant.core.command import Command, stems
+from assistant.core.command import Command, personal_leaks, personal_marks
 from assistant.core.tool import Args, Tool
 from assistant.errors import ToolError
 from assistant.storage.permissions import TITLES, Permissions
 from assistant.tools.apps import AppCatalog
 
 MAX_FOUND_URLS = 60
-PERSONAL_STEM = 5  # «Мытищах» и «Мытищи», «Иванова» и «Иванов» — одна основа
 
 
 @dataclass
@@ -33,7 +32,7 @@ class Trust:
     def reveal(self, texts: Iterable[str]) -> None:
         """Вызывается ДО того, как модель увидит записи памяти. Отметка не снимается до конца чата."""
         for text in texts:
-            self.personal.update(stems(str(text), PERSONAL_STEM))
+            self.personal.update(personal_marks(str(text)))
 
     @classmethod
     def load(cls, saved: dict[str, Any]) -> "Trust":
@@ -73,10 +72,7 @@ class Policy:
     def leaks(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> set[str]:
         """Слова записей памяти в том, что уйдёт наружу, кроме названных пользователем в последнем сообщении.
         Независимо от чужого текста: без него модель тоже может сама вписать личное в запрос."""
-        sent: set[str] = set()
-        for value in Policy.outgoing(tool, args):
-            sent |= stems(value, PERSONAL_STEM)
-        return (sent & trust.personal) - stems(command.text, PERSONAL_STEM)
+        return personal_leaks(Policy.outgoing(tool, args), trust.personal, command.text)
 
     @staticmethod
     def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:

@@ -1,5 +1,5 @@
 <!-- Проверка вида окна с выдуманным сервером: запускает test_features.py в Edge. Пользователю не отдаётся.
-     ?view=tasks (home, files, chat, voice) — только показать раздел, для снимка. -->
+     ?view=tasks (home, files, chat, memory, voice) — только показать раздел, для снимка. -->
 <script>
 (() => {
   localStorage.setItem('apiKey', 'test');
@@ -26,6 +26,11 @@
     alerts: [{ id: 1, text: 'старое', at: 0 }, { id: 2, text: 'Температура видеокарты 85°.', at: 0 }],
     system: { cpu_percent: 1.2, ram_percent: 26, disk_percent: 40 },
   };
+  const memory = { categories: { profile: 'О пользователе', preferences: 'Предпочтения', projects: 'Проекты', other: 'Прочее' }, total: 2,
+    items: [{ id: 1, text: 'я разрабатываю Jarvis на Python', category: 'projects', category_title: 'Проекты', created: now,
+      updated: now, source: 'chat', source_title: 'сказано в чате', outdated: false },
+    { id: 2, text: 'я предпочитаю краткие ответы', category: 'preferences', category_title: 'Предпочтения', created: now,
+      updated: now, source: 'ui', source_title: 'добавлено во вкладке «Память»', outdated: true }] };
   const calls = [];
   window.fetch = async (url, options = {}) => {
     const path = url.replace('http://localhost:1', '');
@@ -35,7 +40,8 @@
         { name: 'Отчёты', folder: true, size: 0, modified: now, sendable: false },
         { name: 'план.pdf', folder: false, size: 20480, modified: now, sendable: true, openable: true }] }
         : path.startsWith('/api/browse') ? { roots: [{ root: 0, name: 'Assistant', folder: '~\\Documents' }] }
-          : { ok: true, ready: true, stop_id: 1 };
+          : path.startsWith('/api/memory?') ? memory
+            : { ok: true, ready: true, stop_id: 1 };
     return { ok: true, status: 200, json: async () => data };
   };
   navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); // настоящий микрофон не трогаем
@@ -94,6 +100,21 @@
     await sleep(300);
     check('файлы', document.querySelectorAll('#entries .item').length === 2);
     fits('файлы');
+    await go('memory');
+    await sleep(300);
+    check('память: разделы и записи', [...document.querySelectorAll('#memoryList h2')].map((h) => h.textContent).join() === 'Предпочтения,Проекты'
+      && document.querySelectorAll('#memoryList .item').length === 2);
+    check('память: устаревшее отмечено', document.querySelectorAll('#memoryList .outdated').length === 1);
+    check('память: категории', $('memoryCategory').options.length === 5 && $('memoryAddCategory').value === 'other');
+    fits('память');
+    window.confirm = () => true;
+    [...document.querySelectorAll('#memoryList .item .btn')].find((b) => b.textContent === 'Удалить').click();
+    await sleep(300);
+    check('память: удаление по кнопке', calls.includes('DELETE /api/memory/2'));
+    $('memoryFind').value = 'проект';
+    $('memoryFind').dispatchEvent(new Event('input'));
+    await sleep(700);
+    check('память: поиск', calls.includes('GET /api/memory?query=%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82'));
     await go('home');
     $('talk').click();
     await sleep(600);

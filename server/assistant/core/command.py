@@ -27,6 +27,9 @@ DELETE = ("удали", "удаля", "сотри", "стерет", "стира"
 RETELL = ("переска", "расскаж", "кратк", "вкратц", "суть", "содержан", "субтитр", "чем", "продолж", "дальше",
           "summar", "retell", "continue")
 DOWNLOAD = ("скача", "загруз", "загружа", "выкача", "download")
+# Долговременная память. «Не забудь…» — не просьба забыть: отрицание проверяет orders().
+REMEMBER = ("запомн", "запомин", "запиш", "сохран", "remember", "memorize", "save")
+FORGET = ("забуд", "забыв", *DELETE, "forget")
 
 RUN = (*OPEN, "начн", "начин", "активир", "перейд", "переключ")
 POLITE = {"джарвис", "пожалуйста", "давай"}
@@ -92,6 +95,10 @@ class Command:
         words, own = [w for w in _words(self.text) if w not in POLITE], _words(name)
         alone = bool(words) and all(any(_same(o, w) for o in own) for w in words)
         return alone or self.orders(verbs)
+
+    def says(self, text: str) -> bool:
+        """Прозвучало ли это (все значимые слова) в самом последнем сообщении."""
+        return bool(text.strip()) and _mentioned(text, self.text)
 
     def names(self, targets: Iterable[Iterable[str]]) -> bool:
         """Названы ли все цели; для каждой достаточно одного из вариантов названия."""

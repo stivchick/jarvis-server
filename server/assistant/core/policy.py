@@ -52,6 +52,11 @@ class Policy:
     def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:
         if tool.confirm(args):
             return True
+        # Слова, которые модель приписывает пользователю, должны быть в его последнем сообщении вместе с глаголом.
+        if tool.needs_order and not command.orders(tool.verbs):
+            return True
+        if tool.must_say and not command.says(tool.must_say(args)):
+            return True
         if tool.must_be_named:
             return not command.calls(tool.verbs, tool.must_be_named(args))
         if trust.tainted and trust.private and tool.outbound:

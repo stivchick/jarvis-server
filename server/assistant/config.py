@@ -37,6 +37,7 @@ class Settings:
     gemini_timeout_seconds: int
     history_max_messages: int
     history_max_chars: int
+    history_summary: bool
     max_audio_mb: float
     system_prompt: str
     port: int
@@ -104,6 +105,7 @@ def get_settings() -> Settings:
         gemini_timeout_seconds=_number("GEMINI_TIMEOUT_SECONDS", 60, int),
         history_max_messages=max(0, _number("HISTORY_MAX_MESSAGES", 200, int)),
         history_max_chars=max(0, _number("HISTORY_MAX_CHARS", 40_000, int)),
+        history_summary=_text("HISTORY_SUMMARY", "1") != "0",
         max_audio_mb=min(14.0, _number("MAX_AUDIO_MB", 10.0, float)),
         system_prompt=_text("SYSTEM_PROMPT", DEFAULT_PROMPT),
         port=_number("PORT", 8000, int),

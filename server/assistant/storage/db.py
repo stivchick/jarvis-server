@@ -24,6 +24,24 @@ SCHEMA = (
     # Поиск по смыслу: место отрывка в файле и его вектор (float32). Самого текста здесь нет.
     "CREATE TABLE IF NOT EXISTS file_chunks (path TEXT NOT NULL, mtime REAL NOT NULL, model TEXT NOT NULL, "
     "number INTEGER NOT NULL, start INTEGER, stop INTEGER, vector BLOB, PRIMARY KEY (path, number))",
+    # Результаты инструментов чата для следующих сообщений: удаляются вместе с чатом. untrusted — в нём чужой текст.
+    "CREATE TABLE IF NOT EXISTS tool_results (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, "
+    "tool TEXT NOT NULL, created REAL NOT NULL, about TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL, "
+    "content TEXT NOT NULL, size INTEGER NOT NULL, cut INTEGER NOT NULL, untrusted INTEGER NOT NULL, "
+    "private INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS tool_results_chat ON tool_results (chat_id, id)",
+    # Сводка старой части чата: покрывает сообщения с номером до upto включительно.
+    "CREATE TABLE IF NOT EXISTS chat_summaries (chat_id TEXT PRIMARY KEY, text TEXT NOT NULL, upto INTEGER NOT NULL, "
+    "version INTEGER NOT NULL, tainted INTEGER NOT NULL, created REAL NOT NULL)",
+    # Долговременная память: только то, что пользователь сам велел запомнить. norm — текст для поиска дубликатов.
+    "CREATE TABLE IF NOT EXISTS memories (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, "
+    "norm TEXT NOT NULL UNIQUE, category TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, "
+    "source TEXT NOT NULL, chat_id TEXT NOT NULL DEFAULT '', confidence TEXT NOT NULL, "
+    "status TEXT NOT NULL DEFAULT 'active', meta TEXT NOT NULL DEFAULT '{}')",
+    "CREATE INDEX IF NOT EXISTS memories_category ON memories (category, updated)",
+    # Вектор записи памяти; digest — от какого текста. Удаляется вместе с записью.
+    "CREATE TABLE IF NOT EXISTS memory_vectors (memory_id INTEGER PRIMARY KEY, model TEXT NOT NULL, "
+    "digest TEXT NOT NULL, vector BLOB NOT NULL)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

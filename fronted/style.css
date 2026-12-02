@@ -51,7 +51,7 @@ header{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;align-ite
 #offline .btn{flex:none}
 
 .view{display:none;flex:1;min-height:0;flex-direction:column;padding-top:16px}
-body[data-view=home] .view[data-view=home],body[data-view=files] .view[data-view=files],body[data-view=chat] .view[data-view=chat],body[data-view=tasks] .view[data-view=tasks]{display:flex;animation:appear .2s ease-out}
+body[data-view=home] .view[data-view=home],body[data-view=files] .view[data-view=files],body[data-view=chat] .view[data-view=chat],body[data-view=tasks] .view[data-view=tasks],body[data-view=memory] .view[data-view=memory]{display:flex;animation:appear .2s ease-out}
 @keyframes appear{from{opacity:0;transform:translateY(6px)}}
 
 .view[data-view=home]{padding:8px var(--side) var(--side);overflow-y:auto}
@@ -192,6 +192,14 @@ textarea::placeholder,input::placeholder{color:var(--muted);opacity:1}
 #entries{display:flex;flex-direction:column;min-height:100%}
 #entries>.btn{align-self:center;margin-top:12px}
 #fileTabs,#explorer>.bar{width:100%;max-width:980px;margin:0 auto}
+#memoryBar,#memoryAdd,#memoryCount{width:100%;max-width:980px;margin:0 auto}
+#memoryCount{padding:0 var(--side) 6px}
+#memoryCount:empty{display:none}
+#memoryAdd{padding-top:12px}
+#memoryFind,#memoryText{flex:1;width:auto;min-width:0;height:44px;min-height:44px}
+#memoryBar select,#memoryAdd select{flex:none;max-width:40%;height:44px;padding:0 10px;font:inherit;font-size:14px;color:inherit;border:1.5px solid var(--line);border-radius:var(--radius);background:var(--glass)}
+#memoryList>.btn{margin-top:14px}
+.item.outdated .name{color:var(--muted)}
 #fileTabs{gap:0;padding-bottom:14px}
 #fileTabs .chip{flex:1;font-size:15px}
 #fileTabs .chip:first-child{border-radius:var(--radius) 0 0 var(--radius);border-right-width:0}
@@ -256,6 +264,9 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--ink)}
   #tasks .item .what{flex-basis:0}
   #explorer>.bar{flex-wrap:wrap}
   #find{order:1;flex:1 0 100%}
+  #memoryBar,#memoryAdd{flex-wrap:wrap}
+  #memoryFind,#memoryText{flex:1 0 100%}
+  #memoryBar select,#memoryAdd select{flex:1;max-width:none}
   #talk{width:min(100%,350px)}
 }
 @media (max-width:420px){#offline{flex-direction:column;align-items:stretch}}

@@ -57,6 +57,7 @@ from assistant.config import AppSpec
 from assistant.core import agent as agent_module
 from assistant.core import command, journal
 from assistant.core.command import Command
+from assistant.core.context import RESULTS_HEADER
 from assistant.core.policy import Trust
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
@@ -755,7 +756,15 @@ class JournalTests(unittest.TestCase):
                      ("add_reminder", {"text": s, "in_minutes": 5}), ("browser_search", {"query": s}))
         text, lines = self.context()
         self.assertEqual(len(lines), 11)
-        self.assertNotIn(s, text)
+        # Прочитанное нужно и дальше, но только в блоке сохранённых результатов с пометкой «чужой текст»: в журнале,
+        # репликах и на месте окон, заметок и запросов его нет.
+        kept = [p.text for c in self.sent for p in c.parts if p.text and p.text.startswith(RESULTS_HEADER)]
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn(s, text.replace(kept[0], ""))
+        heads = [line for line in kept[0].splitlines() if line.startswith("### ")]
+        self.assertEqual([line.split()[2] for line in heads], ["web_search", "read_file", "find_files"])
+        self.assertTrue(all("чужой текст" in line for line in heads))
+        self.assertNotIn("Word", kept[0])
 
     def test_button_results_stay_out(self):
         with fake_tools(web_search=lambda **kw: []):
@@ -940,7 +949,8 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('open_app {"name": "блокнот"}: выполнено', entries[0][1])
 
     def test_marks_survive_when_first_answer_fails(self):
-        async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None, shown=None):
+        async def read_then_fail(agent, generate, contents, system, trust, chat="", log_to=None, shown=None,
+                                 results=None):
             trust.tainted = True
             raise RuntimeError("сбой")
 

@@ -66,7 +66,7 @@
   }
 
   // Разделы
-  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи' };
+  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память' };
   function show(view) {
     document.body.dataset.view = view;
     $('title').textContent = TITLES[view];
@@ -75,6 +75,7 @@
       else b.removeAttribute('aria-current');
     });
     if (view === 'files' && state) files.open();
+    if (view === 'memory') memory.open();
     if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
   document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
@@ -714,6 +715,7 @@
   });
 
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
+  const memory = MemoryView({ api, explain, button, card, toast });
 
   // Настройки
   const dlg = $('dlg');

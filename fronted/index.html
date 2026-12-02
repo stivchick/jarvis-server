@@ -15,6 +15,7 @@
   <button type="button" data-view="files" data-icon="folder"><span>Файлы</span></button>
   <button type="button" data-view="chat" data-icon="chat"><span>Чат</span></button>
   <button type="button" data-view="tasks" data-icon="tasks"><span>Задачи</span></button>
+  <button type="button" data-view="memory" data-icon="bookmark"><span>Память</span></button>
 </nav>
 <div id="page">
   <header>
@@ -75,6 +76,21 @@
   </section>
 
   <section class="view" data-view="tasks"><div class="list" id="tasks"></div></section>
+
+  <section class="view" data-view="memory">
+    <div class="bar" id="memoryBar">
+      <input type="text" id="memoryFind" maxlength="200" placeholder="Найти по смыслу" aria-label="Поиск в памяти" autocomplete="off">
+      <select id="memoryCategory" aria-label="Категория"></select>
+      <button type="button" class="chip" id="memoryReload" data-icon="refresh" aria-label="Обновить" title="Обновить"></button>
+    </div>
+    <p class="hint" id="memoryCount"></p>
+    <div class="list" id="memoryList"></div>
+    <form class="bar" id="memoryAdd">
+      <input type="text" id="memoryText" maxlength="500" placeholder="Что запомнить, например: я предпочитаю краткие ответы" aria-label="Что запомнить" autocomplete="off">
+      <select id="memoryAddCategory" aria-label="Категория записи"></select>
+      <button type="submit" class="btn primary">Запомнить</button>
+    </form>
+  </section>
 </div>
 <div id="voice" role="dialog" aria-modal="true" aria-label="Разговор с J.a.r.v.i.s." data-voice="wait" hidden>
   <div id="voiceTop">
@@ -123,6 +139,7 @@
 <script src="vad.js?v=10"></script>
 <script src="voice.js?v=10"></script>
 <script src="files.js?v=10"></script>
+<script src="memory.js?v=10"></script>
 <script src="app.js?v=10"></script>
 </body>
 </html>

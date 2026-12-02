@@ -17,6 +17,8 @@ FLAG: Schema = {"type": "boolean"}
 
 # Чат, из которого пришла просьба: долгому действию нужно знать, куда сообщить результат.
 current_chat: ContextVar[str] = ContextVar("current_chat", default="")
+# Выполняется ли действие после нажатия «Разрешить» (запись в памяти тогда — «подтверждено кнопкой»).
+by_button: ContextVar[bool] = ContextVar("by_button", default=False)
 
 
 def choice(*values: str) -> Schema:
@@ -54,6 +56,10 @@ class Tool:
     targets: Callable[[Args], Iterable[Iterable[str]]] | None = None
     # Имя из аргументов, которое пользователь обязан назвать сам в последнем сообщении. Иначе кнопка — всегда.
     must_be_named: Callable[[Args], str] | None = None
+    # Без кнопки — только если в последнем сообщении пользователя есть глагол из verbs (без «не»)...
+    needs_order: bool = False
+    # ...и прозвучал этот текст из аргументов (все его слова). Где модель пишет за пользователя (память).
+    must_say: Callable[[Args], str] | None = None
     # Инструмент из нескольких шагов [{"tool": имя, ...аргументы}]: агент проводит каждый через права и кнопки.
     expand: Callable[[Args], list[Args]] | None = None
     check_step: Callable[[Args], Args] | None = None  # проверка шага прямо перед выполнением
@@ -79,6 +85,8 @@ class Tool:
     # Числа из результата (сколько найдено). Других данных результата в журнале не бывает.
     journal_counts: Callable[[Any], dict[str, int]] | None = None
     unfinished: Callable[[Any], bool] = _never        # по результату: действие начато, но ещё идёт
+    # Результат нужен и в следующих сообщениях чата (прочитанный документ, найденное): сохраняется в базе.
+    keep_result: bool = False
 
     def declaration(self) -> types.FunctionDeclaration:
         return types.FunctionDeclaration(

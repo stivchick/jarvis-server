@@ -86,8 +86,10 @@ class ChatStore:
 
     @staticmethod
     def _delete(db, chat_id: str) -> None:
-        db.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
-        db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+        """Вместе с чатом — его сохранённые результаты инструментов и сводка."""
+        for table, column in (("messages", "chat_id"), ("tool_results", "chat_id"), ("chat_summaries", "chat_id"),
+                              ("chats", "id")):
+            db.execute(f"DELETE FROM {table} WHERE {column} = ?", (chat_id,))
 
     def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
         """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions;
@@ -122,18 +124,24 @@ class ChatStore:
 
         Действия из note (итог кнопки) относятся к предыдущей реплике и в limit не считаются. Результат по
         присланному идёт с ролью FOREIGN, а не user и не assistant."""
-        items: list[tuple[str, str, list[dict[str, Any]]]] = []
-        for message in self._rows(chat_id, MAX_MESSAGES):
-            actions = message.get("actions", [])
-            if message.get(FOREIGN):
-                items.append((FOREIGN, message["text"], list(actions)))
-            elif message["role"] != "note":
-                items.append((message["role"], message["text"], list(actions)))
-            elif items:
-                items[-1][2].extend(actions)
+        items = [(role, text, actions) for _, role, text, actions in self.entries(chat_id)]
         items = items[-limit:] if limit > 0 else []
         while items and items[0][0] not in ("user", FOREIGN):
             items.pop(0)
+        return items
+
+    def entries(self, chat_id: str) -> list[tuple[int, str, str, list[dict[str, Any]]]]:
+        """Вся сохранённая беседа для модели по тем же правилам, что history(), с номерами сообщений: по ним сводка
+        отмечает, докуда она дошла."""
+        items: list[tuple[int, str, str, list[dict[str, Any]]]] = []
+        for message in self._rows(chat_id, MAX_MESSAGES):
+            actions = message.get("actions", [])
+            if message.get(FOREIGN):
+                items.append((message["id"], FOREIGN, message["text"], list(actions)))
+            elif message["role"] != "note":
+                items.append((message["id"], message["role"], message["text"], list(actions)))
+            elif items:
+                items[-1][3].extend(actions)
         return items
 
     def get_trust(self, chat_id: str) -> dict[str, Any]:

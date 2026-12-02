@@ -24,6 +24,7 @@ const Icons = (() => {
     download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
     send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
     tasks: '<path d="M9 6h11M9 12h11M9 18h11M3 6l1.5 1.5L7 5m-4 7 1.5 1.5L7 11"/>',
+    bookmark: '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/>', // вкладка «Память»; в приложении её пока нет
   };
   function make(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

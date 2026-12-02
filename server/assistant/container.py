@@ -7,6 +7,7 @@ from pathlib import Path
 
 from assistant.config import PcConfig, Settings, check_access_key, load_pc_config
 from assistant.core.agent import Agent
+from assistant.core.context import ContextBuilder
 from assistant.core.conversation import Conversation
 from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
@@ -19,7 +20,9 @@ from assistant.services.triggers import Triggers
 from assistant.services.tunnel import Tunnel
 from assistant.services.wake import WakeListener
 from assistant.storage.chats import ChatStore
+from assistant.storage.context import ContextStore
 from assistant.storage.db import Database
+from assistant.storage.memory import MemoryStore
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
@@ -28,12 +31,13 @@ from assistant.storage.shelf import ShelfStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import base_tools, pc_tools, scenario_tools, trigger_tools
+from assistant.tools.catalog import base_tools, memory_tools, pc_tools, scenario_tools, trigger_tools
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool
+from assistant.tools.memory import Memory, SavedResults
 from assistant.tools.scenarios import ScenarioTools
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.shelf import FileShelf
@@ -69,6 +73,7 @@ class Container:
     chats: ChatStore
     notes: NoteStore
     reminders: ReminderStore
+    memory: Memory
     downloads: Downloads
     gemini: GeminiClient
     agent: Agent
@@ -130,6 +135,12 @@ def build(settings: Settings) -> Container:
     permissions = Permissions(settings.permissions_path)
     db = Database(settings.db_path)
     chats, notes, reminders = ChatStore(db), NoteStore(db), ReminderStore(db)
+    context_store, memory_store = ContextStore(db), MemoryStore(db)
+    context_store.cleanup()
+    memory_store.cleanup()
+    # Векторы для поиска по файлам и по памяти — одна локальная Ollama.
+    embedder = OllamaEmbedder(settings.ollama_url, settings.semantic_model)
+    memory = Memory(memory_store, embedder)
     downloads = Downloads()
     gemini = GeminiClient(settings.gemini_api_key, settings.gemini_model, settings.gemini_timeout_seconds)
     speaker = Speaker(settings.tts_rate)
@@ -143,9 +154,9 @@ def build(settings: Settings) -> Container:
     safe = {tool.name: tool.function for tool in tools if tool.safe and tool.name in BRIEFING}
     triggers = Triggers(rules, speaker, wake, safe, hardware.get_pc_status)
     tools += trigger_tools(TriggerTools(rules))
+    tools += memory_tools(memory, SavedResults(context_store))
     pc = None
     if pc_config is not None:
-        embedder = OllamaEmbedder(settings.ollama_url, settings.semantic_model)
         pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
                          triggers)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
@@ -154,10 +165,12 @@ def build(settings: Settings) -> Container:
 
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
                   pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)
-    conversation = Conversation(agent, gemini, chats, settings.system_prompt, settings.history_max_messages,
+    context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
+                             settings.history_summary)
+    conversation = Conversation(agent, gemini, chats, context, settings.system_prompt, settings.history_max_messages,
                                 settings.history_max_chars)
     return Container(
-        settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders,
+        settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tunnel=Tunnel(settings), pc=pc)
 

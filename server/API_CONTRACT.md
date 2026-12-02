@@ -129,6 +129,29 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 Ошибки: 400 — неверный запрос, отказ или выключенное разрешение; 429 и 500 — как у `/api/chat`. У прежнего
 сервера адреса нет: он отвечает 404 или 405.
 
+## Память: `/api/memory`
+Долговременная память, общая для всех чатов. Только по действию пользователя во вкладке «Память»; тот же слой, что у
+инструментов `remember`, `recall`, `forget`. Запись:
+`{"id": 1, "text": "...", "category": "projects", "category_title": "Проекты", "created": 1764550000,
+"updated": 1764550000, "source": "chat|button|ui", "source_title": "...", "confidence": "...",
+"status": "active|outdated", "outdated": false}`; у помеченной устаревшей ещё `newer` — номер новой похожей записи.
+Категории: `profile`, `preferences`, `projects`, `facts`, `decisions`, `instructions`, `other`.
+
+- `GET /api/memory?query=&category=` → `{"items": [запись], "categories": {"profile": "О пользователе", …},
+  "total": 0}`. Без `query` — все записи категории (или все), новые первыми; с `query` — до 10 найденных по смыслу
+  или по словам, лучшие первыми, с полями `score` и `how`.
+- `GET /api/memory/{id}` → запись; 404 — нет такой.
+- `POST /api/memory`, JSON `{"text": "до 500 символов", "category": "other"}` → `{"saved": true, "id": 1,
+  "message": "...", "item": запись}`. Такая же уже есть — `saved: false` и её `id`. Похожие прежние записи
+  не меняются, а помечаются устаревшими: они в `similar: [{"id", "text"}]`.
+- `PUT /api/memory/{id}`, JSON `{"text": "...", "category": "..."}` (любое из двух) → запись. 404 — нет такой.
+- `DELETE /api/memory/{id}` → `{"deleted": 1}`; 404 — нет такой.
+- `DELETE /api/memory?category=projects&confirm=true` → `{"deleted": N}` — вся категория, без `category` — вся
+  память. Без `confirm=true` — 400: клиент спрашивает пользователя до запроса.
+
+Ошибки: 400 с `detail`. У прежнего сервера адресов нет (404). Контекст чата (сохранённые результаты инструментов и
+сводка) — только на сервере: ответы `/api/chat` и `/api/state` не изменились.
+
 ## Напоминания
 - `GET /api/reminders` → `{"due": [напоминание]}`
 - `POST /api/reminders/{id}/done` → `{"ok": true}`. «Готово»: закрывает только это срабатывание, серия

@@ -7,7 +7,7 @@
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же делает ярлык автозапуска, файл не перемещать). Только сервер:
   `.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000`
-- Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py` — **отдельными
+- Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py` — **отдельными
   процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `android/DESIGN.md`, цвета только в `Palette`.
@@ -24,16 +24,16 @@ assistant/
     policy.py        Trust и Policy: права, когда нужна кнопка
     command.py       что пользователь велел сам: глагол и цель в его словах
     agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
-    pending.py       действия, ждущие кнопки; share.py — пересказ и перевод присланного
-    conversation.py  память чата, блокировки, голос; journal.py — сводка действий. Чат создаётся с первым ответом
+    pending.py       действия, ждущие кнопки; share.py — пересказ присланного; journal.py — журнал действий
+    conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
                      download (белый список), shelf и browse («Файлы»), info, web, youtube, hardware, volume,
-                     semantic (поиск по смыслу), triggers, scenarios
+                     semantic (поиск по смыслу), triggers, scenarios, memory (remember/recall/forget, поиск)
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint (конец фразы), speech (голос ПК, «стоп»),
                      scheduler, triggers, ollama, power, child_process, screen (снимок экрана по кнопке)
-  storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios
-  api/               app (middleware, ошибки), chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, deps
+  storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, deps
 ```
 Зависимости: `api → container → core/tools/services → storage → config`.
 ## Как добавить
@@ -55,19 +55,19 @@ assistant/
 - Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
   открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
 - Файлы — только через `Folders.locate` (скрытое и секретное — в каждой части пути), программы — только через `AppCatalog.get`. Из `folders` ничего не запускается.
-- Удаление и замена — только через `recycle.to_bin`. Существующее молча не затирается.
-- Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
+- Удаление и замена — только `recycle.to_bin`, существующее молча не затирается. Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
 - Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие
   чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
 - `semantic`: текст — только в локальную Ollama; модели — одни пути, отрывки — пользователю мимо неё (`for_user`).
 - Триггер только говорит и уведомляет (создание — кнопка), сводка — из `safe`. Сценарий: шаги лишь из `STEP_TOOLS`, без
   кнопки — только названный в этой фразе (`must_be_named`), каждый шаг — через `Policy`/`Trust`.
-- Журнал действий собирает код: без результатов (кроме чисел `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон. В контекст —
-  только с ролью `model`: `Command` не должен принимать его за слова пользователя.
-- `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить».
-  Обрезка истории (`_fit`) `Trust` не трогает; без ответа новый чат создаётся, только если есть отметки.
-- Снимок экрана — не инструмент: только `api/screen.py` по кнопке, право `screen` (выключено) и `config.json`.
-  Не на диск (на телефоне — лишь по кнопке «Сохранить»), не в чат, не в Gemini.
+- Журнал действий собирает код: без результатов (кроме `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон.
+  Результаты `keep_result` — отдельным блоком с пометкой чужого. Журнал, сводка, результаты и память — только роль `model`.
+- Память пишет лишь `remember` (глагол и слова пользователя в последнем сообщении — `needs_order`, `must_say`, иначе
+  кнопка) и вкладка; забыть несколько — кнопка с замороженным списком. Не в `system_instruction`; личное метит `private`.
+- `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить». Обрезка и сводка
+  `Trust` не трогают (сводка наследует `tainted`); без ответа новый чат создаётся, только если есть отметки.
+- Снимок экрана — не инструмент: `api/screen.py` по кнопке, право `screen` и `config.json`; не на диск (кроме «Сохранить»), не в чат, не в Gemini.
 - «Файлы» — не инструмент: `api/shelf.py`, `api/browse.py` по действию пользователя; `safe_file` (и заново для списка),
   `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
   «Открыть» и «Показать в папке» — только `require_open` (этот ПК, права `files` и `apps`), типы `OPEN_TYPES`.

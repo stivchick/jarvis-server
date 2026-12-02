@@ -109,7 +109,12 @@ def main_check() -> None:
         if asked:
             client.post(f"/api/tasks/{task['id']}/input", headers=KEY,
                         json={"text": "Ему 30 лет, любит книги и походы, бюджет 5000 ₽.", "question": task["question_id"]})
-            task = wait(client, task["id"], {"completed", "partial", "failed"})
+            task = wait(client, task["id"], {"completed", "partial", "failed", "waiting_confirmation"})
+            for _ in range(3):  # поиск после чтения памяти со словами не из просьбы — по кнопке: разрешаем
+                if task.get("status") != "waiting_confirmation" or not task.get("confirm"):
+                    break
+                client.post("/api/confirm", headers=KEY, json={"id": task["confirm"][0]["id"], "approve": True})
+                task = wait(client, task["id"], {"completed", "partial", "failed", "waiting_confirmation"})
         row("5. вопрос пользователю", "waiting_input, после ответа — итог", f"спросила={asked}, {task.get('status')}",
             asked and task.get("status") in ("completed", "partial"))
 

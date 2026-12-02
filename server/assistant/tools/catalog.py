@@ -30,10 +30,12 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
         Tool("get_weather", "Погода сейчас и на 3 дня, либо на дату ГГГГ-ММ-ДД (прогноз до 16 дней)",
              weather.get_weather,
              {"city": {"type": "string", "description": "город в именительном падеже"}, "date": TEXT}, safe=True,
+             outbound=lambda args: [args.get("city", "")], title="Узнать погоду", render=_render_weather,
              journal=("city", "date")),
         Tool("web_search", "Поиск в интернете; news=true для новостей. Нужную дату впиши в query",
              web.web_search, {"query": TEXT, "news": FLAG, "period": choice("d", "w", "m", "y")}, ("query",),
-             untrusted=True, safe=True, found_urls=web.found_urls),
+             untrusted=True, safe=True, found_urls=web.found_urls, outbound=lambda args: [args.get("query", "")],
+             title="Искать в интернете", render=_render_search),
         # Ходит в сеть по адресу от модели, поэтому под переключателем «Браузер».
         Tool("read_page", "Прочитать текст и ссылки веб-страницы", web.read_page, {"url": TEXT}, ("url",),
              permission="browser", untrusted=True, opens_url=True, title="Прочитать страницу",
@@ -239,6 +241,18 @@ def _describe_reminder(args: Args) -> str:
     if args.get("repeat"):
         values.append(f"повтор: {REPEATS.get(args['repeat'], args['repeat'])}")
     return f"Поставить напоминание: {', '.join(values)}"
+
+
+def _render_search(found: list[dict[str, Any]]) -> str:
+    lines = [f"- {r.get('title') or 'без названия'}: {r.get('url') or ''}" for r in found]
+    return "\n".join(lines) or "Ничего не найдено."
+
+
+def _render_weather(weather: dict[str, Any]) -> str:
+    now = weather.get("now")
+    lines = [weather["place"], *([f"Сейчас {now['temp']}°C, {now['sky']}"] if now else [])]
+    lines += [f"- {day['date']}: {day['min']}…{day['max']}°C, {day['sky']}" for day in weather["days"]]
+    return "\n".join(lines)
 
 
 def _render_page(page: dict[str, Any]) -> str:

@@ -54,6 +54,10 @@ class Policy:
             return True
         if tool.must_be_named:
             return not command.calls(tool.verbs, tool.must_be_named(args))
+        if trust.tainted and trust.private and tool.outbound:
+            sent = [[value] for value in tool.outbound(args) if str(value).strip()]
+            if sent and not command.names(sent):
+                return True
         if not trust.tainted and not (trust.private and tool.opens_url):
             return False
         # В чате уже был чужой текст. Без кнопки — только то, что пользователь назвал сам.

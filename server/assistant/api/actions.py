@@ -3,16 +3,19 @@
 import logging
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from assistant.api.deps import Services
+from assistant.api.local import is_local
 from assistant.errors import ApiError, ToolError
 from assistant.services import power
 
 log = logging.getLogger(__name__)
 router = APIRouter()
+
+LOCAL_ONLY = ("screen", "mic")  # включаются только с самого компьютера
 
 
 class Confirmation(BaseModel):
@@ -49,8 +52,13 @@ async def download(token: str, services: Services):
 
 
 @router.put("/api/permissions")
-def set_permissions(change: PermissionChange, services: Services):
-    values = services.permissions.update(change.model_dump(exclude_none=True))
+def set_permissions(change: PermissionChange, request: Request, services: Services):
+    wanted = change.model_dump(exclude_none=True)
+    # Показ экрана и микрофон ПК включает только тот, кто сидит за компьютером: ключа доступа для этого мало.
+    # Выключить их можно откуда угодно.
+    if any(wanted.get(name) for name in LOCAL_ONLY) and not is_local(request):
+        raise ApiError(400, "Показ экрана и микрофон ПК включаются только в окне на самом компьютере.")
+    values = services.permissions.update(wanted)
     log.info("Права изменены: %s", values)
     return values
 

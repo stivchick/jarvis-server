@@ -17,6 +17,7 @@ OPEN_TYPES = SEND_TYPES | {".rtf", ".odt", ".ods", ".odp", ".epub", ".fb2", ".dj
                            ".flac", ".ogg", ".m4a", ".mkv", ".avi", ".mov", ".webm", ".7z", ".rar"}
 SECRET_WORDS = ("password", "passwd", "парол", "secret", "token", "id_rsa", "wallet", "config.json")
 SKIPPED_DIRS = ("appdata", "node_modules")
+HIDDEN_OR_SYSTEM = 0x2 | 0x4  # атрибуты Windows «скрытый» и «системный»
 MAX_READ_CHARS = 15000
 MAX_READ_BYTES = 10 * 1024 * 1024
 MAX_SEND_BYTES = 50 * 1024 * 1024
@@ -86,9 +87,29 @@ class Folders:
         root = next((r for r in self.roots if file.is_relative_to(r)), None)
         if root is None or file.is_relative_to(PROJECT_DIR):
             raise ToolError("Файл вне разрешённых папок.")
-        if any(p.startswith(".") or p.lower() == "appdata" for p in file.relative_to(root).parts):
-            raise ToolError("Скрытые и системные папки закрыты.")
+        # И написанный путь, и настоящий: ссылка с обычным именем не откроет закрытую папку, и наоборот.
+        check_parts(next(r for r in self.roots if lexical.is_relative_to(r)), lexical)
+        check_parts(root, file)
         return file, root
+
+
+def check_parts(root: Path, place: Path) -> None:
+    """Каждая часть пути внутри папки пользователя открыта: не скрытая (точка или атрибут Windows), не системная,
+    не секретная по названию, не AppData и не node_modules. Ещё не созданные части проверяются только по названию."""
+    current = root
+    for part in place.relative_to(root).parts:
+        current = current / part
+        if part.startswith(".") or part.casefold() in SKIPPED_DIRS:
+            raise ToolError("Скрытые и системные папки закрыты.")
+        check_secret(part)
+        try:
+            attributes = getattr(os.lstat(current), "st_file_attributes", 0)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ToolError("Скрытые и системные папки закрыты.") from exc
+        if attributes & HIDDEN_OR_SYSTEM:
+            raise ToolError("Скрытые и системные папки закрыты.")
 
 
 def check_secret(name: str) -> None:

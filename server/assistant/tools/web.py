@@ -1,6 +1,7 @@
 """Поиск в интернете и чтение веб-страниц. Адреса домашней сети закрыты."""
 
 import ipaddress
+import re
 import socket
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -50,6 +51,37 @@ def check_public(url: str) -> None:
         raise ToolError("Адрес сайта не найден.") from exc
     if not all(_is_public(address[4][0]) for address in addresses):
         raise ToolError("Локальные и внутренние адреса читать нельзя.")
+
+
+LOCAL_SUFFIXES = (".localhost", ".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".home.arpa")
+NUMBER_LABEL = re.compile(r"(0x[0-9a-f]*|\d+)", re.IGNORECASE)
+
+
+def check_public_name(url: str) -> None:
+    """Без обращения к DNS: адрес в браузере пользователя не ведёт на сам компьютер, роутер и домашнюю сеть.
+    Браузер понимает и «короткие» записи IP (127.1, 0x7f.1, 2130706433), поэтому числовой адрес принимается
+    только в обычном виде и только публичный. Имя без точки и домашние зоны — тоже сеть дома."""
+    try:
+        host = urlsplit(url).hostname or ""
+        if ":" not in host:  # как браузер: «ｌｏｃａｌｈｏｓｔ» и «１２７。０。０。１» — тот же адрес
+            host = host.encode("idna").decode("ascii")
+        host = host.rstrip(".").lower()
+    except (ValueError, UnicodeError) as exc:
+        raise ToolError("Неверный адрес.") from exc
+    if ":" in host:  # IPv6
+        try:
+            public = ipaddress.ip_address(host.split("%")[0]).is_global
+        except ValueError:
+            public = False
+    elif NUMBER_LABEL.fullmatch(host.rsplit(".", 1)[-1]):  # браузер прочтёт это как IPv4
+        try:
+            public = ipaddress.IPv4Address(host).is_global
+        except ValueError:
+            public = False
+    else:
+        public = "." in host and host != "localhost" and not host.endswith(LOCAL_SUFFIXES)
+    if not public:
+        raise ToolError("Локальные и внутренние адреса открывать нельзя.")
 
 
 def check_peer(response: httpx2.Response) -> None:

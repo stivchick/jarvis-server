@@ -171,13 +171,19 @@ public class SettingsActivity extends Activity {
         new Thread() {
             public void run() {
                 boolean done = false;
+                String why = "Не удалось изменить разрешение: нет связи с ПК.";
                 try {
-                    done = api().send("PUT", "/api/permissions",
-                            new JSONObject().put(name, on).toString()).status == 200;
+                    Api.Reply reply = api().send("PUT", "/api/permissions",
+                            new JSONObject().put(name, on).toString());
+                    done = reply.status == 200;
+                    if (reply.status == 400) { // отказ сервера: например, экран включается только на самом ПК
+                        why = new JSONObject(reply.body).optString("detail", why);
+                    }
                 } catch (Exception ignored) {
                     // ниже вернём тумблер назад
                 }
                 final boolean ok = done;
+                final String problem = why;
                 runOnUiThread(new Runnable() {
                     public void run() {
                         toggle.setEnabled(true);
@@ -185,7 +191,7 @@ public class SettingsActivity extends Activity {
                             applying = true;
                             toggle.setChecked(!on);
                             applying = false;
-                            info.setText("Не удалось изменить разрешение: нет связи с ПК.");
+                            info.setText(problem);
                         }
                     }
                 });

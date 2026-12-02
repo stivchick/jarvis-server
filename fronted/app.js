@@ -537,7 +537,11 @@
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ [key]: box.checked }),
           })).json();
-        } catch (e) { box.checked = !box.checked; err(explain(e.status ? e : { network: true })); }
+        } catch (e) {
+          box.checked = !box.checked;
+          // 400 — отказ сервера (например, экран включается только на самом ПК): его текст и показываем.
+          err(e.status === 400 && e.detail ? e.detail : explain(e.status ? e : { network: true }));
+        }
       };
       label.append(box, title);
       return label;

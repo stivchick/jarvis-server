@@ -61,6 +61,9 @@ class Tool:
     freeze: Callable[[Args], Args] | None = None      # уточнить аргументы на момент показа кнопки...
     freezes: Callable[[Args], bool] = _never          # ...если для них это нужно
     found_urls: Callable[[Any], Iterable[str]] | None = None  # адреса из результата, открываемые без кнопки
+    # Текст из аргументов, который уйдёт внешнему сервису (поисковику, погоде). После чужого текста и личных данных
+    # без кнопки — только если пользователь сам назвал его: иначе им можно вынести личное наружу.
+    outbound: Callable[[Args], Iterable[str]] | None = None
 
     # Показ пользователю
     title: str = ""

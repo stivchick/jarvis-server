@@ -9,7 +9,7 @@ from urllib.parse import quote_plus, urlsplit
 
 from assistant.config import AppSpec, PcConfig
 from assistant.errors import ToolError
-from assistant.tools import guard
+from assistant.tools import guard, web
 from assistant.tools.guard import program_name
 
 log = logging.getLogger(__name__)
@@ -138,7 +138,8 @@ class AppTools:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in url):
             raise ToolError("Можно открывать только адреса http и https.")
-        browser = self._catalog.config.apps.get(BROWSER_APP)
+        web.check_public_name(url)  # браузер пользователя — с его входами в роутер и домашние сервисы
+        browser =self._catalog.config.apps.get(BROWSER_APP)
         if browser and browser.command:
             self._catalog.get(BROWSER_APP)  # проверка на запрещённые программы
             self._check_launch(browser)

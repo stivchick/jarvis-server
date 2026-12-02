@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from assistant.core.tool import Args, Tool
 from assistant.errors import ToolError
 from assistant.storage.scenarios import ScenarioStore, Step
+from assistant.tools import web
 from assistant.tools.apps import AppTools
 
 STEP_TOOLS = ("open_app", "focus_app", "open_url", "set_volume")
@@ -64,6 +65,7 @@ class ScenarioTools:
         if not parts or parts.scheme not in ("http", "https") or not parts.hostname or parts.username \
                 or any(c.isspace() or ord(c) < 32 for c in url):
             raise ToolError("Адрес в сценарии — полный, http или https, без пароля.")
+        web.check_public_name(url)
         return {"url": url}
 
     @staticmethod

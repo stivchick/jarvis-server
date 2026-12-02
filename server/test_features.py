@@ -3,6 +3,7 @@
 Системные папки только проверяются на отказ: ни один тест ничего в них не пишет и не запускает программ."""
 
 import asyncio
+import ctypes
 import atexit
 import io
 import json
@@ -1831,8 +1832,26 @@ class ScreenTests(unittest.TestCase):
             self.assertIn("выключен", answer.json()["detail"])
         self.grab.assert_not_called()
         self.list.assert_not_called()
-        self.assertTrue(self.client.put("/api/permissions", headers=KEY, json={"screen": True}).json()["screen"])
+        self.assertTrue(local_client().put("/api/permissions", headers=KEY, json={"screen": True}).json()["screen"])
         self.assertEqual(self.shot().status_code, 200)
+
+    def test_turned_on_only_at_the_computer(self):
+        """С ключом, но не из окна на ПК (телефон, туннель) экран и микрофон не включить; выключить — можно."""
+        PERMISSIONS.update({"screen": False, "mic": False})
+        self.addCleanup(PERMISSIONS.update, {"screen": True, "mic": False})
+        for body in ({"screen": True}, {"mic": True}, {"screen": True, "files": False}):
+            answer = self.client.put("/api/permissions", headers=KEY, json=body)
+            self.assertEqual(answer.status_code, 400, body)
+            self.assertIn("на самом компьютере", answer.json()["detail"])
+        tunnel = local_client().put("/api/permissions", headers={**KEY, "CF-Connecting-IP": "1.2.3.4"},
+                                    json={"screen": True})
+        self.assertEqual(tunnel.status_code, 400)
+        self.assertEqual((PERMISSIONS.allowed("screen"), PERMISSIONS.allowed("mic"), PERMISSIONS.allowed("files")),
+                         (False, False, True))  # отказ не меняет и остальное из того же запроса
+        self.assertEqual(self.shot().status_code, 400)
+        PERMISSIONS.update({"screen": True})
+        self.assertFalse(self.client.put("/api/permissions", headers=KEY, json={"screen": False}).json()["screen"])
+        self.assertTrue(self.client.put("/api/permissions", headers=KEY, json={"browser": True}).json()["browser"])
 
     def test_needs_key_and_pc_control(self):
         self.assertEqual((self.shot(headers={}).status_code, self.listing(headers={}).status_code), (401, 401))
@@ -3147,6 +3166,112 @@ class ScenarioTests(unittest.TestCase):
     def test_unknown_scenario(self):
         self.assertNotIn("confirm", self.run_it("включи режим сна", "режим сна"))
         self.assertIn("Такого сценария нет", self.report())
+
+
+@WINDOWS
+class HiddenPartsTests(unittest.TestCase):
+    """Модель и вкладка «Недавние» видят то же, что проводник: скрытое и секретное закрыто в любой части пути."""
+
+    def setUp(self):
+        clean(ALLOWED, SECOND)
+        self.addCleanup(clean, ALLOWED, SECOND)
+        (ALLOWED / "Пароли").mkdir()
+        (ALLOWED / "Пароли" / "банк.txt").write_text("1234", encoding="utf-8")
+        (ALLOWED / "Архив").mkdir()
+        (ALLOWED / "Архив" / "банк.txt").write_text("1234", encoding="utf-8")
+        (ALLOWED / "открытый банк.txt").write_text("ok", encoding="utf-8")
+        (ALLOWED / "тайный банк.txt").write_text("1234", encoding="utf-8")
+        hide = ctypes.windll.kernel32.SetFileAttributesW
+        self.assertTrue(hide(str(ALLOWED / "Архив"), 0x2) and hide(str(ALLOWED / "тайный банк.txt"), 0x2))
+
+    def test_model_tools(self):
+        for path in (ALLOWED / "Пароли" / "банк.txt", ALLOWED / "Архив" / "банк.txt", ALLOWED / "тайный банк.txt"):
+            for function in (PC.files.read_file, PC.files.send_file, OPS.open_file, OPS.delete_file):
+                with self.assertRaises(ToolError, msg=(path, function)):
+                    function(str(path))
+        self.assertEqual(PC.files.read_file(str(ALLOWED / "открытый банк.txt")), "ok")
+        self.assertEqual(PC.files.find_files("банк"), [str(ALLOWED / "открытый банк.txt")])
+        with self.assertRaises(ToolError):  # и новое туда не положить
+            OPS.write_file(str(ALLOWED / "Архив" / "новый.txt"), "x")
+
+    def test_shelf_and_links(self):
+        for name in ("Пароли/банк.txt", "Архив/банк.txt", "тайный банк.txt"):
+            S.pc.shelf._store.add(ALLOWED / name)  # путь из прежней версии списка
+        S.pc.shelf._store.add(ALLOWED / "открытый банк.txt")
+        self.assertEqual([item["name"] for item in S.pc.shelf.items()], ["открытый банк.txt"])
+
+    def test_link_to_closed_folder(self):
+        if not os.path.exists(ALLOWED / "Пароли"):
+            self.skipTest("папки нет")
+        try:
+            os.symlink(ALLOWED / "Пароли", ALLOWED / "обычная", target_is_directory=True)
+        except OSError:
+            self.skipTest("нет права создавать ссылки")
+        with self.assertRaises(ToolError):  # обычное имя ссылки не открывает закрытую папку
+            PC.files.read_file(str(ALLOWED / "обычная" / "банк.txt"))
+
+
+class OutboundTests(unittest.TestCase):
+    """После чужого текста и личных данных запрос к поисковику и погоде без кнопки — только словами пользователя."""
+
+    def needs(self, tool, args, said, **marks):
+        return AGENT.policy.needs_confirmation(AGENT.tools[tool], args, Trust(**marks), Command(said))
+
+    def test_policy(self):
+        both = {"tainted": True, "private": True}
+        self.assertTrue(self.needs("web_search", {"query": "пароль банк 1234"}, "найди новости", **both))
+        self.assertFalse(self.needs("web_search", {"query": "новости биткоин"}, "найди новости про биткоин", **both))
+        self.assertTrue(self.needs("get_weather", {"city": "Тбилиси"}, "какая погода", **both))
+        self.assertFalse(self.needs("get_weather", {"city": "Москва"}, "погода в москве", **both))
+        self.assertFalse(self.needs("get_weather", {}, "какая погода", **both))  # город из .env, а не от модели
+        for marks in ({"tainted": True}, {"private": True}, {}):  # как раньше: без кнопки
+            self.assertFalse(self.needs("web_search", {"query": "пароль банк 1234"}, "найди новости", **marks))
+
+    def test_chat_shows_button_and_sends_nothing(self):
+        CHATS.ensure("leak")
+        self.addCleanup(CHATS.delete, "leak")
+        CHATS.set_trust("leak", {"tainted": True, "private": True})
+        searched = Mock(return_value=[{"title": "t", "url": "https://example.com/", "text": "", "date": None}])
+        generate = AsyncMock(side_effect=[reply(call=("web_search", {"query": "пароль от банка 1234"})),
+                                          reply("Нужна кнопка")])
+        with fake_tools(web_search=searched), patch.object(S.gemini, "generate", new=generate):
+            answer = TestClient(main.app).post("/api/chat", headers=KEY,
+                                               json={"message": "найди новости", "session_id": "leak"}).json()
+            searched.assert_not_called()
+            self.assertEqual(len(answer["confirm"]), 1)
+            self.assertIn("Искать в интернете", answer["confirm"][0]["text"])
+            done = TestClient(main.app).post("/api/confirm", headers=KEY,
+                                             json={"id": answer["confirm"][0]["id"], "approve": True}).json()
+        searched.assert_called_once()
+        self.assertEqual(done["reply_text"], "- t: https://example.com/")
+
+
+class LocalAddressTests(unittest.TestCase):
+    """Браузер пользователя не открывает сам компьютер, роутер и домашнюю сеть, в каком бы виде ни был адрес."""
+
+    BAD = ("http://localhost:8000/api/state", "http://127.0.0.1/", "http://127.1/", "http://0x7f.1/",
+           "http://2130706433/", "http://192.168.1.1/", "http://10.0.0.1./", "http://169.254.169.254/",
+           "http://[::1]/", "http://[fe80::1]/", "http://router/", "http://nas.local/", "http://a.localhost/",
+           "http://box.home.arpa/", "http://ｌｏｃａｌｈｏｓｔ/", "http://１２７。０。０。１/")
+    GOOD = ("https://example.com/a?b=1", "https://пример.рф/", "http://8.8.8.8/", "https://ya.ru.")
+
+    def test_open_url_and_search(self):
+        with patch("subprocess.Popen") as popen, patch("webbrowser.open", return_value=True) as browser:
+            for url in self.BAD:
+                with self.assertRaisesRegex(ToolError, "Локальные", msg=url):
+                    PC.apps.open_url(url)
+            popen.assert_not_called()
+            browser.assert_not_called()
+            for url in self.GOOD:
+                PC.apps.open_url(url)
+            self.assertEqual(popen.call_count + browser.call_count, len(self.GOOD))
+
+    def test_scenario_step(self):
+        tools = AGENT.tools["save_scenario"].function.__self__
+        for url in self.BAD:
+            with self.assertRaises(ToolError, msg=url):
+                tools.check_step({"tool": "open_url", "url": url})
+        self.assertEqual(tools.check_step({"tool": "open_url", "url": self.GOOD[0]})["url"], self.GOOD[0])
 
 
 if __name__ == "__main__":

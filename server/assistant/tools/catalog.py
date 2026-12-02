@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from assistant.core import command
+from assistant.core.resources import DESKTOP, FILES
 from assistant.core.tool import FLAG, ID, NUMBER, TEXT, Args, Tool, always, choice
 from assistant.storage.memory import CATEGORIES
 from assistant.storage.notes import REPEATS, NoteStore, ReminderStore
@@ -183,26 +184,28 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
 
     return [
         Tool("open_url", "Открыть страницу в основном браузере", apps.open_url, {"url": TEXT}, ("url",),
-             permission="browser", opens_url=True, title="Открыть страницу", journal=("url",)),
+             permission="browser", opens_url=True, title="Открыть страницу", journal=("url",), resource=DESKTOP),
         Tool("browser_search", "Показать результаты поиска в браузере пользователя", apps.browser_search,
              {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",), permission="browser",
-             outbound=lambda args: [args.get("query", "")], title="Открыть поиск в браузере", journal=("engine",)),
+             outbound=lambda args: [args.get("query", "")], title="Открыть поиск в браузере", journal=("engine",),
+             resource=DESKTOP),
         Tool("open_app", "Запустить разрешённую программу или игру", apps.open_app, {"name": TEXT}, ("name",),
              permission="apps", verbs=command.OPEN, targets=app, check=check_app, title="Запустить",
-             journal=("name",)),
+             journal=("name",), resource=DESKTOP),
         Tool("close_app", "Закрыть разрешённую программу или игру", apps.close_app, {"name": TEXT}, ("name",),
              permission="apps", verbs=command.CLOSE, targets=app, check=check_app, title="Закрыть программу",
-             journal=("name",)),
+             journal=("name",), resource=DESKTOP),
         Tool("focus_app", "Вывести окно программы на передний план", windows.focus_app, {"name": TEXT}, ("name",),
              permission="apps", verbs=command.FOCUS, targets=app, check=check_app, title="Переключиться на",
-             journal=("name",)),
+             journal=("name",), resource=DESKTOP),
         Tool("type_text", "Вставить текст в активное поле программы; press_enter=true отправляет",
              keyboard.type_text, {"name": TEXT, "text": TEXT, "press_enter": FLAG}, ("name", "text"),
              permission="apps", confirm=always, check=check_input, describe=_describe_typing,
-             journal=("name", "press_enter")),
+             journal=("name", "press_enter"), resource=DESKTOP),
         Tool("press_keys", "Нажать клавиши по очереди в окне программы", keyboard.press_keys,
              {"name": TEXT, "keys": {"type": "array", "items": choice(*ALLOWED_KEYS)}}, ("name", "keys"),
-             permission="apps", confirm=always, check=check_input, title="Нажать клавиши", journal=("name",)),
+             permission="apps", confirm=always, check=check_input, title="Нажать клавиши", journal=("name",),
+             resource=DESKTOP),
         Tool("find_files", "Найти файлы по словам из имени", files.find_files, {"query": TEXT}, ("query",),
              permission="files", untrusted=True, private=True, safe=True, keep_result=True),
         Tool("search_files_by_meaning", "Найти документы по смыслу написанного в них, а не по имени («где я писал "
@@ -232,10 +235,10 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
              verbs=command.WINDOW, targets=lambda args: [[args.get("title", "")]],
              confirm=closes_foreign_window, freeze=freeze_window, freezes=lambda args: args.get("action") == "close",
              describe=lambda args: f"Окно «{args.get('title')}»: {args.get('action')}",
-             journal=("action",)),  # без title: заголовок окна — чужой текст
+             journal=("action",), resource=DESKTOP),  # без title: заголовок окна — чужой текст
         Tool("set_volume", "Узнать или изменить громкость (0-100) и выключение звука", set_volume,
              {"level": ID, "mute": FLAG}, permission="apps", title="Изменить громкость",
-             journal=("level", "mute")),
+             journal=("level", "mute"), resource=DESKTOP),
     ]
 
 
@@ -268,15 +271,16 @@ def _file_changes(fileops: FileOps) -> list[Tool]:
     """Изменения в папках пользователя: путь полный либо имя внутри первой папки."""
 
     def tool(name: str, about: str, function: Callable[..., str], verbs: tuple[str, ...], title: str,
-             *more: str, also_needs: str = "", **props) -> Tool:
+             *more: str, also_needs: str = "", resource: str = FILES, **props) -> Tool:
         return Tool(name, about, function, {"path": TEXT, **props}, ("path", *more), permission="files",
                     also_needs=also_needs, verbs=verbs, targets=_file_names, check=fileops.check_paths,
-                    describe=lambda args: _describe_file(title, args), journal=("path", "target", "mode"))
+                    describe=lambda args: _describe_file(title, args), journal=("path", "target", "mode"),
+                    resource=resource)
 
     return [
         # Открытие файла запускает программу, поэтому нужны оба переключателя.
         tool("open_file", "Открыть файл программой по умолчанию или папку в Проводнике", fileops.open_file,
-             command.OPEN, "Открыть", also_needs="apps"),
+             command.OPEN, "Открыть", also_needs="apps", resource=DESKTOP),
         tool("write_file", "Записать текст в файл .txt, .md, .csv или .log: create — новый файл, append — дописать "
              "в конец, replace — заменить содержимое", fileops.write_file, command.WRITE, "Записать в файл",
              "text", text=TEXT, mode=choice("create", "append", "replace")),

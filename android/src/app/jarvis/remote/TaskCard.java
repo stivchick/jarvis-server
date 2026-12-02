@@ -19,7 +19,7 @@ final class TaskCard {
     interface Actions {
         void act(String id, String action);
 
-        void answer(String id, String text);
+        void answer(String id, int question, String text);
     }
 
     private TaskCard() {
@@ -81,7 +81,8 @@ final class TaskCard {
         for (int i = 0; steps != null && i < steps.length(); i++) {
             JSONObject step = steps.optJSONObject(i);
             String state = step.optString("status");
-            TextView line = Ui.text(c, mark(state, i == current) + "  " + step.optString("title"), 15,
+            String basis = state.equals("done") && step.optString("basis").equals("model") ? " (оценка модели)" : "";
+            TextView line = Ui.text(c, mark(state, i == current) + "  " + step.optString("title") + basis, 15,
                     state.equals("failed") ? Palette.DANGER_TEXT : state.equals("skipped") ? Palette.MUTED : Palette.TEXT,
                     i == current);
             card.addView(line, Ui.spaced(c, -1, 6));
@@ -115,7 +116,7 @@ final class TaskCard {
                 public void onClick(View v) {
                     String text = input.getText().toString().trim();
                     if (!text.isEmpty()) {
-                        actions.answer(id, text);
+                        actions.answer(id, task.optInt("question_id"), text);
                     }
                 }
             }), Ui.spaced(c, -2, 8));

@@ -24,7 +24,9 @@ const TaskCard = (app) => {
     box.querySelectorAll('button,input').forEach((b) => { b.disabled = true; });
     try {
       await app.api(`/api/tasks/${task.id}/input`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        // номер вопроса: ответ на прежний вопрос сервер к новому не применит
+        body: JSON.stringify(task.question_id ? { text, question: task.question_id } : { text }),
       });
     } catch (e) { app.err(why(e)); }
     await app.sync(true);
@@ -41,6 +43,7 @@ const TaskCard = (app) => {
       task.steps.forEach((step, i) => {
         const item = el('li', step.status + (i === task.current ? ' current' : ''));
         item.append(el('span', 'taskcard-mark', i === task.current ? '▸' : MARKS[step.status] || '·'), el('span', '', step.title));
+        if (step.status === 'done' && step.basis === 'model') item.append(el('span', 'muted', ' (оценка модели)'));
         if (step.result && step.status !== 'pending') item.title = step.result;
         list.append(item);
       });

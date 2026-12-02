@@ -322,6 +322,21 @@ public class ScreenTest {
     }
 
     @Test
+    public void taskQuestionIsAnsweredWithItsNumber() throws Exception {
+        JSONObject task = new JSONObject().put("id", "t2").put("title", "Погода").put("status", "waiting_input")
+                .put("status_title", "ждёт ответа").put("done", 0).put("plan_version", 1).put("stopping", "")
+                .put("reason", "").put("question", "Какой город?").put("question_id", 2)
+                .put("steps", new JSONArray().put(new JSONObject().put("title", "Город").put("status", "pending")))
+                .put("actions", new JSONArray().put("input").put("cancel"));
+        state = new JSONObject(state).put("tasks", new JSONArray().put(task)).toString();
+        tab("Чат");
+        assertTrue(shown("Какой город?"));
+        edit("Ваш ответ").setText("Казань");
+        click("Ответить");
+        assertEquals(1, count("POST /api/tasks/t2/input {\"text\":\"Казань\",\"question\":2}"));
+    }
+
+    @Test
     public void chatSendsOnlyByButton() throws Exception {
         tab("Чат");
         edit("Напишите Jarvis").setText("Привет");

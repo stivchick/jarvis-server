@@ -90,11 +90,14 @@ public final class Api {
         return send("POST", "/api/tasks/" + safe(id) + "/" + action, null);
     }
 
-    /** Ответ пользователя на вопрос задачи. */
-    public Reply taskAnswer(String id, String text) throws IOException {
+    /** Ответ пользователя на вопрос задачи; question — номер вопроса из карточки (0 — прежний сервер, без номера). */
+    public Reply taskAnswer(String id, int question, String text) throws IOException {
         try {
-            return send("POST", "/api/tasks/" + safe(id) + "/input",
-                    new org.json.JSONObject().put("text", text).toString());
+            org.json.JSONObject body = new org.json.JSONObject().put("text", text);
+            if (question > 0) {
+                body.put("question", question); // ответ на прежний вопрос к новому не применится
+            }
+            return send("POST", "/api/tasks/" + safe(id) + "/input", body.toString());
         } catch (org.json.JSONException e) {
             throw new IOException(e.getMessage());
         }

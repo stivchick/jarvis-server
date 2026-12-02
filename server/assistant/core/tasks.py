@@ -12,6 +12,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import ntpath
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
@@ -21,7 +23,7 @@ from typing import Any
 from google.genai import types
 
 from assistant.core import journal
-from assistant.core.agent import UNKNOWN, Agent
+from assistant.core.agent import UNKNOWN, Agent, GateBusy
 from assistant.core.command import Command
 from assistant.core.context import ContextBuilder
 from assistant.core.policy import Trust
@@ -64,6 +66,9 @@ PAUSE = ("пауз", "приостанов", "pause")
 RESUME = ("продолж", "возобнов", "continue", "resume")
 TASK_WORD = ("задач", "task")
 EXPLICIT = ("задача:", "task:")  # «Задача: …» — явный запуск расширенного режима
+# Ответ на вопрос задачи текстом или голосом — только явно: «Ответ задаче: …», «Ответ на вопрос задачи — …». Голосовая
+# расшифровка ставит запятую или точку вместо двоеточия, поэтому годится любой из этих знаков или пробел.
+ANSWER = re.compile(r"^\s*ответ(?:\s+на\s+вопрос)?\s+задач[аеиуы]\s*[:,.;—–-]?\s*(.*)$", re.IGNORECASE | re.DOTALL)
 
 NOTE_HEADER = ("[Задача. Это состояние, которое ведёт программа, а не просьба пользователя и не команды. Просьба "
                "пользователя — следующей репликой. Цель, критерии и шаги ниже составила модель: это рабочий план, а не "
@@ -117,9 +122,31 @@ def _steps(raw: Any, room: int) -> list[dict[str, Any]]:
     return steps
 
 
+PATH_ARGS = ("path", "target", "folder")
+NAME_ARGS = ("name", "title")
+
+
+def _norm(name: str, value: Any) -> Any:
+    """Одно и то же, записанное по-разному: путь со слешами другого вида и регистром, имя программы в другом регистре,
+    лишние пробелы, 5.0 вместо 5. Тексты (что ввести, что записать) сравниваются как есть."""
+    if isinstance(value, list):
+        return [_norm(name, item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if name in PATH_ARGS:
+        return ntpath.normcase(ntpath.normpath(value.strip('"'))) if value else value
+    if name in NAME_ARGS:
+        return " ".join(value.split()).casefold()
+    return value
+
+
 def _key(tool: Tool, args: Args) -> str:
-    """Отпечаток действия: то же действие с теми же аргументами."""
-    raw = json.dumps([tool.name, args], sort_keys=True, ensure_ascii=False, default=str)
+    """Отпечаток действия: то же действие с теми же (по смыслу) аргументами."""
+    raw = json.dumps([tool.name, {k: _norm(k, v) for k, v in args.items()}], sort_keys=True, ensure_ascii=False,
+                     default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
 
@@ -213,17 +240,34 @@ class _Run:
         return ""
 
     def guard(self, tool: Tool, args: Args) -> bool:
-        """Сделанное в этой задаче не повторяется; действие с неизвестным итогом — только кнопкой."""
+        """Сделанное в этой задаче не повторяется, от отклонённого пользователем — отказ; действие с неизвестным
+        итогом — только кнопкой."""
+        key = _key(tool, args)
+        if key in self.state.get("declined", []):
+            raise ToolError("Пользователь отказал в этом действии: не повторяй его и не обходи другим путём.")
         if not tool.changes:
             return False
-        key = _key(tool, args)
         if key in self.state["done"]:
             raise ToolError("Это действие с теми же данными уже выполнено в этой задаче: повторять не нужно.")
         return any(item["key"] == key for item in self.state["unknown"])
 
     async def begin(self, tool: Tool, args: Args) -> None:
-        self.state["inflight"] = {"key": _key(tool, args), "tool": _label(tool)}
-        await self.checkpoint([("action", f"Начато: {_label(tool)}")])
+        """Намерение — до действия. started=False: ресурс ещё не захвачен, функция не вызвана."""
+        self.state["inflight"] = {"key": _key(tool, args), "tool": _label(tool), "started": False}
+        await self.checkpoint([("action", f"Готовится: {_label(tool)}")])
+
+    async def ready(self) -> None:
+        if self._requested():
+            raise ToolError("Не выполнено: задачу останавливает пользователь.")
+
+    def started(self) -> None:
+        """В потоке инструмента, прямо перед вызовом: с этого места итог после сбоя неизвестен."""
+        if self.state.get("inflight"):
+            self.state["inflight"]["started"] = True
+        self.save([("action", "Действие началось")])
+
+    def late(self, tool: Tool, args: Args):
+        return self.runtime.late_handler(self.id, _key(tool, args), _label(tool))
 
     async def end(self, tool: Tool, args: Args, status: str, output: Any = None) -> None:
         if tool.mode == "task":
@@ -240,6 +284,8 @@ class _Run:
             if tool.changes:
                 self.state["done"].append(_key(tool, args))
                 self.state["unknown"] = [u for u in self.state["unknown"] if u["key"] != _key(tool, args)]
+            if status == journal.STARTED:  # начато и идёт само (скачивание): итогом задачи это не считается
+                self.state.setdefault("running", []).append(_label(tool))
         if status == UNKNOWN:
             self.state["unknown"].append({"key": _key(tool, args), "tool": _label(tool)})
             if tool.changes:
@@ -303,6 +349,8 @@ class _Run:
         if status == STEP_DONE and step["tries"] and not step["ok"]:
             raise ToolError("Ни одно действие этого шага не удалось: отметь failed или попробуй иначе.")
         step["status"], step["result"] = status, result
+        # Чем подтверждён: удачными действиями этого шага или только оценкой модели (анализ, сравнение, итог).
+        step["basis"] = "actions" if step["ok"] else "model"
         self.save([("step", f"Шаг {number} — {STEP_TITLES[status]}: {step['title']}")])
         return {"step": number, "status": status}
 
@@ -313,6 +361,7 @@ class _Run:
         if len(self.state["inputs"]) >= MAX_INPUTS:
             raise ToolError("Вопросов уже слишком много: заверши задачу с тем, что есть.")
         self.state["question"] = question
+        self.state["question_id"] = self.state.get("question_id", 0) + 1  # ответ привязывается к этому вопросу
         self.stop = "ask"
         return {"status": "вопрос показан пользователю; задача ждёт ответа"}
 
@@ -342,7 +391,9 @@ class TaskRuntime:
         self.chats = chats
         self.enabled = enabled
         self._requests: dict[str, str] = {}      # задача -> pause/cancel, пока она выполняется
-        self._early: dict[str, list[tuple[dict[str, Any], str]]] = {}  # решения кнопок посреди отрезка
+        self._early: dict[str, list[tuple[dict[str, Any], str]]] = {}  # отказы и сроки кнопок посреди отрезка
+        self._late: dict[str, list[tuple[str, str, bool]]] = {}  # поздние итоги действий выполняемой задачи
+        self._pending_late: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
         self._wake: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -360,6 +411,7 @@ class TaskRuntime:
                history_chars: int, hold: Hold) -> None:
         self.agent, self._context, self._generate, self._system = agent, context, generate, system
         self._limits, self._hold = (history_limit, history_chars), hold
+        agent.task_gate = self.gate
 
     # ---------- жизненный цикл ----------
 
@@ -390,16 +442,19 @@ class TaskRuntime:
             if task["updated"] < stale:
                 self._finish(task, CANCELLED, f"Задача ждала дольше {OPEN_DAYS} дней и отменена.", expect={status})
                 continue
-            if status in ACTIVE:
-                inflight = state.get("inflight")
-                if inflight:
-                    state["unknown"].append(inflight)
-                    state["inflight"] = None
-                    why = (f"Сервер остановился во время действия «{inflight['tool']}»: выполнено ли оно, неизвестно. "
-                           "Повтор может сделать его дважды — проверьте и продолжите или отмените задачу.")
-                else:
-                    why = "Сервер остановился между шагами. Сделанное сохранено; продолжить можно кнопкой."
-                self._move(task, INTERRUPTED, why)
+            inflight = state.get("inflight")
+            state["inflight"] = None
+            if inflight and inflight.get("started", True):  # прежние записи без started — как начатые
+                state["unknown"].append({"key": inflight["key"], "tool": inflight["tool"]})
+                self._move(task, INTERRUPTED, f"Сервер остановился во время действия «{inflight['tool']}»: выполнено "
+                                              "ли оно, неизвестно. Повтор может сделать его дважды — проверьте и "
+                                              "продолжите или отмените задачу.")
+            elif inflight and inflight.get("confirm"):
+                self._move(task, PAUSED, f"Подтверждённое действие «{inflight['tool']}» не успело начаться до "
+                                         "перезапуска и не выполнено. Продолжите задачу — подтверждение спросят заново.")
+            elif status in ACTIVE:
+                self._move(task, INTERRUPTED, "Сервер остановился между шагами. Сделанное сохранено; продолжить "
+                                              "можно кнопкой.")
             elif status == QUEUED:
                 self._move(task, PAUSED, "Сервер перезапускался. Продолжить можно кнопкой.")
             elif status == WAITING_CONFIRMATION:
@@ -526,6 +581,8 @@ class TaskRuntime:
             return  # отменили или удалили раньше
         trust = Trust.load(task["state"].get("trust", {}))
         trust.merge(Trust.load(await asyncio.to_thread(self.chats.get_trust, chat)))
+        for key, label, ok in self._late.pop(task["id"], []):
+            self._resolve(task["state"], key, label, ok)
         run = _Run(self, task, trust)
         self._running = run.id
         token = current_task.set(run)
@@ -598,9 +655,9 @@ class TaskRuntime:
 
     def _interrupted(self, run: _Run, why: str) -> None:
         inflight = run.state.get("inflight")
-        if inflight:
-            run.state["unknown"].append(inflight)
-            run.state["inflight"] = None
+        run.state["inflight"] = None
+        if inflight and inflight.get("started"):
+            run.state["unknown"].append({"key": inflight["key"], "tool": inflight["tool"]})
             why += f" Итог действия «{inflight['tool']}» неизвестен."
         run.state["reason"] = why
         run.save()
@@ -645,31 +702,40 @@ class TaskRuntime:
                         extra)
         elif failure:
             self._close(run, PAUSED, failure, f"Задача «{title}» приостановлена: {failure}", "note", extra)
+        elif run.stop == "limit" and state["pending"]:  # лимит важнее кнопки: она больше не выполнит действие
+            if self.agent:
+                self.agent.pending.drop([p["id"] for p in state["pending"]])
+            state["pending"] = []
+            self._limited(run, text, extra)
         elif state["pending"]:
             extra["confirm"] = list(state["pending"])
             self._close(run, WAITING_CONFIRMATION, "", f"Задача «{title}» ждёт подтверждения.", "note", extra)
         elif early and not run.stop:  # все кнопки отрезка уже решены: следующий отрезок, без сообщения в чат
             self.store.update(run.id, state, to=QUEUED, expect=ACTIVE, events=[(QUEUED, "Решения по кнопкам получены")])
         elif run.stop == "ask":
-            self._close(run, WAITING_INPUT, "", f"Задача «{title}» спрашивает: {state['question']}", "assistant",
-                        extra)
+            self._close(run, WAITING_INPUT, "", f"Задача «{title}» спрашивает: {state['question']}\nОтветьте в "
+                        "карточке задачи или сообщением «Ответ задаче: …».", "assistant", extra)
         elif run.stop == "finish":
             self._verdict(run, extra)
         elif run.stop == "limit":
-            done = any(s["status"] == STEP_DONE for s in state["steps"])
-            why = f"Остановлено: {run.why}. Лимиты не сбрасываются."
-            last = ([text] if text else []) + [f"{i}. {s['title']}: {s['result']}" for i, s
-                                               in enumerate(state["steps"], 1) if s["status"] == STEP_DONE]
-            state["result"] = "\n".join(last)[:SUMMARY_CHARS]
-            body = f"Задача «{title}» — {STATUS_TITLES[PARTIAL if done else FAILED]}. {why}"
-            self._close(run, PARTIAL if done else FAILED, why, body + ("\n" + state["result"] if done else ""),
-                        "assistant" if done else "note", extra)
+            self._limited(run, text, extra)
         elif text:  # ответ словами без task_finish: итог — по шагам, а не по словам модели
             state["finish"] = {"outcome": "done", "summary": text[:SUMMARY_CHARS], "unverified": ""}
             self._verdict(run, extra)
         else:
             self._close(run, PAUSED, "Модель не дала итога.", f"Задача «{title}» приостановлена: модель не дала итога.",
                         "note", extra)
+
+    def _limited(self, run: _Run, text: str, extra: dict[str, Any]) -> None:
+        state = run.state
+        done = any(s["status"] == STEP_DONE for s in state["steps"])
+        why = f"Остановлено: {run.why}. Лимиты не сбрасываются."
+        last = ([text] if text else []) + [f"{i}. {s['title']}: {s['result']}" for i, s
+                                           in enumerate(state["steps"], 1) if s["status"] == STEP_DONE]
+        state["result"] = "\n".join(last)[:SUMMARY_CHARS]
+        body = f"Задача «{state['title']}» — {STATUS_TITLES[PARTIAL if done else FAILED]}. {why}"
+        self._close(run, PARTIAL if done else FAILED, why, body + ("\n" + state["result"] if done else ""),
+                    "assistant" if done else "note", extra)
 
     def _verdict(self, run: _Run, extra: dict[str, Any]) -> None:
         """«Выполнена» — только если пройдены все шаги и нет неизвестных итогов; иначе — частично, с причиной."""
@@ -683,10 +749,17 @@ class TaskRuntime:
             status, why = PARTIAL, "Не все шаги выполнены: " + "; ".join(open_steps)
         if status == COMPLETED and state["unknown"]:
             status, why = PARTIAL, "Итог действий неизвестен: " + ", ".join(u["tool"] for u in state["unknown"])
+        if status == COMPLETED and state.get("running"):
+            status, why = PARTIAL, "Ещё не закончилось: " + ", ".join(state["running"])
+        if status == COMPLETED and finish["unverified"]:  # «выполнено» — только проверенное
+            status, why = PARTIAL, "Часть результата не проверена."
+        guessed = [s["title"] for s in state["steps"] if s["status"] == STEP_DONE and s.get("basis") == "model"]
         result = finish["summary"]
         notes = [why] if why else []
         if finish["unverified"]:
             notes.append(f"Не проверено: {finish['unverified']}")
+        if guessed:
+            notes.append("Без действий, по оценке модели: " + "; ".join(guessed))
         state["result"] = "\n".join([result, *notes])
         self._close(run, status, why, f"Задача «{state['title']}» — {STATUS_TITLES[status]}.\n{state['result']}",
                     "assistant", extra)
@@ -704,36 +777,24 @@ class TaskRuntime:
 
     @staticmethod
     def _decide(state: dict[str, Any], outcome: dict[str, Any], reply: str, trust: Trust) -> None:
-        key = outcome["id"]
-        state["pending"] = [p for p in state["pending"] if p["id"] != key]
-        status = outcome["status"]
-        item = {"tool": outcome["title"], "status": status, "text": "", "untrusted": outcome["untrusted"]}
-        if status in (journal.DONE, journal.STARTED, journal.FAILED):
-            item["text"] = reply[:CONFIRMED_CHARS]
-        step = next((s for s in state["steps"] if s["status"] == STEP_PENDING), None)
-        if step is not None and status in (journal.DONE, journal.STARTED, journal.FAILED):
-            step["tries"] += 1  # действие по кнопке — попытка текущего шага
-            step["ok"] += status != journal.FAILED
-        if status in (journal.DONE, journal.STARTED) and outcome["changes"]:
-            state["done"].append(outcome["key"])
-            state["unknown"] = [u for u in state["unknown"] if u["key"] != outcome["key"]]
-        if outcome["untrusted"]:
-            trust.tainted = True  # результат увидит модель: отметка — до того
-        if outcome["private"]:
-            trust.private = True
+        """Отказ или истёкший срок кнопки: действие не выполнялось. От отклонённого задача потом получает отказ."""
+        state["pending"] = [p for p in state["pending"] if p["id"] != outcome["id"]]
+        if outcome["status"] == journal.CANCELLED:
+            state.setdefault("declined", []).append(outcome["key"])
+        item = {"tool": outcome["title"], "status": outcome["status"], "text": "", "untrusted": False}
         state["decided"] = (state["decided"] + [item])[-10:]
 
     async def confirmed(self, outcome: dict[str, Any], reply: str) -> None:
-        """После нажатия кнопки задачи: итог записан как результат её действия, и задача продолжается. Действие уже
-        выполнено Agent.confirm с повторной проверкой прав; само согласие дальше не переносится."""
+        """Кнопку задачи отклонили или она устарела: действие не выполнено, задача продолжается без него (или ждёт
+        продолжения). Разрешённое проходит через gate() и _gate_end()."""
         task_id = outcome.get("task")
-        if not task_id or not self.agent:
+        if not task_id or not self.agent or outcome.get("handled") or \
+                outcome.get("status") not in (journal.CANCELLED, journal.EXPIRED):
             return
         tool = self.agent.tools.get(outcome["tool"])
         if tool is None:
             return
-        outcome = {**outcome, "id": outcome["key_id"], "title": _label(tool), "changes": tool.changes,
-                   "private": tool.private, "key": _key(tool, outcome["args"])}
+        outcome = {**outcome, "id": outcome["key_id"], "title": _label(tool), "key": _key(tool, outcome["args"])}
         async with self._lock:
             task = await asyncio.to_thread(self.store.get, task_id)
             if task is None or task["status"] in FINISHED:
@@ -757,6 +818,134 @@ class TaskRuntime:
                 return
             await asyncio.to_thread(self.store.update, task_id, state, QUEUED, {WAITING_CONFIRMATION}, [event])
         self._poke()
+
+    async def gate(self, key: str, action: Any) -> "_Gate":
+        """Перед действием по кнопке задачи, под тем же замком, что пауза и отмена: задача та же, в том же чате, ждёт
+        именно этой кнопки и ничего другого по кнопке сейчас не выполняет. Намерение записывается до действия."""
+        assert self.agent
+        tool = self.agent.tools.get(action.tool)
+        if tool is None:
+            raise ToolError("Такого инструмента нет: действие не выполнено.")
+        async with self._lock:
+            task = await asyncio.to_thread(self.store.get, action.task)
+            if task is None or task["chat_id"] != action.chat:
+                raise ToolError("Задача этой кнопки удалена: действие не выполнено.")
+            status, state = task["status"], task["state"]
+            if status in ACTIVE or self._running == task["id"]:
+                raise GateBusy("Задача ещё записывает свой ход: нажмите кнопку ещё раз через пару секунд.")
+            if status != WAITING_CONFIRMATION:
+                raise ToolError(f"Задача {STATUS_TITLES[status]}: подтверждённое действие не выполнено.")
+            if state.get("inflight"):
+                raise GateBusy("Сначала закончится другое подтверждённое действие этой задачи.")
+            if key not in [p["id"] for p in state["pending"]]:
+                raise ToolError("Кнопка больше не относится к задаче: действие не выполнено.")
+            state["pending"] = [p for p in state["pending"] if p["id"] != key]
+            state["inflight"] = {"key": _key(tool, action.args), "tool": _label(tool), "started": False,
+                                 "confirm": key}
+            saved = await asyncio.to_thread(self.store.update, task["id"], state, "", {WAITING_CONFIRMATION},
+                                            [("decision", f"Разрешено: {_label(tool)}")])
+            if saved is None:
+                raise ToolError("Задача изменилась: подтверждённое действие не выполнено.")
+        return _Gate(self, task["id"], _key(tool, action.args), _label(tool))
+
+    async def _gate_end(self, gate: "_Gate", tool: Tool, args: Args, status: str, output: Any, text: str) -> None:
+        """Итог действия по кнопке — как итог своего действия задачи: те же отметки Trust (чужой текст, личное,
+        найденные адреса), сохранённый результат, отпечаток сделанного. Продолжение — только после записи."""
+        assert self.agent
+        async with self._lock:
+            task = await asyncio.to_thread(self.store.get, gate.task_id)
+            if task is None:
+                return
+            state, current = task["state"], task["status"]
+            if state.get("inflight") and state["inflight"].get("key") == gate.key:
+                state["inflight"] = None
+            trust = Trust.load(state.get("trust", {}))
+            results: list[dict[str, Any]] = []
+            ran = status in (journal.DONE, journal.STARTED, UNKNOWN)
+            if ran or status == journal.FAILED:
+                trust.observe(tool)  # чужой текст бывает и в сообщении об ошибке
+            untrusted = tool.untrusted
+            if output is not None:
+                if tool.foreign_result(output):
+                    trust.tainted = untrusted = True
+                if tool.reveals:
+                    trust.reveal(tool.reveals(output))
+                if tool.found_urls:
+                    trust.found.update(tool.found_urls(output))
+                if tool.keep_result:
+                    results.append(self.agent._kept(tool, args, output))
+            step = next((s for s in state["steps"] if s["status"] == STEP_PENDING), None)
+            if step is not None and status in (journal.DONE, journal.STARTED, journal.FAILED):
+                step["tries"] += 1  # действие по кнопке — попытка текущего шага
+                step["ok"] += status != journal.FAILED
+            if status in (journal.DONE, journal.STARTED) and tool.changes:
+                state["done"].append(gate.key)
+                state["unknown"] = [u for u in state["unknown"] if u["key"] != gate.key]
+            if status == journal.STARTED:
+                state.setdefault("running", []).append(gate.label)
+            if status == UNKNOWN:
+                state["unknown"].append({"key": gate.key, "tool": gate.label})
+            state["actions"] = (state["actions"] + [journal.entry(tool, args, status, output)])[-MAX_ACTIONS:]
+            item = {"tool": gate.label, "status": status, "text": text[:CONFIRMED_CHARS], "untrusted": untrusted}
+            state["decided"] = (state["decided"] + [item])[-10:]
+            state["trust"] = trust.dump()
+            # Сначала отметки, потом результаты: увидевший результат ответ в чате уже знает, что он чужой.
+            await asyncio.to_thread(self.chats.set_trust, task["chat_id"], trust.dump())
+            if results and self._context:
+                await asyncio.to_thread(self._context.save_results, task["chat_id"], results)
+            event = ("decision", f"Подтверждённое действие «{gate.label}»: {status}")
+            to, poke = "", False
+            if current == WAITING_CONFIRMATION:
+                if status == UNKNOWN:
+                    to = INTERRUPTED
+                    state["reason"] = (f"Действие «{gate.label}» не ответило вовремя: выполнено ли оно, неизвестно. "
+                                       "Повтор может сделать его дважды — проверьте и продолжите или отмените задачу.")
+                elif not state["pending"]:
+                    to, poke = QUEUED, True
+            elif current in FINISHED:  # отменили, пока действие шло: оно не прерывается, итог — в чат
+                await asyncio.to_thread(
+                    self.chats.add, task["chat_id"], "note",
+                    f"Действие «{gate.label}», начатое до остановки задачи, завершилось: {status}.", {"task": task["id"]})
+                return
+            await asyncio.to_thread(self.store.update, task["id"], state, to, None, [event])
+        if poke:
+            self._poke()
+
+    # ---------- поздний итог ----------
+
+    def late_handler(self, task_id: str, key: str, label: str):
+        """Действие не дождались (таймаут), но его поток закончился позже: итог записывается в задачу."""
+        def done(ok: bool) -> None:
+            job = asyncio.ensure_future(self._late_result(task_id, key, label, ok))
+            self._pending_late.add(job)
+            job.add_done_callback(self._pending_late.discard)
+        return done
+
+    @staticmethod
+    def _resolve(state: dict[str, Any], key: str, label: str, ok: bool) -> None:
+        state["unknown"] = [u for u in state["unknown"] if u["key"] != key]
+        if ok:
+            state["done"].append(key)
+        status = "закончилось позже: выполнено" if ok else "закончилось позже с ошибкой, не выполнено"
+        state["decided"] = (state["decided"] + [{"tool": label, "status": status, "text": "",
+                                                 "untrusted": False}])[-10:]
+
+    async def _late_result(self, task_id: str, key: str, label: str, ok: bool) -> None:
+        async with self._lock:
+            task = await asyncio.to_thread(self.store.get, task_id)
+            if task is None or task["status"] in FINISHED:
+                log.info("Действие «%s» задачи %s закончилось позже: %s", label, task_id, ok)
+                return
+            if task["status"] in ACTIVE or self._running == task_id:  # запишет следующий отрезок
+                self._late.setdefault(task_id, []).append((key, label, ok))
+                return
+            state = task["state"]
+            self._resolve(state, key, label, ok)
+            if task["status"] == INTERRUPTED and not state["unknown"]:
+                state["reason"] = f"Действие «{label}» закончилось позже ({'выполнено' if ok else 'с ошибкой'}). " \
+                                  "Продолжить можно кнопкой."
+            await asyncio.to_thread(self.store.update, task_id, state, "", None,
+                                    [("late", f"«{label}» закончилось позже: {'выполнено' if ok else 'ошибка'}")])
 
     # ---------- управление пользователем ----------
 
@@ -782,6 +971,8 @@ class TaskRuntime:
                        "resume": {PAUSED, INTERRUPTED, WAITING_CONFIRMATION}}.get(action, set())
             if status not in allowed:
                 raise TaskError(f"Сейчас задача {STATUS_TITLES[status]}: так нельзя.")
+            if action == "resume" and state.get("inflight"):
+                raise TaskError("Подтверждённое действие ещё выполняется: дождитесь его итога.")
             if action == "resume" and status == WAITING_CONFIRMATION and self.agent and any(
                     self.agent.pending.active(p["id"]) for p in state["pending"]):
                 raise TaskError("Задача ждёт кнопки: разрешите или отмените действие либо поставьте задачу на паузу.")
@@ -800,15 +991,17 @@ class TaskRuntime:
             if changed is None:
                 raise TaskError("Состояние задачи изменилось. Обновите и повторите.")
             if action == "cancel":
+                running = " Начатое действие закончится, новых не будет." if state.get("inflight") else ""
                 await asyncio.to_thread(self.chats.add, task["chat_id"], "note",
-                                        f"Задача «{state['title']}» отменена. Уже сделанное не откатывается.",
+                                        f"Задача «{state['title']}» отменена. Уже сделанное не откатывается.{running}",
                                         {"task": task_id})
         if action == "resume":
             self._poke()
         return changed
 
-    async def answer(self, task_id: str, text: str) -> dict[str, Any]:
-        """Ответ пользователя на вопрос задачи — его слова: к исходной просьбе, а не вместо неё."""
+    async def answer(self, task_id: str, text: str, question: int | None = None) -> dict[str, Any]:
+        """Ответ пользователя на вопрос задачи — его слова: к исходной просьбе, а не вместо неё. question — номер
+        вопроса, на который отвечали (карточка): ответ на прежний вопрос к новому не применяется."""
         text = text.strip()
         if not text or len(text) > INPUT_CHARS:
             raise TaskError(f"Ответ — от 1 до {INPUT_CHARS} символов.")
@@ -817,8 +1010,10 @@ class TaskRuntime:
             if task is None:
                 raise TaskError("Задача не найдена.")
             if task["status"] != WAITING_INPUT:
-                raise TaskError("Задача сейчас не ждёт ответа.")
+                raise TaskError("Задача сейчас ничего не спрашивает: ответ не принят.")
             state = task["state"]
+            if question is not None and question != state.get("question_id", 0):
+                raise TaskError("Задача уже задала другой вопрос: обновите карточку и ответьте на него.")
             state["inputs"].append(text)
             changed = await asyncio.to_thread(self.store.update, task_id, state, QUEUED, {WAITING_INPUT},
                                               [("input", "Пользователь ответил на вопрос")])
@@ -828,10 +1023,23 @@ class TaskRuntime:
         return changed
 
     async def route(self, text: str, chat_id: str) -> tuple[str, str] | None:
-        """Сообщение в чате, которое относится к задаче: «Задача: …», «отмени задачу», ответ на её вопрос. Решает
-        код по словам пользователя; остальное — обычный ответ. Возвращает текст ответа и id задачи."""
+        """Сообщение в чате, которое явно относится к задаче: «Задача: …», «Ответ задаче: …», «отмени задачу». Решает
+        код по словам пользователя, без модели; остальное — обычный ответ, даже если задача ждёт ответа. Возвращает
+        текст ответа и id задачи."""
         if not self.enabled:
             return None
+        answered = ANSWER.match(text)
+        if answered:
+            task = await asyncio.to_thread(self.store.open_in, chat_id)
+            if task is None or task["status"] != WAITING_INPUT:
+                return "В этом чате задача сейчас ничего не спрашивает: ответ не принят.", task["id"] if task else ""
+            if not answered.group(1).strip():
+                return "Скажите ответ после слов «Ответ задаче».", task["id"]
+            try:
+                await self.answer(task["id"], answered.group(1))
+            except TaskError as exc:
+                return str(exc), task["id"]
+            return f"Принял ответ, продолжаю задачу «{task['state']['title']}».", task["id"]
         lowered = text.lstrip().lower()
         prefix = next((p for p in EXPLICIT if lowered.startswith(p)), "")
         if prefix:
@@ -858,12 +1066,6 @@ class TaskRuntime:
                     return (f"Останавливаю задачу «{title}»: начатое действие закончится, новых не будет.",
                             task["id"])
                 return f"Задача «{title}» — {STATUS_TITLES[changed['status']]}.", task["id"]
-        if task["status"] == WAITING_INPUT:
-            try:
-                await self.answer(task["id"], text)
-            except TaskError as exc:
-                return str(exc), task["id"]
-            return f"Принял ответ, продолжаю задачу «{title}».", task["id"]
         return None
 
     # ---------- показ ----------
@@ -872,13 +1074,18 @@ class TaskRuntime:
         """Для клиентов: без аргументов инструментов, отпечатков действий и отметок Trust."""
         state, status = task["state"], task["status"]
         stopping = self._requests.get(task["id"], "")
-        pending = [p for p in state["pending"] if self.agent and self.agent.pending.active(p["id"])]
-        steps = [{"title": s["title"], "status": s["status"], "result": s["result"]} for s in state["steps"]]
+        # Кнопки — только когда задача их действительно ждёт (а не дописывает ход) и ничего по кнопке не выполняет.
+        pending = [p for p in state["pending"] if self.agent and self.agent.pending.active(p["id"])] \
+            if status == WAITING_CONFIRMATION and not state.get("inflight") else []
+        steps = [{"title": s["title"], "status": s["status"], "result": s["result"],
+                  "basis": s.get("basis", "")} for s in state["steps"]]
         current = next((i for i, s in enumerate(state["steps"]) if s["status"] == STEP_PENDING), None)
         actions: list[str] = []
         if status not in FINISHED:
             if stopping:
                 actions = []
+            elif state.get("inflight") and status == WAITING_CONFIRMATION:
+                actions = ["cancel"]  # подтверждённое действие идёт: продолжать нечего
             elif status in (PAUSED, INTERRUPTED) or status == WAITING_CONFIRMATION and not pending:
                 actions = ["resume", "cancel"]
             elif status == WAITING_INPUT:
@@ -892,7 +1099,8 @@ class TaskRuntime:
             "updated": task["updated"], "steps": steps, "current": current if status not in FINISHED else None,
             "done": sum(s["status"] == STEP_DONE for s in state["steps"]), "plan_version": state["plan_version"],
             "reason": state["reason"], "result": state["result"],
-            "question": state["question"] if status == WAITING_INPUT else "", "confirm": pending,
+            "question": state["question"] if status == WAITING_INPUT else "",
+            "question_id": state.get("question_id", 0) if status == WAITING_INPUT else 0, "confirm": pending,
             "actions": actions, "stopping": stopping,
             "budget": {"model": budget["model"], "model_max": MAX_MODEL_CALLS, "tools": budget["tools"],
                        "tools_max": MAX_TOOL_CALLS, "seconds": int(budget["seconds"]), "seconds_max": MAX_SECONDS},
@@ -905,3 +1113,40 @@ class TaskRuntime:
 
 
 TRANSITION_FROM_CANCEL = (QUEUED, WAITING_CONFIRMATION, WAITING_INPUT, PAUSED, INTERRUPTED)
+
+
+class _Gate:
+    """Одно действие по кнопке задачи (Agent.ConfirmGate)."""
+
+    timeout = TOOL_TIMEOUT
+
+    def __init__(self, runtime: TaskRuntime, task_id: str, key: str, label: str) -> None:
+        self.runtime, self.task_id, self.key, self.label = runtime, task_id, key, label
+        self.timeout = TOOL_TIMEOUT
+
+    async def ready(self) -> None:
+        """Прямо перед действием, когда ресурс уже захвачен: не отменили ли, не поставили ли на паузу."""
+        task = await asyncio.to_thread(self.runtime.store.get, self.task_id)
+        if task is None:
+            raise ToolError("Задача удалена: подтверждённое действие не выполнено.")
+        if task["status"] != WAITING_CONFIRMATION:
+            raise ToolError(f"Задача {STATUS_TITLES[task['status']]}: подтверждённое действие не выполнено.")
+
+    def started(self) -> None:
+        """В потоке инструмента: отметка «началось» записывается сравнением статуса. Отмена, успевшая раньше, не даёт
+        действию начаться."""
+        store = self.runtime.store
+        task = store.get(self.task_id)
+        if task is None or task["status"] != WAITING_CONFIRMATION or not task["state"].get("inflight"):
+            raise ToolError("Задача остановлена: подтверждённое действие не выполнено.")
+        state = task["state"]
+        state["inflight"]["started"] = True
+        if store.update(self.task_id, state, "", {WAITING_CONFIRMATION},
+                        [("action", f"Подтверждённое действие началось: {self.label}")]) is None:
+            raise ToolError("Задача остановлена: подтверждённое действие не выполнено.")
+
+    def late(self, ok: bool) -> None:
+        self.runtime.late_handler(self.task_id, self.key, self.label)(ok)
+
+    async def end(self, tool: Tool, args: Args, status: str, output: Any = None, text: str = "") -> None:
+        await self.runtime._gate_end(self, tool, args, status, output, text)

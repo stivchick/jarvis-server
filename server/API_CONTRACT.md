@@ -230,18 +230,23 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 - `GET /api/tasks/{id}?after=N` → задача и события с номером больше `N` (не больше 50): `events: [{"id","at","kind",
   "text"}]`, `next` — номер последнего; его и передавать в следующий раз.
 - `POST /api/tasks/{id}/pause|resume|cancel` → задача. 409 — так сейчас нельзя (текст в `detail`).
-- `POST /api/tasks/{id}/input`, `{"text": "..."}` (до 1000 символов) — ответ на вопрос задачи → задача.
+- `POST /api/tasks/{id}/input`, `{"text": "...", "question": 2}` (до 1000 символов) — ответ на вопрос задачи → задача.
+  `question` — `question_id` из задачи; ответ на прежний вопрос отклоняется (409). Без него — к текущему вопросу.
+- Текстом и голосом ответ задаче — только сообщением «Ответ задаче: …» (или «Ответ на вопрос задачи: …»); остальное
+  — обычный диалог.
 
 Задача:
 ```json
 {"id": "a1b2c3", "chat_id": "...", "title": "...", "goal": "...", "status": "running", "status_title": "выполняется",
- "created": 0, "updated": 0, "steps": [{"title": "...", "status": "done|failed|skipped|pending", "result": "..."}],
- "current": 1, "done": 1, "plan_version": 1, "reason": "", "result": "", "question": "",
+ "created": 0, "updated": 0,
+ "steps": [{"title": "...", "status": "done|failed|skipped|pending", "result": "...", "basis": "actions|model|"}],
+ "current": 1, "done": 1, "plan_version": 1, "reason": "", "result": "", "question": "", "question_id": 0,
  "confirm": [{"id": "...", "text": "..."}], "actions": ["pause", "cancel"], "stopping": "",
  "budget": {"model": 3, "model_max": 16, "tools": 2, "tools_max": 30, "seconds": 12, "seconds_max": 240}}
 ```
 `status`: `queued`, `planning`, `running`, `waiting_confirmation`, `waiting_input`, `paused`, `interrupted`, `completed`,
-`partial`, `failed`, `cancelled`. `actions` — что можно нажать сейчас (`input` — ответить на `question`). `stopping` —
+`partial`, `failed`, `cancelled`. `basis` шага — чем он подтверждён: удачными действиями или только оценкой модели.
+`confirm` непуст только в `waiting_confirmation`, пока по кнопке ничего не выполняется. `actions` — что можно нажать сейчас (`input` — ответить на `question`). `stopping` —
 `pause` или `cancel`, пока заканчивается уже начатое действие. `current` — номер шага с 0, `null` у завершённой. Процент
 выполнения сервер не считает. Аргументы инструментов, отметки доверия и рассуждения модели не отдаются.
 

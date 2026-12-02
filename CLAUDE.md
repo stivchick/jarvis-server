@@ -6,8 +6,8 @@
 `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `.venv\Scripts\python test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py` — **отдельными
-  процессами** (разное окружение). Квоту, настоящие данные и системные папки не трогают.
+- Тесты: `test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py` — **отдельными процессами**,
+  квоту и данные не трогают. `smoke_tasks.py` — настоящий Gemini, тратит квоту: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `android/DESIGN.md`, цвета только в `Palette`.
 ## Структура `server/`
@@ -23,7 +23,7 @@ assistant/
     policy.py        Trust и Policy: права, когда нужна кнопка
     command.py       что пользователь велел сам: глагол и цель в его словах
     agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
-    pending.py       действия, ждущие кнопки; share.py — пересказ присланного; journal.py — журнал действий
+    pending.py       кнопки; share.py — пересказ присланного; journal.py — журнал; resources.py — общие ресурсы ПК
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
@@ -35,10 +35,9 @@ assistant/
   storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния)
   api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, deps
 ```
-Зависимости: `api → container → core/tools/services → storage → config`.
-## Как добавить
-- **Инструмент:** функция в `tools/`, запись `Tool` в `tools/catalog.py`. Флаги описаны в `core/tool.py`; `verbs` +
-  `targets` — что должно прозвучать, чтобы после чужого текста обойтись без кнопки; `journal` — пути, имена, параметры.
+## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
+- **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
+  прозвучать после чужого текста; `journal` — пути, имена, параметры; `resource` — если меняет рабочий стол или файлы.
 - **Настройку:** `Settings`, `get_settings()`, `.env.example`. **Эндпоинт:** `api/`, `API_CONTRACT.md`, тест. **Таблицу:** `db.py: SCHEMA`.
 ## Правила
 - Окружение читает только `config.py` (кроме системных путей Windows), потом ключи удаляются из `os.environ`.
@@ -47,9 +46,8 @@ assistant/
 - Фоновое останавливается в `Container.stop()` (у окна — `desktop.py`). Процесс — `bind_to_parent`, но не программы пользователя.
 - Имена полей API, таблиц, файлов, переменных `.env` не менять; клиенты работают и со старым сервером. Без `--workers`.
 - COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
-- Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять.
-- Разметка — набор из `core/style.py` (и в `markup.js`, `Markup.java`, `speech.plain_speech`): без HTML и ссылок;
-  слова пользователя и текст у кнопки подтверждения не размечать.
+- Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять. Разметка — `core/style.py`
+  (и `markup.js`, `Markup.java`, `plain_speech`): без HTML и ссылок; слова пользователя и текст кнопок — без разметки.
 ## Безопасность (не ослаблять)
 - Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
   открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
@@ -77,4 +75,6 @@ assistant/
   Снимок экрана — не инструмент: `api/screen.py` по кнопке, право `screen`; не на диск (кроме «Сохранить»), не в чат и Gemini.
 - Задача — тот же `Agent.run` и каталог (`mode`, `starts_task`), без своих прав; цель — слова пользователя ролью `user`, план —
   `model`. `start_task` — первым вызовом, после чужого текста — кнопка; переходы — `TRANSITIONS`, итог решает код. Намерение
-  `Tool.changes` — до действия; сделанное не повторяется, неизвестное — кнопкой; бюджет не сбрасывается; `set_trust` сливает.
+  `Tool.changes` — до действия, `started` — в потоке; сделанное и отклонённое не повторяется, неизвестное — кнопкой. Кнопка
+  задачи — через `gate` (статус, намерение) и `Agent.execute`. Ответ задаче — только явно. `set_trust` сливает.
+- Инструмент выполняет только `Agent.execute`: ресурс (`resources.py`) держит поток до конца функции, таймаут его не отпускает.

@@ -666,17 +666,21 @@ public class MainActivity extends Activity {
             sendTask(id, action, null);
         }
 
-        public void answer(String id, String text) {
+        public void answer(String id, int question, String text) {
             if (!busy) {
-                sendTask(id, null, text);
+                sendTask(id, null, text, question);
             }
         }
     };
 
-    private void sendTask(final String id, final String action, final String text) {
+    private void sendTask(String id, String action, String text) {
+        sendTask(id, action, text, 0);
+    }
+
+    private void sendTask(final String id, final String action, final String text, final int question) {
         request("Отправляю...", new Job() {
             public Api.Reply call(Api api) throws Exception {
-                return text == null ? api.task(id, action) : api.taskAnswer(id, text);
+                return text == null ? api.task(id, action) : api.taskAnswer(id, question, text);
             }
         }, new Done() {
             public void ok(JSONObject data) {

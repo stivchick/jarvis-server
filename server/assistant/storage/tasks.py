@@ -22,7 +22,8 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     # В очередь — следующим отрезком, когда кнопки этого отрезка решили, пока он ещё шёл.
     RUNNING: frozenset({QUEUED, WAITING_CONFIRMATION, WAITING_INPUT, PAUSED, INTERRUPTED, COMPLETED, PARTIAL, FAILED,
                         CANCELLED}),
-    WAITING_CONFIRMATION: frozenset({QUEUED, PAUSED, CANCELLED}),
+    # Прервана — когда итог действия по кнопке неизвестен (таймаут или перезапуск посреди него).
+    WAITING_CONFIRMATION: frozenset({QUEUED, PAUSED, INTERRUPTED, CANCELLED}),
     WAITING_INPUT: frozenset({QUEUED, CANCELLED}),
     PAUSED: frozenset({QUEUED, CANCELLED}),
     INTERRUPTED: frozenset({QUEUED, CANCELLED}),

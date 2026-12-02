@@ -26,6 +26,7 @@ class TaskRequest(BaseModel):
 
 class TaskInput(BaseModel):
     text: str
+    question: int | None = None  # номер вопроса из карточки (question_id): ответ на прежний не примется
 
 
 def _runtime(services: Services) -> TaskRuntime:
@@ -78,7 +79,7 @@ async def answer(task_id: str, body: TaskInput, services: Services):
     if len(body.text) > INPUT_CHARS:
         raise ApiError(400, f"Ответ длиннее {INPUT_CHARS} символов.")
     try:
-        changed = await runtime.answer(task_id, body.text)
+        changed = await runtime.answer(task_id, body.text, body.question)
     except TaskError as exc:
         raise ApiError(409, str(exc)) from exc
     return runtime.view(changed)

@@ -45,6 +45,10 @@ class PendingActions:
         """Однократно: второй нажавший ту же кнопку получит None."""
         return self._items.pop(key, None)
 
+    def put_back(self, key: str, action: PendingAction) -> None:
+        """Кнопка, которую задача пока не может принять: остаётся в силе с прежним сроком."""
+        self._items.setdefault(key, action)
+
     def drop(self, keys: list[str]) -> None:
         """Кнопки, которые больше не действуют (задачу продолжили или отменили без них)."""
         for key in keys:

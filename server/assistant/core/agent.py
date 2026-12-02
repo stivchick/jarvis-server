@@ -1,6 +1,7 @@
 """Цикл «модель -> инструмент -> модель» и выполнение подтверждённых действий."""
 
 import asyncio
+import contextvars
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
@@ -12,6 +13,7 @@ from assistant.core import journal, style
 from assistant.core.command import Command
 from assistant.core.pending import PendingAction, PendingActions
 from assistant.core.policy import Policy, Trust
+from assistant.core.resources import Resources
 from assistant.core.tool import Args, Tool, by_button, current_chat
 from assistant.errors import ToolError
 from assistant.storage.context import as_text
@@ -46,6 +48,24 @@ class TaskHooks(Protocol):
     async def begin(self, tool: Tool, args: Args) -> None: ...       # до действия, меняющего что-то
     async def end(self, tool: Tool, args: Args, status: str, output: Any = None) -> None: ...
     async def waiting(self, key: str, text: str) -> None: ...
+    async def ready(self) -> None: ...                               # прямо перед действием; ToolError — не начинать
+    def started(self) -> None: ...                                   # в потоке инструмента: действие началось
+    def late(self, tool: Tool, args: Args) -> Callable[[bool], None]: ...  # итог действия, не дождавшегося таймаута
+
+
+class ConfirmGate(Protocol):
+    """Кнопка задачи: задача проверяет себя перед действием и записывает его ход так же, как свои действия."""
+
+    timeout: float
+
+    async def ready(self) -> None: ...
+    def started(self) -> None: ...
+    def late(self, ok: bool) -> None: ...
+    async def end(self, tool: Tool, args: Args, status: str, output: Any = None, text: str = "") -> None: ...
+
+
+class GateBusy(ToolError):
+    """Задача сейчас не может принять решение по кнопке (ещё сохраняет ход): кнопка остаётся в силе."""
 
 
 class _Turn:
@@ -68,8 +88,12 @@ class _Turn:
 
 class Agent:
     def __init__(self, tools: Iterable[Tool], policy: Policy, pending: PendingActions,
-                 app_names: list[str] | None, folders: list[str] | None = None) -> None:
+                 app_names: list[str] | None, folders: list[str] | None = None,
+                 resources: Resources | None = None) -> None:
         self.tools = {tool.name: tool for tool in tools}
+        self.resources = resources or Resources()
+        # Проверка кнопок задач (TaskRuntime.gate); без неё кнопка выполняется как обычная.
+        self.task_gate: Callable[[str, PendingAction], Awaitable[ConfirmGate]] | None = None
         self.policy = policy
         self.pending = pending
         self._app_names = app_names  # None — управление компьютером выключено
@@ -107,16 +131,46 @@ class Agent:
                        " Папки пользователя, только в них можно работать с файлами: "
                        f"{'; '.join(self._folders) or 'нет'}.")
 
-    async def execute(self, name: str, args: Args, chat: str = "", timeout: float | None = None) -> Any:
-        """timeout — только для задач: по его истечении поток инструмента не останавливается, итог неизвестен."""
+    async def execute(self, name: str, args: Args, chat: str = "", timeout: float | None = None,
+                      ready: Callable[[], Awaitable[None]] | None = None, started: Callable[[], None] | None = None,
+                      late: Callable[[bool], None] | None = None) -> Any:
+        """Единственное место, где выполняется инструмент: обычный ответ, задача, кнопка и шаги сценария.
+
+        Ресурс (Tool.resource) захватывается до проверок, права — прямо перед действием, затем ready (отмена, статус
+        задачи). started вызывается в потоке инструмента, когда ресурс уже захвачен: «действие началось». timeout —
+        только для задач: истечение ожидания не останавливает поток, ресурс держится до его конца, а late(ok)
+        сообщит, чем он кончился."""
         tool = self._tool(name)
-        self.policy.check_permission(tool, args)  # проверяется и при нажатии «Разрешить»
-        log.info("Инструмент %s", name)
-        current_chat.set(chat)  # to_thread передаёт контекст в поток инструмента
+        lock = await self.resources.acquire(tool.resource) if tool.resource else None
         try:
-            work = asyncio.to_thread(tool.function, **args)
-            return await (asyncio.wait_for(work, timeout) if timeout else work)
-        except (ToolError, TimeoutError):
+            self.policy.check_permission(tool, args)  # проверяется и при нажатии «Разрешить»
+            if ready:
+                await ready()
+        except BaseException:
+            if lock:
+                lock.release()
+            raise
+        log.info("Инструмент %s", name)
+        current_chat.set(chat)  # поток инструмента получает тот же контекст
+
+        def work() -> Any:
+            try:
+                if started:
+                    started()
+                return tool.function(**args)
+            finally:
+                if lock:
+                    lock.release()  # только когда функция действительно закончилась
+
+        future = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, work)
+        try:
+            # shield: отмена или таймаут ожидающего не снимают уже отправленную в поток работу с её замком
+            return await (asyncio.wait_for(asyncio.shield(future), timeout) if timeout else asyncio.shield(future))
+        except TimeoutError:
+            if late:
+                future.add_done_callback(lambda done: late(not done.cancelled() and done.exception() is None))
+            raise
+        except (ToolError, asyncio.CancelledError):
             raise
         except Exception as exc:
             log.exception("Сбой инструмента %s", name)
@@ -263,7 +317,11 @@ class Agent:
             return {"result": report}
         if turn.task and tool.changes:
             await turn.task.begin(tool, args)  # намерение записано до действия: после сбоя итог не сочтут известным
-        output = await self.execute(name, args, turn.chat, turn.task.tool_timeout if turn.task else None)
+        task = turn.task
+        output = await self.execute(name, args, turn.chat, task.tool_timeout if task else None,
+                                    ready=task.ready if task else None,
+                                    started=task.started if task and tool.changes else None,
+                                    late=task.late(tool, args) if task and tool.changes else None)
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
         if tool.reveals:
@@ -340,11 +398,23 @@ class Agent:
                       outcome: dict[str, Any] | None = None) -> tuple[str, list[dict[str, Any]], str]:
         """Возвращает текст, файлы и чат, из которого пришла просьба. Дописывает итог в log_to, а в outcome — для
         задачи: её id, инструмент, аргументы, итог (статус журнала) и была ли в результате чужая речь."""
-        action = self.pending.take(key)
+        action = self.pending.take(key)  # однократно: второе нажатие получит None
         if action is None:
             return "Подтверждение устарело. Повторите просьбу.", [], ""
         report = outcome if outcome is not None else {}
-        report.update(task=action.task, tool=action.tool, args=action.args, status="", untrusted=False)
+        report.update(task=action.task, tool=action.tool, args=action.args, status="", untrusted=False, handled=False)
+        gate = None
+        if approve and action.task and not action.expired and self.task_gate:
+            try:  # задача жива, не на паузе, кнопка её; намерение записано до действия
+                gate = await self.task_gate(key, action)
+            except GateBusy as exc:
+                self.pending.put_back(key, action)
+                return str(exc), [], ""
+            except ToolError as exc:
+                self._record(log_to, action.tool, action.args, journal.FAILED)
+                report.update(status=journal.FAILED, handled=True)
+                return str(exc), [], action.chat
+            report["handled"] = True
         if action.expired:
             self._record(log_to, action.tool, action.args, journal.EXPIRED)
             report["status"] = journal.EXPIRED
@@ -356,22 +426,46 @@ class Agent:
         tool = self._tool(action.tool)
         report["untrusted"] = tool.untrusted
         if tool.expand:
+            if gate:
+                try:
+                    await gate.ready()
+                    await asyncio.to_thread(gate.started)
+                except ToolError as exc:
+                    report["status"] = journal.FAILED
+                    await gate.end(tool, action.args, journal.FAILED, None, str(exc))
+                    return str(exc), [], action.chat
             reply, files, chat = await self._confirm_steps(tool, action, log_to)
             report["status"] = journal.DONE
+            if gate:
+                await gate.end(tool, action.args, journal.DONE, reply, reply)
             return reply, files, chat
         pressed = by_button.set(True)  # запись в память после кнопки — «подтверждено кнопкой»
         try:
-            result = await self.execute(action.tool, action.args, action.chat)
+            result = await self.execute(action.tool, action.args, action.chat, gate.timeout if gate else None,
+                                        ready=gate.ready if gate else None, started=gate.started if gate else None,
+                                        late=gate.late if gate else None)
+        except TimeoutError:
+            self._record(log_to, action.tool, action.args, journal.STARTED)
+            report["status"] = UNKNOWN
+            if gate:
+                await gate.end(tool, action.args, UNKNOWN)
+            return ("Действие не ответило вовремя: выполнено ли оно, неизвестно. Сам ассистент его не повторит.", [],
+                    action.chat)
         except ToolError as exc:
             self._record(log_to, action.tool, action.args, journal.FAILED)
             report["status"] = journal.FAILED
+            if gate:
+                await gate.end(tool, action.args, journal.FAILED, None, str(exc))
             return str(exc), [], action.chat
         finally:
             by_button.reset(pressed)
         status = journal.STARTED if tool.unfinished(result) else journal.DONE
         self._record(log_to, action.tool, action.args, status)
         report.update(status=status, untrusted=tool.untrusted or tool.foreign_result(result))
-        return tool.render(result), [result] if tool.gives_file else [], action.chat
+        text = tool.render(result)
+        if gate:
+            await gate.end(tool, action.args, status, result, text)
+        return text, [result] if tool.gives_file else [], action.chat
 
     async def _confirm_steps(self, tool: Tool, action: PendingAction,
                              log_to: list[journal.Entry] | None) -> tuple[str, list[dict[str, Any]], str]:

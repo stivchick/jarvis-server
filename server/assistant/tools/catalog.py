@@ -168,7 +168,8 @@ def automation_tools(proactive: Any) -> list[Tool]:
         Tool("create_automation", "Сохранить поручение на будущее: только если пользователь сам просит делать что-то "
              "по расписанию, позже или при событии. kind: task — сложная работа Gemini (goal — что сделать, словами "
              "пользователя), monitor — следить за страницей url (mode change, или below/above с value и anchor — "
-             "слова рядом с числом) или за новыми публикациями по query, digest — сводка parts без модели. Когда: "
+             "слова рядом с числом) или за новыми публикациями по query, digest — только напоминания, состояние ПК или "
+             "погода (parts) без модели; новости, подборки и сводки по теме — всегда task. Когда: "
              "when (ГГГГ-ММ-ДДTЧЧ:ММ) или in_minutes — один раз; every daily/weekdays/weekends/days/weekly/monthly "
              "с at (ЧЧ:ММ), days (mon…sun), day (число месяца) или every=interval с hours; event — по событию. "
              "until — до какой даты. Простое напоминание — add_reminder, а не это",

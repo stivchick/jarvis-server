@@ -264,6 +264,7 @@ class CreationTests(Base):
         for body in ({"kind": "monitor", "url": "http://127.0.0.1/admin", "every": "interval", "hours": 1},
                      {"kind": "monitor", "url": "https://shop.example.com", "every": "interval", "hours": 0.2},
                      {"kind": "task", "goal": ""},
+                     {"kind": "digest"},  # части сводки не подставляются молча
                      {"kind": "task", "status": "active"}):  # внутренние поля клиент не задаёт
             with self.subTest(body=body):
                 answer = self.client.post("/api/automations", headers=KEY, json={**body, "confirm": True})

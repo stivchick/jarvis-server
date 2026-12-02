@@ -53,7 +53,7 @@ def normalize(raw: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     else:
         if trigger["type"] == "event":
             raise ToolError("Сводка бывает по расписанию или один раз.")
-        parts = raw.get("parts") or ["reminders"]
+        parts = raw.get("parts") or []  # без молчаливой подстановки: сводку без модели называют явно
         parts = [parts] if isinstance(parts, str) else parts
         chosen = [str(part).strip() for part in parts if str(part).strip() in DIGEST_PARTS] if \
             isinstance(parts, list) else []

@@ -1,39 +1,37 @@
 # Джарвис: голосовой ИИ-ассистент для Windows
 Сервер FastAPI + Gemini, веб (`fronted/`), Android (`android/`). `server/README.md` — пользователю, `server/API_CONTRACT.md` — API.
 ## Не читать и не трогать
-`server/.env`, `server/config.json`, `server/data.db`, `server/permissions.json`, `server/gist_id.txt`
-(секреты и данные), `server/browser-profile/` (огромный профиль Edge), `.venv/`, `models/`, `*.log`,
-`backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
+`server/.env`, `server/config.json`, `server/data.db`, `server/permissions.json`, `server/gist_id.txt` (секреты и данные),
+`server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py` — **отдельными процессами**,
-  квоту и данные не трогают. `smoke_tasks.py` — настоящий Gemini, тратит квоту: только с согласия пользователя.
+- Тесты: `test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py`, `test_proactive.py` — **отдельными
+  процессами**, квоту и данные не трогают. `smoke_tasks.py`, `smoke_proactive.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `android/DESIGN.md`, цвета только в `Palette`.
 ## Структура `server/`
 ```
-main.py, app.pyw     тонкие входы: сервер и окно
-assistant/
+main.py, app.pyw     тонкие входы: сервер и окно; всё остальное — в assistant/:
   config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json)
   container.py       build(): сборка и связи; Container.start/stop: жизненный цикл
   desktop.py         сервер в потоке + окно Edge; закрытие окна не выключает, выключает «Выход» в трее
   tray.py, instance.py  значок, один экземпляр; errors.py, logs.py  ToolError (текст пользователю), ApiError (HTTP), журнал
   core/
     tool.py          Tool: описание и правила одного инструмента; current_chat. style.py — вид ответов, числа цифрами
-    policy.py        Trust и Policy: права, когда нужна кнопка
-    command.py       что пользователь велел сам: глагол и цель в его словах
+    policy.py        Trust и Policy: права, когда нужна кнопка; command.py — что пользователь велел сам (глагол и цель)
     agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
     pending.py       кнопки; share.py — пересказ присланного; journal.py — журнал; resources.py — общие ресурсы ПК
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
+    proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
                      (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
                      download (белый список), shelf и browse («Файлы»), info, web, youtube, hardware, volume,
-                     semantic (поиск по смыслу), triggers, scenarios, memory (remember/recall/forget, поиск)
+                     semantic (по смыслу), triggers, scenarios, memory, automations (предпросмотр), monitor
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint (конец фразы), speech (голос ПК, «стоп»),
                      scheduler, triggers, ollama, power, child_process, screen (снимок экрана по кнопке)
-  storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния)
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, deps
+  storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -43,8 +41,8 @@ assistant/
 - Окружение читает только `config.py` (кроме системных путей Windows), потом ключи удаляются из `os.environ`.
 - Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`. У каждого
   внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
-- Фоновое останавливается в `Container.stop()` (у окна — `desktop.py`). Процесс — `bind_to_parent`, но не программы пользователя.
-- Имена полей API, таблиц, файлов, переменных `.env` не менять; клиенты работают и со старым сервером. Без `--workers`.
+- Фоновое останавливается в `Container.stop()` (у окна — `desktop.py`); процесс — `bind_to_parent`, но не программы пользователя.
+  Имена полей API, таблиц, файлов, переменных `.env` не менять; клиенты работают и со старым сервером. Без `--workers`.
 - COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
 - Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять. Разметка — `core/style.py`
   (и `markup.js`, `Markup.java`, `plain_speech`): без HTML и ссылок; слова пользователя и текст кнопок — без разметки.
@@ -55,7 +53,6 @@ assistant/
 - Удаление и замена — только `recycle.to_bin`, существующее молча не затирается. Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
 - Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие
   чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
-- `semantic`: текст — только в локальную Ollama; модели — одни пути, отрывки — пользователю мимо неё (`for_user`).
 - Триггер только говорит и уведомляет (создание — кнопка), сводка — из `safe`. Сценарий: шаги лишь из `STEP_TOOLS`, без
   кнопки — только названный в этой фразе (`must_be_named`), каждый шаг — через `Policy`/`Trust`.
 - Журнал действий собирает код: без результатов (кроме `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон.
@@ -68,6 +65,7 @@ assistant/
   `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
   «Открыть» и «Показать в папке» — только `require_open` (этот ПК, права `files` и `apps`), типы `OPEN_TYPES`.
 - «Поделиться» — только `/api/share`: Gemini без инструментов, не роль `user`, чат помечен до чтения (`foreign_result`).
+  `semantic`: текст — только в локальную Ollama; модели — одни пути, отрывки — пользователю мимо неё (`for_user`).
 - Разговор — только `/api/voice` (`/api/voice/pause` — лишь длина паузы: Vosk на ПК, без Gemini, чата и записи), подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.
   Пока звучит ответ, микрофон лишь замечает речь (`Barge`, `BargeIn`), звук не хранится; вслух — только ответ разговора, а «Джарвис» на паузе:
   окно включает микрофон после `ready` (`wake.pause`), пауза истекает сама, ставит её лишь этот ПК (`api/local.py`).
@@ -78,3 +76,5 @@ assistant/
   `Tool.changes` — до действия, `started` — в потоке; сделанное и отклонённое не повторяется, неизвестное — кнопкой. Кнопка
   задачи — через `gate` (статус, намерение) и `Agent.execute`. Ответ задаче — только явно. `set_trust` сливает.
 - Инструмент выполняет только `Agent.execute`: ресурс (`resources.py`) держит поток до конца функции, таймаут его не отпускает.
+- Автоматизация — только согласием (кнопка `create_automation` с конфигурацией или форма после предпросмотра), правка — новое. В запуске
+  `Command` пустой, `Tool.changes` — свежей кнопкой; без `start_task` и автоматизаций; событие — данные; `fire_key` в транзакции; бюджет Gemini.

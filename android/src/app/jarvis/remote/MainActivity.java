@@ -152,6 +152,11 @@ public class MainActivity extends Activity {
     private LinearLayout filesList;
     private LinearLayout tasksList;
     private MemoryTab memory;
+    private Automations automations;
+    private final TextView[] taskSections = new TextView[3]; // напоминания, автоматизации, уведомления
+    private int taskSection;
+    private View remindersBox;
+    private View automationsBox;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -178,10 +183,12 @@ public class MainActivity extends Activity {
         }
         setContentView(root);
         ready();
+        Inbox.schedule(getApplicationContext(), prefs);
         setOnline(null);
         drawFiles();
         drawTasks();
         show(state == null ? HOME : state.getInt("tab", HOME));
+        opened(state == null ? getIntent() : null); // после поворота экрана — где был
 
         tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
             public void onInit(int result) {
@@ -200,6 +207,29 @@ public class MainActivity extends Activity {
         if (prefs.getString("key", "").isEmpty()) {
             settings();
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        opened(intent);
+    }
+
+    /** Переход из системного уведомления автоматизации: только на свой экран, без данных в extras. */
+    private void opened(Intent intent) {
+        if (intent != null && "inbox".equals(intent.getStringExtra(Inbox.OPEN))) {
+            show(TASKS);
+            taskSection(2);
+        }
+    }
+
+    /** Служебный чат автоматизации: в списке чатов его нет, открывается из её карточки или уведомления. */
+    void openChat(String id) {
+        setChat(id);
+        show(CHAT);
+        shown = "";
+        handler.removeCallbacks(poll);
+        poll.run();
     }
 
     @Override
@@ -306,6 +336,9 @@ public class MainActivity extends Activity {
                         if (returned && tab == MEMORY) {
                             memory.reconnected();
                         }
+                        if (returned && tab == TASKS && taskSection > 0) {
+                            automations.open();
+                        }
                     }
                 });
             }
@@ -339,6 +372,10 @@ public class MainActivity extends Activity {
             Reminders.schedule(this, reminders.optJSONArray("upcoming"));
             announce(reminders.optJSONArray("due"));
         }
+        JSONObject proactive = data.optJSONObject("proactive");
+        automations.summary(proactive);
+        int unread = proactive == null ? 0 : proactive.optInt("unread");
+        taskSections[2].setText(unread > 0 ? "Уведомления · " + unread : "Уведомления");
         String alerts = Reminders.alerts(this, data.optJSONArray("alerts"));
         if (!alerts.isEmpty()) {
             notice(alerts);
@@ -1473,6 +1510,9 @@ public class MainActivity extends Activity {
         if (page == MEMORY && !prefs.getString("key", "").isEmpty()) {
             memory.open();
         }
+        if (page == TASKS && changed && taskSection > 0) {
+            automations.open();
+        }
         nav.setVisibility(page == CHAT ? View.GONE : View.VISIBLE); // у чата своя шапка со «Назад»
         if (page == CHAT) {
             drawFolderChip();
@@ -2079,17 +2119,73 @@ public class MainActivity extends Activity {
     private View buildTasks() {
         LinearLayout box = column();
         box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
-        box.addView(Ui.header(this, "Задачи", "Что Jarvis напомнит по расписанию", silenceButton()));
+        box.addView(Ui.header(this, "Задачи", "Напоминания, автоматизации и уведомления", silenceButton()));
         box.addView(offlineCard(false), spaced(-1, Ui.GAP));
+        LinearLayout switcher = row();
+        switcher.setBackground(Ui.glass(this));
+        int edge = Math.max(1, dp(1));
+        switcher.setPadding(edge, edge, edge, edge);
+        switcher.setClipToOutline(true);
+        String[] titles = {"Напоминания", "Автоматизации", "Уведомления"};
+        for (int i = 0; i < titles.length; i++) {
+            final int which = i;
+            if (i > 0) {
+                switcher.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(dp(1), dp(44)));
+            }
+            taskSections[i] = text(titles[i], 13, Palette.TEXT, true);
+            taskSections[i].setGravity(Gravity.CENTER);
+            taskSections[i].setMaxLines(1);
+            taskSections[i].setEllipsize(TextUtils.TruncateAt.END);
+            taskSections[i].setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    taskSection(which);
+                }
+            });
+            switcher.addView(taskSections[i], new LinearLayout.LayoutParams(0, dp(44), 1));
+        }
+        box.addView(switcher, spaced(-1, 16));
+        LinearLayout reminders = column();
         tasksList = column();
-        box.addView(tasksList);
-        box.addView(Ui.button(this, Icons.MIC, "Добавить голосом", true, Palette.ON_ACCENT, 0,
+        reminders.addView(tasksList);
+        reminders.addView(Ui.button(this, Icons.MIC, "Добавить голосом", true, Palette.ON_ACCENT, 0,
                 new View.OnClickListener() {
                     public void onClick(View v) {
                         talk();
                     }
                 }), spaced(-1, 18));
+        remindersBox = reminders;
+        box.addView(reminders);
+        automations = new Automations(this, prefs);
+        automationsBox = automations.view();
+        automationsBox.setVisibility(View.GONE);
+        box.addView(automationsBox);
+        paintTaskSections();
         return scrolling(box);
+    }
+
+    private void taskSection(int which) {
+        taskSection = which;
+        remindersBox.setVisibility(which == 0 ? View.VISIBLE : View.GONE);
+        automationsBox.setVisibility(which == 0 ? View.GONE : View.VISIBLE);
+        paintTaskSections();
+        if (which > 0) {
+            automations.show(which == 1 ? Automations.LIST : Automations.INBOX);
+        }
+    }
+
+    private void paintTaskSections() {
+        for (int i = 0; i < taskSections.length; i++) {
+            boolean on = i == taskSection;
+            float r = dp(Ui.RADIUS) - dp(1);
+            GradientDrawable shape = new GradientDrawable();
+            shape.setColor(on ? Palette.ACCENT : 0);
+            shape.setCornerRadii(i == 0 ? new float[] {r, r, 0, 0, 0, 0, r, r}
+                    : i == taskSections.length - 1 ? new float[] {0, 0, r, r, r, r, 0, 0} : new float[8]);
+            pressable(taskSections[i], shape);
+            taskSections[i].setTextColor(on ? Palette.ON_ACCENT : Palette.TEXT);
+            taskSections[i].setTypeface(Fonts.plex(this, on ? 600 : 500));
+            taskSections[i].setSelected(on);
+        }
     }
 
     /** Долговременная память: что Jarvis запомнил для всех чатов. Сам список — MemoryTab. */

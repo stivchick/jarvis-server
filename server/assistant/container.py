@@ -11,20 +11,24 @@ from assistant.core.context import ContextBuilder
 from assistant.core.conversation import Conversation
 from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
+from assistant.core.proactive import Proactive
 from assistant.core.tasks import TaskRuntime
+from assistant.core.tool import current_chat
 from assistant.services import scheduler
 from assistant.services.endpoint import Endpoint
 from assistant.services.gemini import GeminiClient
 from assistant.services.ollama import OllamaEmbedder
-from assistant.services.speech import Speaker
+from assistant.services.speech import Speaker, alert
 from assistant.services.triggers import Triggers
 from assistant.services.tunnel import Tunnel
 from assistant.services.wake import WakeListener
 from assistant.storage.chats import ChatStore
 from assistant.storage.context import ContextStore
 from assistant.storage.db import Database
+from assistant.storage.automations import AutomationStore
 from assistant.storage.memory import MemoryStore
 from assistant.storage.notes import NoteStore, ReminderStore
+from assistant.storage.notifications import Notifications
 from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
 from assistant.storage.scenarios import ScenarioStore
@@ -33,7 +37,8 @@ from assistant.storage.tasks import TaskStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import base_tools, memory_tools, pc_tools, scenario_tools, task_tools, trigger_tools
+from assistant.tools.catalog import (automation_tools, base_tools, memory_tools, pc_tools, scenario_tools, task_tools,
+                                     trigger_tools)
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
@@ -87,6 +92,7 @@ class Container:
     tunnel: Tunnel
     triggers: Triggers
     tasks: TaskRuntime
+    proactive: Proactive
     pc: PcControl | None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -104,13 +110,14 @@ class Container:
         if self.pc:
             self.pc.downloader.start()
             self.pc.semantic.start()
-        self._scheduler = asyncio.create_task(scheduler.run(self.reminders))
+        self._scheduler = asyncio.create_task(scheduler.run(self.reminders, self.proactive.reminder_due))
         self.triggers.start()
         self._trigger_checks = asyncio.create_task(scheduler.run_triggers(self.triggers))
         if WAKE_WORD_ENABLED:
             self.wake.start(handle)
         self.tunnel.start()
         await self.tasks.start()
+        await self.proactive.start()  # после задач: их состояние после перезапуска уже восстановлено
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
                  "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")
 
@@ -120,6 +127,7 @@ class Container:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await self.proactive.stop()  # раньше задач: новых запусков больше не будет
         await self.tasks.stop()  # выполняемая задача становится «прерванной»: её состояние уже в базе
         self.wake.request_stop()  # раньше отмены: прерванная команда не должна озвучить ошибку
         for command in list(self._commands):
@@ -165,10 +173,24 @@ def build(settings: Settings) -> Container:
     tasks = TaskRuntime(TaskStore(db), chats, settings.tasks_enabled)
     if settings.tasks_enabled:
         tools += task_tools(tasks)
+
+    def deliver(text: str, voice: bool) -> None:
+        """Сигнал уведомления автоматизации на ПК. Пока идёт разговор (пауза «Джарвиса»), молчит: звук помешал бы, а
+        голос микрофон принял бы за слова пользователя."""
+        if wake.paused():
+            return
+        if voice:
+            triggers.say(text)
+        else:
+            alert()
+
+    proactive = Proactive(AutomationStore(db), Notifications(db), tasks, chats, settings.proactive_enabled, deliver)
+    if settings.proactive_enabled:
+        tools += automation_tools(proactive)
     pc = None
     if pc_config is not None:
         pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
-                         triggers)
+                         triggers, proactive)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
         tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
@@ -181,10 +203,12 @@ def build(settings: Settings) -> Container:
                                 settings.history_max_chars, tasks)
     tasks.attach(agent, context, lambda contents, config: gemini.generate(contents, config), settings.system_prompt,
                  settings.history_max_messages, settings.history_max_chars, conversation.hold)
+    proactive.agent = agent
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
-        wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, tunnel=Tunnel(settings), pc=pc)
+        wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
+        tunnel=Tunnel(settings), pc=pc)
 
 
 def _short(folder: Path) -> str:
@@ -194,13 +218,18 @@ def _short(folder: Path) -> str:
 
 
 def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads,
-                listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder, triggers: Triggers) -> PcControl:
+                listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder, triggers: Triggers,
+                proactive: Proactive) -> PcControl:
     catalog, folders = AppCatalog(config), Folders(config.folders)
     windows = WindowTools(catalog, permissions)
 
     def saved(file: Path) -> None:
         listed.remember(file)
         triggers.downloaded(file)
+        try:  # чат загрузки: загрузки самих автоматизаций автоматизаций не запускают
+            proactive.downloaded(file, current_chat.get())
+        except Exception:
+            log.exception("Событие загрузки для автоматизаций не обработано")
 
     downloader = DownloadTool(
         config.downloads, folders,

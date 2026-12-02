@@ -6,6 +6,7 @@ import time
 import uuid
 from typing import Any
 
+from assistant.storage.chats import AUTO_CHAT
 from assistant.storage.db import Database
 
 QUEUED, PLANNING, RUNNING = "queued", "planning", "running"
@@ -46,8 +47,10 @@ class TaskStore:
         self._db = db
 
     def create(self, chat_id: str, request: str, state: dict[str, Any], status: str,
-               events: list[tuple[str, str]]) -> dict[str, Any]:
-        """Только в существующий чат, без другой незавершённой задачи в нём и не сверх MAX_OPEN."""
+               events: list[tuple[str, str]], task_id: str = "") -> dict[str, Any]:
+        """Только в существующий чат, без другой незавершённой задачи в нём и не сверх MAX_OPEN. Задачи автоматизаций
+        (служебные чаты) в MAX_OPEN пользователя не считаются: их число ограничивает Proactive. task_id — заданный
+        заранее (id запуска автоматизации): повтор после сбоя не создаст второй задачи."""
         with self._db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
@@ -58,12 +61,14 @@ class TaskStore:
                 title = json.loads(busy["state"]).get("title", "")
                 raise TaskError(f"В этом чате уже есть незавершённая задача «{title}». Сначала остановите её или "
                                 "дождитесь итога.")
-            count = db.execute(f"SELECT COUNT(*) FROM tasks WHERE status NOT IN ({_marks(FINISHED)})",
-                               tuple(FINISHED)).fetchone()[0]
-            if count >= MAX_OPEN:
+            count = db.execute(f"SELECT COUNT(*) FROM tasks WHERE status NOT IN ({_marks(FINISHED)}) AND chat_id NOT "
+                               "LIKE ?", (*FINISHED, AUTO_CHAT + "%")).fetchone()[0]
+            if count >= MAX_OPEN and not chat_id.startswith(AUTO_CHAT):
                 raise TaskError(f"Незавершённых задач уже {count}: остановите одну из них.")
+            if task_id and db.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone():
+                raise TaskError("Такая задача уже создана.")
             origin = db.execute("SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ?", (chat_id,)).fetchone()[0]
-            task_id, now = uuid.uuid4().hex[:12], time.time()
+            task_id, now = task_id or uuid.uuid4().hex[:12], time.time()
             db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                        (task_id, chat_id, status, now, now, origin, request, json.dumps(state, ensure_ascii=False)))
             self._events(db, task_id, events, now)

@@ -69,6 +69,8 @@ public class ScreenTest {
     private final List<String> calls = new CopyOnWriteArrayList<String>();
     private volatile String state;
     private volatile int status = 200;
+    private volatile int autoStatus = 200;     // ответ /api/automations: 500 — «нет связи»
+    private volatile String notes = NOTES;     // ответ /api/notifications
     private SharedPreferences prefs;
     private ActivityController<MainActivity> controller;
     private MainActivity main;
@@ -104,7 +106,9 @@ public class ScreenTest {
         String body = new String(exchange.getRequestBody().readAllBytes(), "UTF-8");
         calls.add(exchange.getRequestMethod() + " " + path + " " + body);
         String reply = "{}";
-        if (path.startsWith("/api/state")) {
+        if (path.startsWith("/api/state?chat=auto-")) { // как настоящий сервер: служебный чат открывается по id
+            reply = state.replace("\"chat\":\"c1\"", "\"chat\":\"" + path.substring(path.indexOf('=') + 1) + "\"");
+        } else if (path.startsWith("/api/state")) {
             reply = state;
         } else if (path.equals("/api/browse")) {
             reply = "{\"roots\":[{\"root\":0,\"name\":\"Assistant\",\"folder\":\"Рабочий стол\"},"
@@ -124,6 +128,20 @@ public class ScreenTest {
                     + "\"source_title\":\"добавлено во вкладке «Память»\",\"created\":1796200000,\"updated\":1796200000}]}";
         } else if (path.startsWith("/api/memory")) {
             reply = "{\"deleted\":1,\"saved\":true,\"message\":\"Запомнил: №3.\"}";
+        } else if (path.equals("/api/automations") && exchange.getRequestMethod().equals("GET")) {
+            reply = autoStatus == 200 ? AUTOMATIONS : "{\"detail\":\"сбой\"}";
+        } else if (path.equals("/api/automations")) {
+            reply = body.contains("\"confirm\":false") ? PREVIEW : "{\"created\":true,\"automation\":{}}";
+        } else if (path.equals("/api/automations/a1")) {
+            reply = full();
+        } else if (path.startsWith("/api/automations")) {
+            reply = "{\"run\":{\"status\":\"running\",\"reason\":\"\"},\"automation\":{}}";
+        } else if (path.startsWith("/api/notifications?")) {
+            reply = notes;
+        } else if (path.startsWith("/api/proactive")) {
+            reply = "{\"settings\":{\"enabled\":true,\"suggestions\":true,\"quiet_from\":\"23:00\","
+                    + "\"quiet_to\":\"08:00\",\"sound\":\"beep\",\"muted\":[]},\"usage\":{\"model\":3,"
+                    + "\"model_max\":40,\"tasks\":1,\"tasks_max\":10,\"web\":5,\"web_max\":100}}";
         } else if (path.equals("/api/power")) {
             reply = "{\"delay\":30}";
         } else if (path.equals("/api/chat")) {
@@ -133,7 +151,9 @@ public class ScreenTest {
                     + "\"confirm\":[{\"id\":\"a1\",\"text\":\"Выключить компьютер?\"}]}";
         }
         byte[] bytes = reply.getBytes("UTF-8");
-        exchange.sendResponseHeaders(path.startsWith("/api/state") ? status : 200, bytes.length);
+        exchange.sendResponseHeaders(path.startsWith("/api/state") ? status
+                : path.equals("/api/automations") && exchange.getRequestMethod().equals("GET") ? autoStatus : 200,
+                bytes.length);
         exchange.getResponseBody().write(bytes);
         exchange.close();
     }
@@ -839,6 +859,164 @@ public class ScreenTest {
         assertEquals(0xFF, bitmap.getPixel(108, 10) >>> 24);
     }
 
+    // ---------- автоматизации и уведомления ----------
+
+    private static final String AUTOMATIONS = "{\"enabled\":true,\"usage\":{\"model\":3,\"model_max\":40,"
+            + "\"tasks\":1,\"tasks_max\":10,\"web\":5,\"web_max\":100},\"automations\":[{\"id\":\"a1\","
+            + "\"title\":\"Новости ИИ\",\"request\":\"Каждый понедельник собирай новости\",\"kind\":\"task\","
+            + "\"kind_title\":\"сложная задача (Gemini)\",\"what\":\"Собери новости об ИИ\","
+            + "\"when\":\"каждую неделю, пн в 09:00\",\"tz\":\"local\",\"status\":\"active\","
+            + "\"status_title\":\"включена\",\"reason\":\"\",\"next_at\":1796800000,\"version\":2,"
+            + "\"consent\":{\"by\":\"button\",\"at\":1796200000},\"chat_id\":\"auto-a1\","
+            + "\"form\":{\"kind\":\"task\",\"title\":\"Новости ИИ\",\"goal\":\"Собери новости об ИИ\","
+            + "\"every\":\"days\",\"at\":\"09:00\",\"days\":[\"mon\"],\"misfire\":\"grace\"},"
+            + "\"last\":{\"status\":\"done\",\"result\":\"Три новости об ИИ\",\"finished\":1796300000},"
+            + "\"running\":null}]}";
+    private static final String PREVIEW = "{\"preview\":{\"title\":\"Новости ИИ\",\"items\":["
+            + "{\"name\":\"Что\",\"value\":\"Собери новости об ИИ\"},"
+            + "{\"name\":\"Расход\",\"value\":\"до 16 обращений к Gemini\"}]}}";
+    private static final String NOTES = "{\"unread\":2,\"latest\":5,\"quiet\":false,\"items\":["
+            + "{\"id\":5,\"category\":\"confirm\",\"category_title\":\"Нужно подтверждение\","
+            + "\"title\":\"«Новости ИИ»: нужно подтверждение\",\"text\":\"секретный итог\",\"at\":1796300000,"
+            + "\"chat_id\":\"auto-a1\",\"automation_id\":\"a1\",\"action\":\"\",\"read\":false},"
+            + "{\"id\":4,\"category\":\"suggestion\",\"category_title\":\"Предложения\","
+            + "\"title\":\"Приостановить «Цены»?\",\"text\":\"Источник не отвечает\",\"at\":1796290000,"
+            + "\"chat_id\":\"\",\"automation_id\":\"a2\",\"action\":\"pause:a2\",\"read\":false}]}";
+
+    /** Карточка автоматизации с историей запусков: идущий запуск можно отменить. */
+    private static String full() {
+        try {
+            return new JSONObject(AUTOMATIONS).getJSONArray("automations").getJSONObject(0)
+                    .put("runs", new JSONArray().put(new JSONObject().put("id", "r1").put("status", "running")
+                            .put("status_title", "выполняется").put("created", 1796200000).put("reason", "")
+                            .put("result", ""))).toString();
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private void autoSection(String name) throws Exception {
+        tab("Задачи");
+        click(name);
+    }
+
+    private static View inDialog(String words) {
+        for (View view : all(ShadowDialog.getLatestDialog().getWindow().getDecorView())) {
+            if (view instanceof TextView && words.contentEquals(((TextView) view).getText())) {
+                return view;
+            }
+        }
+        throw new AssertionError("в окне нет «" + words + "»");
+    }
+
+    @Test
+    public void automationsListDetailsAndPause() throws Exception {
+        autoSection("Автоматизации");
+        assertEquals(1, count("GET /api/automations "));
+        assertTrue(shown("Новости ИИ"));
+        assertTrue(shown("Последний итог: Три новости об ИИ"));
+        shot(main, "automations");
+        touchTargets(main);
+        click("Новости ИИ");
+        assertEquals(1, count("GET /api/automations/a1"));
+        assertTrue("история запусков", in(ShadowDialog.getLatestDialog(), "выполняется"));
+        inDialog("Пауза").performClick();
+        settle();
+        assertEquals(1, count("POST /api/automations/a1/pause"));
+        click("Новости ИИ");
+        inDialog("Открыть ход в чате").performClick();
+        settle();
+        assertEquals("служебный чат открыт", "auto-a1", main.chatId());
+    }
+
+    @Test
+    public void automationIsCreatedOnlyAfterPreview() throws Exception {
+        autoSection("Автоматизации");
+        click("Новая автоматизация");
+        AlertDialog form = (AlertDialog) ShadowDialog.getLatestDialog();
+        for (View view : all(form.getWindow().getDecorView())) {
+            if (view instanceof EditText && "Собери главные новости об ИИ за неделю".contentEquals(
+                    ((EditText) view).getHint())) {
+                ((EditText) view).setText("Собери новости об ИИ");
+            }
+        }
+        form.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertTrue(last("POST /api/automations").contains("\"confirm\":false"));
+        assertTrue(last("POST /api/automations").contains("\"goal\":\"Собери новости об ИИ\""));
+        assertEquals("без подтверждения не создаётся", 0, countWith("POST /api/automations", "\"confirm\":true"));
+        AlertDialog preview = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(in(preview, "до 16 обращений к Gemini"));
+        preview.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        assertEquals(1, countWith("POST /api/automations", "\"confirm\":true"));
+        assertTrue(last("POST /api/automations").contains("\"request_id\""));
+    }
+
+    @Test
+    public void automationsOfflineShowStaleState() throws Exception {
+        autoSection("Автоматизации");
+        autoStatus = 500;
+        click("Напоминания");
+        click("Автоматизации");
+        assertTrue("последнее известное", shown("Новости ИИ"));
+        boolean stale = false;
+        for (View view : all(root())) {
+            stale |= view instanceof TextView && ((TextView) view).getText().toString().contains("могло устареть");
+        }
+        assertTrue(stale);
+    }
+
+    @Test
+    public void inboxActions() throws Exception {
+        autoSection("Уведомления");
+        assertTrue(shown("● «Новости ИИ»: нужно подтверждение"));
+        shot(main, "inbox");
+        click("Прочитать все");
+        assertEquals("POST /api/notifications/read-all {\"upto\":5}", last("POST /api/notifications/read-all"));
+        click("Приостановить");
+        assertEquals(1, count("POST /api/notifications/4/accept"));
+        click("Ответить");
+        assertEquals(1, count("POST /api/notifications/5/read"));
+        assertEquals("auto-a1", main.chatId());
+    }
+
+    @Test
+    public void systemNotificationsOnceNeutralAndCursor() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        android.app.NotificationManager manager = (android.app.NotificationManager)
+                context.getSystemService(Context.NOTIFICATION_SERVICE);
+        Inbox.fetch(context, prefs);
+        assertEquals("первый запуск: прежнее не показывается", 0, Shadows.shadowOf(manager).size());
+        assertEquals(5, prefs.getLong("notifSeen", 0));
+        prefs.edit().putLong("notifSeen", 3).apply();
+        Inbox.fetch(context, prefs);
+        assertEquals(2, Shadows.shadowOf(manager).size());
+        Inbox.fetch(context, prefs); // повторная доставка того же
+        assertEquals(2, Shadows.shadowOf(manager).size());
+        for (android.app.Notification shown : Shadows.shadowOf(manager).getAllNotifications()) {
+            String text = String.valueOf(shown.extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
+            assertFalse("без подробностей по умолчанию", text.contains("Новости") || text.contains("секрет"));
+            assertFalse("без ключа", shown.extras.toString().contains("test"));
+            assertEquals(android.app.Notification.VISIBILITY_PRIVATE, shown.visibility);
+        }
+        assertTrue(calls.toString().contains("GET /api/notifications?limit=20&after=3"));
+    }
+
+    @Test
+    public void notificationOpensInboxAndJobIsScheduled() throws Exception {
+        controller = Robolectric.buildActivity(MainActivity.class,
+                new Intent(RuntimeEnvironment.getApplication(), MainActivity.class).putExtra("open", "inbox")).setup();
+        main = controller.get();
+        settle();
+        assertTrue(shown("● «Новости ИИ»: нужно подтверждение"));
+        android.app.job.JobScheduler jobs = (android.app.job.JobScheduler) main.getSystemService(
+                Context.JOB_SCHEDULER_SERVICE);
+        assertEquals("фоновая проверка одна", 1, jobs.getAllPendingJobs().size());
+        assertTrue(jobs.getAllPendingJobs().get(0).isPeriodic());
+        assertTrue(jobs.getAllPendingJobs().get(0).getIntervalMillis() >= 15 * 60 * 1000L);
+    }
+
     // ---------- память ----------
 
     @Test
@@ -970,6 +1148,23 @@ public class ScreenTest {
             total += call.startsWith(start) ? 1 : 0;
         }
         return total;
+    }
+
+    private int countWith(String start, String part) {
+        int total = 0;
+        for (String call : calls) {
+            total += call.startsWith(start) && call.contains(part) ? 1 : 0;
+        }
+        return total;
+    }
+
+    private static boolean in(android.app.Dialog dialog, String words) {
+        for (View view : all(dialog.getWindow().getDecorView())) {
+            if (view instanceof TextView && ((TextView) view).getText().toString().contains(words)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String last(String start) {

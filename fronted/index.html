@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#C9D6F7">
 <title>J.a.r.v.i.s.</title>
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body data-state="idle" data-view="home">
 <nav id="menu" aria-label="Разделы">
@@ -22,6 +22,7 @@
     <h1 id="title">Главная</h1>
     <span class="online"><span class="dot"></span><span id="linkText">Подключаюсь…</span></span>
     <div class="tools">
+      <button class="chip" type="button" id="bellBtn" data-icon="bell" title="Уведомления" hidden><span class="wide">Уведомления</span><span id="bellCount"></span></button>
       <button class="chip" type="button" id="stopTts" data-icon="silence" title="Остановить озвучку на всех устройствах (Esc)"><span class="wide">Стоп озвучка</span></button>
       <button class="chip" type="button" id="settingsBtn" data-icon="gear" title="Настройки"><span class="wide">Настройки</span></button>
     </div>
@@ -75,7 +76,16 @@
     </footer>
   </section>
 
-  <section class="view" data-view="tasks"><div class="list" id="tasks"></div></section>
+  <section class="view" data-view="tasks">
+    <div class="bar" id="taskTabs" role="group" aria-label="Что показать">
+      <button type="button" class="chip" data-tab="reminders" aria-pressed="true">Напоминания</button>
+      <button type="button" class="chip" data-tab="automations" aria-pressed="false">Автоматизации</button>
+      <button type="button" class="chip" data-tab="inbox" aria-pressed="false">Уведомления</button>
+    </div>
+    <div class="list" id="tasks"></div>
+    <div class="list" id="autoList" hidden></div>
+    <div class="list" id="inbox" hidden></div>
+  </section>
 
   <section class="view" data-view="memory">
     <div class="bar" id="memoryBar">
@@ -112,6 +122,7 @@
 </div>
 <div id="toast" role="alert" hidden></div>
 
+<dialog id="autoDlg"><form id="autoForm" method="dialog"></form></dialog>
 <dialog id="dlg">
   <form id="form">
     <h2>Настройки</h2>
@@ -134,13 +145,14 @@
   </form>
 </dialog>
 <script src="emblem.js?v=10"></script>
-<script src="icons.js?v=10"></script>
+<script src="icons.js?v=11"></script>
 <script src="markup.js?v=10"></script>
 <script src="vad.js?v=10"></script>
 <script src="voice.js?v=10"></script>
 <script src="files.js?v=10"></script>
 <script src="memory.js?v=10"></script>
 <script src="jobs.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="auto.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

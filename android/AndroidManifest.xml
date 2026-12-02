@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.jarvis.remote" android:versionCode="10" android:versionName="3.2">
+    package="app.jarvis.remote" android:versionCode="11" android:versionName="3.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -15,7 +15,7 @@
          HTTP без шифрования запрещён по умолчанию, нужен HTTPS (туннель). -->
     <application android:label="@string/app_name" android:icon="@drawable/icon"
         android:allowBackup="false" android:theme="@style/App">
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize|stateHidden"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode">
             <intent-filter>
@@ -36,6 +36,9 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+        <!-- Фоновая проверка уведомлений автоматизаций: JobScheduler, раз в ~15 минут при сети (Inbox, SyncJob). -->
+        <service android:name=".SyncJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".Reminders" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

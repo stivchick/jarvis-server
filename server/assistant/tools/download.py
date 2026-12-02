@@ -4,6 +4,7 @@
 плюс первые байты и фактический размер. Каждое перенаправление сверяется с белым списком заново.
 Файл появляется в папке только целиком; всё недокачанное удаляется."""
 
+import contextvars
 import logging
 import os
 import re
@@ -219,7 +220,8 @@ class DownloadTool:
             if self._pool is None:
                 self._pool = ThreadPoolExecutor(MAX_AT_ONCE, thread_name_prefix="download")
             self._active += 1
-            future = self._pool.submit(self._fetch, *args)
+            # С контекстом: saved() знает чат загрузки (загрузка автоматизации не запускает автоматизации).
+            future = self._pool.submit(contextvars.copy_context().run, self._fetch, *args)
         future.add_done_callback(self._finished)
         return future
 

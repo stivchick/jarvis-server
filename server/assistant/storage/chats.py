@@ -14,6 +14,9 @@ MAX_CHATS = 10
 MAX_MESSAGES = 200
 MAX_FOUND = 60   # как MAX_FOUND_URLS в Trust.dump
 FOREIGN = "foreign"  # пометка в extra и роль в history(): результат по присланному чужому тексту
+# Служебный чат автоматизации (auto-<id>): ход и итоги её запусков. Не занимает места пользовательских чатов, не
+# вытесняет их и не показывается в их списке; открывается по id из карточки автоматизации.
+AUTO_CHAT = "auto-"
 
 
 class ChatStore:
@@ -51,8 +54,9 @@ class ChatStore:
         taken = set(busy)
         with self._db.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            rows = db.execute("SELECT id FROM chats WHERE trust = '{}' AND NOT EXISTS "
-                              "(SELECT 1 FROM messages WHERE chat_id = chats.id) ORDER BY updated DESC").fetchall()
+            rows = db.execute("SELECT id FROM chats WHERE trust = '{}' AND id NOT LIKE ? AND NOT EXISTS "
+                              "(SELECT 1 FROM messages WHERE chat_id = chats.id) ORDER BY updated DESC",
+                              (AUTO_CHAT + "%",)).fetchall()
             found = next((row["id"] for row in rows if row["id"] not in taken), "")
             if found:
                 db.execute("UPDATE chats SET updated = ? WHERE id = ?", (time.time(), found))
@@ -65,8 +69,10 @@ class ChatStore:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
                 db.execute("INSERT INTO chats VALUES (?, 'Новый чат', ?, '{}')", (chat_id, time.time()))
-                old = db.execute("SELECT id FROM chats WHERE id != ? ORDER BY updated DESC LIMIT -1 OFFSET ?",
-                                 (chat_id, MAX_CHATS - 1)).fetchall()
+                if chat_id.startswith(AUTO_CHAT):
+                    return chat_id  # служебный: пользовательские чаты не вытесняет
+                old = db.execute("SELECT id FROM chats WHERE id != ? AND id NOT LIKE ? ORDER BY updated DESC "
+                                 "LIMIT -1 OFFSET ?", (chat_id, AUTO_CHAT + "%", MAX_CHATS - 1)).fetchall()
                 for row in old:
                     self._delete(db, row["id"])
         return chat_id
@@ -74,7 +80,8 @@ class ChatStore:
     def all_chats(self) -> list[dict[str, Any]]:
         """В постоянном порядке не по активности, чтобы кнопки не прыгали на экране."""
         with self._db.connect() as db:
-            rows = db.execute("SELECT id, title, updated FROM chats ORDER BY rowid").fetchall()
+            rows = db.execute("SELECT id, title, updated FROM chats WHERE id NOT LIKE ? ORDER BY rowid",
+                              (AUTO_CHAT + "%",)).fetchall()
         return [dict(r) for r in rows]
 
     def latest(self) -> str:

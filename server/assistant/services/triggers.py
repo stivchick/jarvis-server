@@ -202,6 +202,14 @@ class Triggers:
             except queue.Full:
                 log.warning("Очередь голоса триггеров полна, остаётся уведомление")
 
+    def say(self, text: str) -> None:
+        """Короткая фраза голосом ПК без записи в уведомления триггеров (сигнал уведомления автоматизации). Пауза
+        «Джарвиса» и ожидание диктовки — те же, что у триггера."""
+        try:
+            self._queue.put_nowait((text, self._speaker.ticket()))
+        except queue.Full:
+            log.warning("Очередь голоса полна, фраза пропущена")
+
     def alerts(self) -> list[dict[str, Any]]:
         fresh = time.time() - ALERT_SECONDS
         with self._lock:

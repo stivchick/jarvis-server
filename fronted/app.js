@@ -76,6 +76,7 @@
     });
     if (view === 'files' && state) files.open();
     if (view === 'memory') memory.open();
+    if (view === 'tasks') auto.open();
     if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
   document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
@@ -206,6 +207,7 @@
       renderRights();
       renderHome();
       renderTasks();
+      auto.sync(data.proactive);
       renderShelf();
       if (document.body.dataset.view === 'files') files.refresh();
     } catch (e) {
@@ -380,7 +382,7 @@
   }
 
   function renderChats() {
-    $('chatTitle').textContent = state.chats.find((c) => c.id === chatId)?.title || 'Новый чат';
+    $('chatTitle').textContent = state.chats.find((c) => c.id === chatId)?.title || (chatId?.startsWith('auto-') ? 'Ход автоматизации' : 'Новый чат');
   }
 
   const occupied = () => S.busy || S.recorder?.state === 'recording';
@@ -720,6 +722,9 @@
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
   const memory = MemoryView({ api, explain, button, card, toast });
   const jobs = TaskCard({ api, button, explain, err, sync });
+  // Служебный чат автоматизации: в списке чатов его нет, но открыть его можно из карточки или уведомления.
+  const showChat = (id) => { if (occupied()) return; show('chat'); openChat(id); };
+  const auto = Automations({ api, button, explain, err, toast, openChat: showChat, store, show });
 
   // Настройки
   const dlg = $('dlg');

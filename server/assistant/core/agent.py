@@ -40,6 +40,7 @@ class TaskHooks(Protocol):
     id: str
     stop: str            # непусто — задача останавливается после текущего вызова (итог, вопрос, отмена, лимит)
     tool_timeout: float  # сколько ждать одно действие
+    automated: bool      # запуск автоматизации: свежей команды пользователя нет, изменения — только кнопкой
 
     async def check_model(self) -> str: ...                          # причина не звать модель или ""
     def counted(self, response: types.GenerateContentResponse) -> None: ...
@@ -195,7 +196,10 @@ class Agent:
                                                      if self._visible(t, task is not None)])],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        turn = _Turn(trust, chat, Command.of(contents), task)
+        # В запуске автоматизации свежих слов пользователя нет: сохранённая цель — согласие на цель, а не команда,
+        # поэтому Command пустой (всё, что требует названного пользователем, — по кнопке).
+        command = Command() if getattr(task, "automated", False) else Command.of(contents)
+        turn = _Turn(trust, chat, command, task)
         if log_to is not None:
             turn.log = log_to
         if shown is not None:
@@ -289,12 +293,16 @@ class Agent:
             if turn.calls > 1:  # после результатов инструментов задачу мог бы подсказать чужой текст
                 raise ToolError("Задачу заводят только первым действием в ответ на просьбу. Выполни просьбу сам.")
             args["request"] = turn.command.text  # цель задачи — слова пользователя, а не пересказ модели
+        if tool.takes_request:
+            args["request"] = turn.command.text  # слова пользователя, а не пересказ модели; на кнопке видны оба
         self.policy.check_permission(tool, args)
         if tool.check:
             tool.check(args)
         confirm = self.policy.needs_confirmation(tool, args, turn.trust, turn.command)
         if turn.task:
             confirm = turn.task.guard(tool, args) or confirm  # повтор сделанного — отказ, неизвестного — кнопка
+            if getattr(turn.task, "automated", False) and tool.changes:  # расписание не даёт права что-то менять
+                confirm = True
         if confirm:
             if tool.freeze and tool.freezes(args):
                 turn.trust.observe(tool)  # уточнение уже показывает модели чужой текст, даже если откажет

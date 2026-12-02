@@ -62,6 +62,7 @@ notepad .env
 .venv\Scripts\python test_features.py
 .venv\Scripts\python test_memory.py
 .venv\Scripts\python test_tasks.py
+.venv\Scripts\python test_proactive.py
 ```
 
 ## Структура папок
@@ -92,6 +93,7 @@ CLAUDE.md               правила проекта и безопасност�
 - [`server/README.md`](server/README.md) — возможности, доступ с телефона, `config.json`, защита, частые ошибки.
 - [`server/API_CONTRACT.md`](server/API_CONTRACT.md) — контракт API.
 - [`server/TASKS.md`](server/TASKS.md) — сложные задачи: план, шаги, кнопки, бюджет, перезапуск.
+- [`server/PROACTIVE.md`](server/PROACTIVE.md) — автоматизации, мониторинг, уведомления, фоновая доставка на телефон.
 - [`fronted/README.md`](fronted/README.md) — веб-клиент.
 - [`android/README.md`](android/README.md) — приложение для Android и сборка APK.
 

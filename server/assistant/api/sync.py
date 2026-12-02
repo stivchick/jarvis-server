@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from assistant.api.deps import Services
 from assistant.api.local import is_local
 from assistant.errors import ToolError
-from assistant.storage.chats import MAX_CHATS
+from assistant.storage.chats import AUTO_CHAT, MAX_CHATS
 from assistant.storage.permissions import TITLES
 from assistant.tools import hardware
 
@@ -42,7 +42,8 @@ async def health(services: Services):
 def state(request: Request, services: Services, chat: str = ""):
     """Всё, что нужно клиентам для синхронизации, одним запросом."""
     chats = services.chats.all_chats()
-    if chat not in [c["id"] for c in chats]:
+    # Служебный чат автоматизации в списке чатов не стоит, но открывается по id из её карточки.
+    if chat not in [c["id"] for c in chats] and not (chat.startswith(AUTO_CHAT) and services.chats.exists(chat)):
         chat = services.chats.latest()
     messages = services.chats.messages(chat)
     for message in messages:  # кнопки только для ещё действующих подтверждений и ссылок
@@ -66,6 +67,8 @@ def state(request: Request, services: Services, chat: str = ""):
         # Последние задачи этого чата: карточку клиент рисует из того же опроса, без отдельного.
         "tasks": [services.tasks.view(task) for task in services.tasks.store.tasks(chat, MAX_STATE_TASKS)]
         if services.tasks.enabled and chat else [],
+        # Автоматизации и уведомления — только счётчики; сами списки — /api/automations и /api/notifications.
+        "proactive": services.proactive.summary(),
     }
 
 

@@ -144,6 +144,50 @@ def _describe_task(args: Args) -> str:
     return "\n".join([f"Начать задачу «{args.get('title', '')}»:", *lines[:10]])
 
 
+# Слова, которыми пользователь управляет автоматизацией сам (пауза и «выключи все» — без кнопки только с ними).
+AUTOMATION_VERBS = ("пауз", "приостан", "останов", "выключ", "отключ", "стоп", "прекрат", "хватит", "запуст", "включ",
+                    "возобнов", "продолж", "удали", "убери", "pause", "stop", "disable", "run", "resume", "delete")
+
+
+def automation_tools(proactive: Any) -> list[Tool]:
+    """Автоматизации (core/proactive.py). Только в обычном ответе (mode chat): задача, в том числе запуск самой
+    автоматизации, новых автоматизаций не заводит. Создание — всегда кнопкой с полной конфигурацией; запуск, повторное
+    включение и удаление — тоже кнопкой; пауза и «выключить все» — только если пользователь сам это сказал."""
+    from assistant.core.schedule import EVENTS, EVERY
+    from assistant.tools.automations import DIGEST_PARTS, KINDS
+    from assistant.tools.monitor import MODES
+
+    texts = {"type": "array", "items": TEXT}
+    fields = {
+        "title": TEXT, "kind": choice(*KINDS), "goal": TEXT, "when": TEXT, "in_minutes": NUMBER,
+        "every": choice(*EVERY), "at": TEXT, "days": texts, "hours": NUMBER, "day": ID, "event": choice(*EVENTS),
+        "target": TEXT, "url": TEXT, "query": TEXT, "mode": choice(*MODES), "anchor": TEXT, "value": NUMBER,
+        "parts": {"type": "array", "items": choice(*DIGEST_PARTS)}, "city": TEXT, "until": TEXT, "only_changes": FLAG,
+    }
+    return [
+        Tool("create_automation", "Сохранить поручение на будущее: только если пользователь сам просит делать что-то "
+             "по расписанию, позже или при событии. kind: task — сложная работа Gemini (goal — что сделать, словами "
+             "пользователя), monitor — следить за страницей url (mode change, или below/above с value и anchor — "
+             "слова рядом с числом) или за новыми публикациями по query, digest — сводка parts без модели. Когда: "
+             "when (ГГГГ-ММ-ДДTЧЧ:ММ) или in_minutes — один раз; every daily/weekdays/weekends/days/weekly/monthly "
+             "с at (ЧЧ:ММ), days (mon…sun), day (число месяца) или every=interval с hours; event — по событию. "
+             "until — до какой даты. Простое напоминание — add_reminder, а не это",
+             proactive.create_tool, fields, ("kind",), confirm=always, check=proactive.check_create,
+             describe=proactive.describe_create, title="Включить автоматизацию", mode="chat", takes_request=True,
+             journal=("kind", "every", "event")),
+        Tool("list_automations", "Автоматизации пользователя: id, название, вид, статус, расписание, следующий запуск",
+             proactive.list_tool, private=True, safe=True, mode="chat"),
+        Tool("control_automation", "Управлять автоматизацией по automation_id из list_automations: pause, resume, "
+             "run (запустить сейчас), delete; all_off — выключить все автоматические запуски",
+             proactive.control_tool, {"automation_id": TEXT,
+                                      "action": choice("pause", "resume", "run", "delete", "all_off")}, ("action",),
+             verbs=AUTOMATION_VERBS, needs_order=True,
+             confirm=lambda args: args.get("action") in ("resume", "run", "delete"),
+             describe=proactive.describe_control, title="Автоматизация", mode="chat",
+             journal=("automation_id", "action")),
+    ]
+
+
 def trigger_tools(rules: triggers.TriggerTools) -> list[Tool]:
     """Триггер только говорит и показывает уведомление; создаётся всегда кнопкой, на которой видно всё правило."""
     return [

@@ -310,3 +310,55 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 ## Адрес в gist
 Файл `jarvis-server.json`: `{"url": "https://...", "updated": 1700000000, "signature": "..."}`,
 где `signature` — hex HMAC-SHA256 от строки `url\nupdated` с ключом `API_ACCESS_KEY`.
+
+## Автоматизации: `/api/automations` (server/PROACTIVE.md)
+Без `PROACTIVE=0`. Клиент шлёт только поля конфигурации — те же, что у инструмента модели `create_automation` — и
+выбор действия; статусы, бюджеты, согласие и ключи запусков решает сервер. Лишние поля — 400.
+
+Поля: `kind` (`task`|`monitor`|`digest`), `title`, `goal` (task); `source` (`page`|`search`), `url`, `query`, `mode`
+(`change`|`below`|`above`), `anchor`, `value`, `initial` (monitor); `parts` (`reminders`, `pc`, `weather`), `city`
+(digest); запуск — `when` (ГГГГ-ММ-ДДTЧЧ:ММ) или `in_minutes` (один раз), `every` (`daily`|`weekdays`|`weekends`|`days`|
+`weekly`|`monthly`|`interval`) с `at` (ЧЧ:ММ), `days` (`mon`…`sun`), `day`, `hours`, или `event` (`download`|`reminder`|
+`task`) с `target`; `until` (ГГГГ-ММ-ДД), `tz` (`local` или `UTC+03:00`), `misfire` (`grace`|`latest`|`skip`),
+`only_changes`.
+
+- `POST /api/automations` без `confirm` (или `false`) → `{"preview": {"title", "items": [{"name", "value"}],
+  "first_at"}}`, ничего не сохраняется. С `"confirm": true` → `{"automation": {...}, "created": true}`; повтор с тем же
+  `request_id` → та же автоматизация, `"created": false`. Ошибка проверки — 400 с `detail`.
+- `GET /api/automations` → `{"automations": [...], "enabled": true, "usage": {"model", "model_max", "tasks",
+  "tasks_max", "web", "web_max", "active_max"}}`.
+- `GET /api/automations/{id}` → автоматизация и `runs` (последние 10).
+  Автоматизация: `id, title, request, kind, kind_title, what, when, tz, status` (`active`|`paused`|`done`|`expired`|
+  `attention`), `status_title, reason, next_at, last_at, version, consent {by, at}, expires, only_changes, misfire,
+  chat_id` (служебный чат или пусто), `form` (поля для изменения), `last` и `running` (запуск: `id, status, status_title,
+  origin, planned, created, finished, task_id, reason, result, model, tokens`; у `running` ещё `task_status`,
+  `task_status_title`), у мониторинга — `monitor {checked, errors, error, retry_at, value}`.
+- `PATCH /api/automations/{id}` — те же поля и `version` (обязательно); без `confirm` — предпросмотр, с ним — новая
+  версия и новое согласие. Чужая версия — 409.
+- `DELETE /api/automations/{id}?version=N` → `{"ok": true}`: вместе с историей запусков и служебным чатом.
+- `POST /api/automations/{id}/pause` | `/resume` → `{"automation": ...}`; нельзя в этом состоянии — 409.
+- `POST /api/automations/{id}/run`, JSON `{"request_id": "..."}` → `{"run": ..., "automation": ...}`. Идёт прежний — 409;
+  повтор того же `request_id` — тот же запуск; исчерпан лимит — запуск `skipped` с `reason`.
+- `GET /api/automations/{id}/runs?before=&limit=` → `{"runs": [...]}` (новые первыми, `before` — время `created`).
+- `POST /api/automation-runs/{run_id}/cancel` → `{"run": ...}`: отменяет задачу запуска (начатое действие закончится).
+- Статусы запуска: `reserved`, `running`, `done`, `partial`, `nochange`, `failed`, `skipped`, `missed`, `cancelled`,
+  `interrupted`. Ход задачи запуска — `/api/tasks/{task_id}` и служебный чат: `GET /api/state?chat=auto-<id>` открывает
+  его, хотя в `chats` его нет.
+
+## Уведомления: `/api/notifications`
+- `GET /api/notifications?after=N&limit=50` → новые после курсора по возрастанию; `?before=N` — старые по убыванию; без
+  них — последние. Ответ: `{"items": [{"id", "category", "category_title", "at", "title", "text", "level", "automation_id",
+  "run_id", "task_id", "chat_id", "action", "read", "private"}], "unread", "latest", "categories", "quiet"}`.
+  `category`: `result`, `change`, `confirm`, `input`, `error`, `missed`, `suggestion`. `private` — в тексте может быть
+  чужое или личное: в системном уведомлении показывать нейтрально. `quiet` — сейчас тихие часы (по часам ПК).
+- `POST /api/notifications/{id}/read` → `{"ok": true, "unread", "latest"}`; нет такого — 404.
+- `POST /api/notifications/read-all`, JSON `{"upto": N}` (необязательно) → `{"ok": true, "changed", "unread", "latest"}`.
+- `POST /api/notifications/{id}/accept` | `/dismiss` — для предложений (`action`): принять можно только паузу.
+
+## Общий режим: `/api/proactive`
+- `GET /api/proactive` → `{"available", "settings": {"enabled", "quiet_from", "quiet_to", "sound" (`off`|`beep`|`voice`),
+  "suggestions", "muted": [категории]}, "usage", "categories"}`.
+- `PATCH /api/proactive` — любые из этих полей → `{"settings", "usage"}`. Включить автоматизации снова может только
+  пользователь (у модели — только выключить).
+- В `/api/state` поле `proactive`: `{"available", "enabled", "quiet", "active", "attention", "unread", "latest", "next_at",
+  "waiting"}` — только счётчики. Прежние клиенты его не читают.

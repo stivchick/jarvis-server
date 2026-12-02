@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
+from typing import Any
 
 from assistant.services.speech import alert
 from assistant.services.triggers import Triggers
@@ -12,12 +14,15 @@ log = logging.getLogger(__name__)
 PERIOD_SECONDS = 5
 
 
-async def run(reminders: ReminderStore) -> None:
+async def run(reminders: ReminderStore, on_due: Callable[[dict[str, Any]], None] | None = None) -> None:
+    """on_due — для автоматизаций «когда наступит напоминание» (core/proactive.py)."""
     while True:
         try:
             for item in await asyncio.to_thread(reminders.take_new_due):
                 log.info("Наступило напоминание №%s", item["id"])
                 alert()
+                if on_due:
+                    await asyncio.to_thread(on_due, item)
         except Exception:
             log.exception("Ошибка планировщика напоминаний")
         await asyncio.sleep(PERIOD_SECONDS)

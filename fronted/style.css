@@ -288,3 +288,24 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--ink)}
 @media (max-width:420px){#offline{flex-direction:column;align-items:stretch}}
 @media (max-height:620px){#voiceOrb{margin:20px 0 14px}#voiceTop{padding-top:14px}header{margin-top:14px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Автоматизации и уведомления */
+#taskTabs{flex:none;width:100%;max-width:980px;margin:0 auto 10px;padding:0 var(--side)}
+#bellCount:not(:empty){min-width:20px;padding:0 6px;border-radius:999px;background:var(--danger);color:#fff;font-size:12px;line-height:20px;text-align:center}
+.auto .bar,.notice .bar{margin-top:10px;flex-wrap:wrap;gap:8px}
+.auto[data-status=paused],.auto[data-status=done],.auto[data-status=expired]{opacity:.75}
+.auto[data-status=attention] .taskcard-status{color:var(--danger-text)}
+.auto-details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft)}
+.auto-details dl,.preview{display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:8px 0}
+.auto-details dt,.preview dt{color:var(--muted);font-weight:600}
+.auto-runs{margin:6px 0 0 18px;display:flex;flex-direction:column;gap:6px}
+.auto-runs .when{font-weight:600}
+.notice.unread{border-width:2px}
+.notice.unread .taskcard-head b::before{content:"● ";color:var(--danger)}
+.notice-text{white-space:pre-wrap;margin-top:6px}
+.card.warn{background:var(--ask)}
+#autoDlg{max-width:560px;width:calc(100% - 32px)}
+#autoForm label{display:block;margin-top:8px}
+#autoForm label.inline{display:inline-flex;margin-right:10px}
+#autoForm input:not([type=checkbox]),#autoForm select,#autoForm textarea{display:block;width:100%;margin-top:4px}
+#autoPreview{margin-top:12px}

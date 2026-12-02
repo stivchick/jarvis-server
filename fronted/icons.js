@@ -18,6 +18,7 @@ const Icons = (() => {
     back: '<path d="m15 18-6-6 6-6"/>',
     refresh: '<path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.5 2.5"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
     trash: '<path d="M4 6.5h16M9 6.5l.5-3h5l.5 3m-9 0 1 14h10l1-14m-8 4 .3 6m3.7-6-.3 6"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>',
     silence: '<path d="M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6"/>',

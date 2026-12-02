@@ -52,6 +52,36 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, "
     "at REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS task_events_task ON task_events (task_id, id)",
+    # Автоматизации (server/PROACTIVE.md): request — слова пользователя, spec — что делать, trigger — когда (JSON),
+    # consent — версия и способ согласия. next_at — следующий срок (Unix time); у повторяющихся считается по календарю.
+    "CREATE TABLE IF NOT EXISTS automations (id TEXT PRIMARY KEY, title TEXT NOT NULL, request TEXT NOT NULL, "
+    "kind TEXT NOT NULL, spec TEXT NOT NULL, trigger TEXT NOT NULL, tz TEXT NOT NULL, misfire TEXT NOT NULL, "
+    "grace INTEGER NOT NULL, only_changes INTEGER NOT NULL, expires REAL NOT NULL, status TEXT NOT NULL, "
+    "version INTEGER NOT NULL, consent TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, next_at REAL, "
+    "last_at REAL NOT NULL DEFAULT 0, last_run TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', "
+    "client_key TEXT UNIQUE)",
+    "CREATE INDEX IF NOT EXISTS automations_due ON automations (status, next_at)",
+    # Один запуск: fire_key — ключ срабатывания (версия и срок, событие или ручной запуск); повтор того же отсекается.
+    # task_id — сложная задача этого запуска (её id совпадает с id запуска: связь восстановима после сбоя).
+    "CREATE TABLE IF NOT EXISTS automation_runs (id TEXT PRIMARY KEY, automation_id TEXT NOT NULL, "
+    "version INTEGER NOT NULL, fire_key TEXT NOT NULL, origin TEXT NOT NULL, planned REAL NOT NULL, "
+    "created REAL NOT NULL, status TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', "
+    "result TEXT NOT NULL DEFAULT '', digest TEXT NOT NULL DEFAULT '', model INTEGER NOT NULL DEFAULT 0, "
+    "tokens INTEGER NOT NULL DEFAULT 0, finished REAL NOT NULL DEFAULT 0, event TEXT NOT NULL DEFAULT '{}', "
+    "UNIQUE (automation_id, fire_key))",
+    "CREATE INDEX IF NOT EXISTS automation_runs_status ON automation_runs (status, automation_id)",
+    # Состояние наблюдаемого источника: последнее значение, отпечаток, ошибки подряд, когда проверять снова.
+    "CREATE TABLE IF NOT EXISTS monitor_state (automation_id TEXT PRIMARY KEY, version INTEGER NOT NULL, "
+    "checked REAL NOT NULL, errors INTEGER NOT NULL, retry_at REAL NOT NULL, data TEXT NOT NULL)",
+    # Уведомления для ПК и телефона: key отсекает повторы одного события, id — курсор для клиентов.
+    "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, "
+    "category TEXT NOT NULL, at REAL NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, level TEXT NOT NULL, "
+    "automation_id TEXT NOT NULL, run_id TEXT NOT NULL, task_id TEXT NOT NULL, chat_id TEXT NOT NULL, "
+    "action TEXT NOT NULL, read INTEGER NOT NULL, private INTEGER NOT NULL)",
+    # Суточный расход автоматизаций (обращения к Gemini, новые задачи, проверки сайтов) и настройки проактивности.
+    "CREATE TABLE IF NOT EXISTS proactive_usage (day TEXT NOT NULL, kind TEXT NOT NULL, used INTEGER NOT NULL, "
+    "PRIMARY KEY (day, kind))",
+    "CREATE TABLE IF NOT EXISTS proactive_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

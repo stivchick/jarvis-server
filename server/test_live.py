@@ -272,7 +272,7 @@ class ToolTests(Base):
     def test_cancelled_call_not_executed(self):
         session = live_module.LiveSession(LIVE, None, False)
         session._cancelled.add("c1")
-        session._tools.put_nowait([types.FunctionCall(id="c1", name="get_time", args={})])
+        session._tools.put_nowait((0, [types.FunctionCall(id="c1", name="get_time", args={})]))
         sent = []
 
         class Link:
@@ -290,6 +290,33 @@ class ToolTests(Base):
         asyncio.run(go())
         self.assertEqual(sent, [])
         self.assertEqual(LIVE.usage.today()["tool_calls"], 0)
+
+
+class ResumeTests(Base):
+    def test_go_away_resumes_with_handle_once_and_old_calls_not_answered(self):
+        ws, link = self.open()
+        self.assertIsNone(self.fake.configs[0][1].session_resumption.handle)
+        link.push(types.LiveServerMessage(session_resumption_update=types.LiveServerSessionResumptionUpdate(
+            new_handle="h1", resumable=True)))
+        link.push(types.LiveServerMessage(go_away=types.LiveServerGoAway(time_left="5s")))
+        link.push(None)  # Gemini закрыл соединение
+        self.until(ws, "state", state="reconnecting")
+        self.until(ws, "state", state="listening")
+        self.assertEqual(len(self.fake.links), 2)
+        self.assertEqual(self.fake.configs[1][1].session_resumption.handle, "h1")
+        self.assertEqual(self.fake.links[1].history, [])  # история второй раз не отправляется
+        ws.send_bytes(b"\x00\x01" * 800)
+        ws.send_json({"type": "end"})
+        self.until(ws, "closed")
+        self.assertTrue(self.fake.links[1].audio)
+
+    def test_close_without_go_away_ends_session(self):
+        ws, link = self.open()
+        link.push(types.LiveServerMessage(session_resumption_update=types.LiveServerSessionResumptionUpdate(
+            new_handle="h1", resumable=True)))
+        link.push(None)
+        self.assertIn("Gemini", self.until(ws, "closed")["reason"])
+        self.assertEqual(len(self.fake.links), 1)
 
 
 class LimitTests(Base):

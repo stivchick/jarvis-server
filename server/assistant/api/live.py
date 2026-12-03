@@ -8,13 +8,14 @@ import logging
 from typing import Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, Request, WebSocket
 from pydantic import BaseModel
 
 from assistant.api.deps import Services
 from assistant.api.local import LOCAL_NAMES, is_local
 from assistant.core.live import TEXT_MAX
 from assistant.errors import ApiError
+from assistant.services import screen as screen_service
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -35,8 +36,15 @@ def _live(services: Services):
 
 
 @router.get("/api/live/status")
-def live_status(services: Services):
-    return _live(services).status()
+def live_status(request: Request, services: Services):
+    status = _live(services).status()
+    status["monitors"] = 0
+    if is_local(request):  # число мониторов — только окну на самом ПК
+        try:
+            status["monitors"] = len(screen_service.monitors())
+        except Exception:
+            pass
+    return status
 
 
 @router.get("/api/live/settings")

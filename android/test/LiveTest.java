@@ -8,7 +8,8 @@ public final class LiveTest {
         check("ждёт кнопку", LiveActivity.look("waiting_confirmation") == Emblem.CONFIRM);
         check("ошибка", LiveActivity.look("error") == Emblem.ERROR);
         check("закрыто — сфера стоит", LiveActivity.look("closed") == Emblem.OFF);
-        check("неизвестное — как закрыто", LiveActivity.look("reconnecting") == Emblem.OFF);
+        check("неизвестное — как закрыто", LiveActivity.look("paused") == Emblem.OFF);
+        check("переподключение", LiveActivity.look("reconnecting") == Emblem.IDLE);
         check("надпись", LiveActivity.titleOf("waiting_confirmation").equals("Жду кнопку"));
         check("время", LiveActivity.clock(125).equals("2:05"));
         check("тишина", LiveActivity.loudness(new byte[3200], 3200) == 0f);

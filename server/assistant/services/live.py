@@ -81,8 +81,14 @@ class GeminiLive:
             yield _SdkLink(session)
 
 
+def history_flag(model: str) -> bool:
+    """По документации Live API: начальная история через send_client_content требует history_config только у
+    моделей 3.8 и 3.1; Gemini 4 Live принимает её и так, 2.5 — без флага."""
+    return "-3.8-" in model or "-3.1-" in model
+
+
 def build_config(system: str, voice: str, tools: list[types.FunctionDeclaration],
-                 with_history: bool) -> types.LiveConnectConfig:
+                 with_history: bool, model: str = "") -> types.LiveConnectConfig:
     config = types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
         system_instruction=system,
@@ -99,6 +105,6 @@ def build_config(system: str, voice: str, tools: list[types.FunctionDeclaration]
     if voice:
         config.speech_config = types.SpeechConfig(voice_config=types.VoiceConfig(
             prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice)))
-    if with_history:
+    if with_history and history_flag(model):
         config.history_config = types.HistoryConfig(initial_history_in_client_content=True)
     return config

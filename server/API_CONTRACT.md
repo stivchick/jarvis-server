@@ -441,12 +441,12 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 - `GET /api/live/status` → `{"available", "reason", "enabled", "model", "voice", "active", "state", "limits":
   {"session_minutes", "daily_minutes", "idle_seconds"}, "today": {usage}, "daily_left_seconds", "audio":
   {"input_rate": 16000, "output_rate": 24000, "format": "pcm16le-mono"}, "permissions": {"live_audio",
-  "live_camera", "live_screen"}}`.
+  "live_camera", "live_screen"}, "monitors"}` (`monitors` — число мониторов, только окну на самом ПК, иначе 0).
 - `GET /api/live/settings` → `{"enabled", "model", "voice", "max_session_minutes", "max_daily_minutes",
   "idle_timeout_seconds"}`; `PATCH` — `{"model"?, "voice"?, "max_session_minutes"?, "max_daily_minutes"?}` (минуты не
   выше `.env`; неверное имя — 400).
 - `GET /api/live/usage` → `{"today": {"sessions", "connect_seconds", "audio_in_ms", "audio_out_ms", "frames",
-  "prompt_tokens", "response_tokens", "total_tokens", "errors", "tool_calls"}, "days": [...], "daily_left_seconds",
+  "prompt_tokens", "response_tokens", "total_tokens", "errors", "tool_calls", "resumes"}, "days": [...], "daily_left_seconds",
   "note"}`.
 - `POST /api/live/ticket` → `{"ticket", "expires_in": 30}`; 400 с причиной, если Live недоступен (выключен, нет модели,
   нет права `live_audio`, исчерпан дневной лимит).

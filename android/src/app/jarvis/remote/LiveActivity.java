@@ -65,7 +65,7 @@ public final class LiveActivity extends Activity {
             case "speaking": return Emblem.SPEAKING;
             case "waiting_confirmation": return Emblem.CONFIRM;
             case "error": return Emblem.ERROR;
-            case "connecting": return Emblem.IDLE;
+            case "connecting": case "reconnecting": return Emblem.IDLE;
             default: return Emblem.OFF;
         }
     }
@@ -73,6 +73,7 @@ public final class LiveActivity extends Activity {
     static String titleOf(String state) {
         switch (state) {
             case "connecting": return "Подключаюсь";
+            case "reconnecting": return "Переподключаюсь";
             case "listening": case "interrupted": return "Слушаю";
             case "processing": return "Думаю";
             case "speaking": return "Говорю";

@@ -3,9 +3,10 @@
 const Live = (app) => {
   const $ = (id) => document.getElementById(id);
   const LOOK = { connecting: 'wait', listening: 'listening', processing: 'thinking', speaking: 'speaking',
-    interrupted: 'listening', waiting_confirmation: 'confirm', closed: 'off', error: 'error' };
+    interrupted: 'listening', waiting_confirmation: 'confirm', reconnecting: 'wait', closed: 'off', error: 'error' };
   const TITLE = { connecting: 'Подключаюсь', listening: 'Слушаю', processing: 'Думаю', speaking: 'Говорю',
-    interrupted: 'Слушаю', waiting_confirmation: 'Жду кнопку', closed: 'Завершено', error: 'Ошибка' };
+    interrupted: 'Слушаю', waiting_confirmation: 'Жду кнопку', reconnecting: 'Переподключаюсь', closed: 'Завершено',
+    error: 'Ошибка' };
   const HINT = { listening: 'Говорите. Можно перебивать.', speaking: 'Заговорите, чтобы перебить.',
     waiting_confirmation: 'Нажмите кнопку. Голосом подтвердить нельзя.' };
   const BATCH = 5;            // кадров по 20 мс в одном сообщении: 100 мс звука
@@ -13,7 +14,7 @@ const Live = (app) => {
   const L = { ws: null, stream: null, mic: null, out: null, playAt: 0, sources: new Set(), muted: false,
     screen: false, level: 0, pending: [], open: false, pause: null, state: 'closed' };
 
-  Emblem.follow(Emblem.make($('liveIcon')), $('live'), 'data-live', (v) => LOOK[v] || 'idle', () => L.level);
+  JarvisOrb.follow(JarvisOrb.make($('liveIcon')), $('live'), 'data-live', (v) => LOOK[v] || 'idle', () => L.level);
 
   function show(state, hint) {
     L.state = state;
@@ -45,6 +46,10 @@ const Live = (app) => {
     try {
       const status = await (await app.api('/api/live/status')).json();
       if (!status.available) return fallback(status.reason);
+      const count = app.isLocal() ? status.monitors || 0 : 0;
+      $('liveMonitor').replaceChildren(...Array.from({ length: count }, (_, i) =>
+        Object.assign(document.createElement('option'), { value: i + 1, textContent: 'Монитор ' + (i + 1) })));
+      $('liveMonitor').hidden = count < 2;
       ticket = (await (await app.api('/api/live/ticket', { method: 'POST' })).json()).ticket;
     } catch (e) {
       return fallback(e?.status === 404 ? 'Сервер не поддерживает Live: обновите его.' : app.explain(e));
@@ -189,7 +194,7 @@ const Live = (app) => {
   $('liveScreen').onclick = () => {
     if (!L.screen && !window.confirm('Кадры выбранного экрана (не чаще раза в секунду) будут передаваться в Gemini, '
       + 'пока показ включён. Включить?')) return;
-    send({ type: 'video', source: L.screen ? 'off' : 'screen', monitor: 1 });
+    send({ type: 'video', source: L.screen ? 'off' : 'screen', monitor: Number($('liveMonitor').value) || 1 });
   };
   $('liveImage').onclick = () => $('liveFile').click();
   $('liveFile').onchange = async (e) => {

@@ -3,66 +3,47 @@ package app.jarvis.remote;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Typeface;
+import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
-/** Малая эмблема с буквой J: аватар в чате. Сетка 240×240, как в SVG. */
+/** Малая сфера без движения: аватар в чате. Сетка 48×48, как знак в окне на ПК (emblem.js, mark). */
 final class Badge extends Drawable {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path path = new Path();
-    private final Typeface face;
+    private final RectF oval = new RectF(3, 17.5f, 45, 30.5f);
+    private final RadialGradient core = new RadialGradient(18.6f, 17.4f, 19.6f,
+            new int[] {0xFFC9F4FF, Palette.ACCENT, 0xFF071533}, new float[] {0, 0.4f, 1}, Shader.TileMode.CLAMP);
 
     Badge(Context context) {
-        face = Fonts.tektur(context, 700);
     }
 
     @Override
     public void draw(Canvas c) {
         Rect box = getBounds();
-        float scale = Math.min(box.width(), box.height()) / 240f;
+        float scale = Math.min(box.width(), box.height()) / 48f;
         c.save();
-        c.translate(box.exactCenterX() - 120 * scale, box.exactCenterY() - 120 * scale);
+        c.translate(box.exactCenterX() - 24 * scale, box.exactCenterY() - 24 * scale);
         c.scale(scale, scale);
-        disc(c, 120, Palette.INK);
-        arc(c, 98, 0, 359.99f, Palette.EMBLEM_LIGHT, 204, 12, new DashPathEffect(new float[] {2, 8}, 0));
-        arc(c, 74, 0, 359.99f, Palette.EMBLEM_MID, 255, 26, new DashPathEffect(new float[] {40, 6}, 0));
-        paint.setStrokeCap(Paint.Cap.ROUND);
-        arc(c, 88, 150, 45.6f, Palette.EMBLEM_AMBER, 255, 7, null);
-        paint.setStrokeCap(Paint.Cap.BUTT);
-        disc(c, 50, Palette.EMBLEM_CORE);
-        arc(c, 50, 0, 359.99f, Palette.EMBLEM, 255, 5, null);
+        paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFFFFFFFF);
-        paint.setTypeface(face);
-        paint.setTextSize(60);
-        paint.setTextAlign(Paint.Align.CENTER);
-        c.drawText("J", 120, 142, paint);
-        c.restore();
-    }
-
-    private void disc(Canvas c, float radius, int color) {
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(color);
-        c.drawCircle(120, 120, radius, paint);
-    }
-
-    private void arc(Canvas c, float r, float start, float sweep, int color, int alpha, float width,
-                     DashPathEffect dash) {
+        paint.setColor(Palette.ACCENT);
+        paint.setAlpha(41);
+        c.drawCircle(24, 24, 22, paint);
+        paint.setAlpha(255);
+        paint.setShader(core);
+        c.drawCircle(24, 24, 14, paint);
+        paint.setShader(null);
         paint.setStyle(Paint.Style.STROKE);
-        paint.setColor(color);
-        paint.setAlpha(alpha);
-        paint.setStrokeWidth(width);
-        paint.setPathEffect(dash);
-        path.rewind();
-        path.addArc(new RectF(120 - r, 120 - r, 120 + r, 120 + r), start, sweep);
-        c.drawPath(path, paint);
-        paint.setPathEffect(null);
+        paint.setStrokeWidth(1.4f);
+        paint.setColor(Palette.CYAN);
+        paint.setAlpha(191);
+        c.rotate(-24, 24, 24);
+        c.drawOval(oval, paint);
+        c.restore();
     }
 
     @Override

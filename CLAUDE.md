@@ -8,7 +8,7 @@
 - Тесты: `test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py`, `test_proactive.py` — **отдельными
   процессами**, квоту и данные не трогают. `smoke_tasks.py`, `smoke_proactive.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
-  `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `android/DESIGN.md`, цвета только в `Palette`.
+  `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
 ## Структура `server/`
 ```
 main.py, app.pyw     тонкие входы: сервер и окно; всё остальное — в assistant/:

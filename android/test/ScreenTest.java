@@ -802,15 +802,23 @@ public class ScreenTest {
         Activity host = Robolectric.buildActivity(Activity.class).setup().get();
         Emblem emblem = new Emblem(host);
         emblem.layout(0, 0, 600, 600);
+        int[] middle = new int[Emblem.ERROR + 1];
         for (int i = Emblem.IDLE; i <= Emblem.ERROR; i++) {
             emblem.setState(i);
             emblem.setLoudness(1);
             Bitmap bitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888);
             emblem.draw(new Canvas(bitmap));
-            assertEquals("середина эмблемы, состояние " + i, 0xFF, bitmap.getPixel(300, 340) >>> 24);
+            middle[i] = bitmap.getPixel(300, 340);
+            assertEquals("середина сферы непрозрачна, состояние " + i, 0xFF, middle[i] >>> 24);
         }
+        // Состояние видно по цвету ядра: ожидание синее, подтверждение янтарное, ошибка красная.
+        assertTrue("ожидание синее", (middle[Emblem.IDLE] & 0xFF) > ((middle[Emblem.IDLE] >> 16) & 0xFF));
+        assertTrue("подтверждение янтарное", ((middle[Emblem.CONFIRM] >> 16) & 0xFF) > (middle[Emblem.CONFIRM] & 0xFF));
+        assertTrue("ошибка красная", ((middle[Emblem.ERROR] >> 16) & 0xFF) > (middle[Emblem.ERROR] & 0xFF));
         assertFalse("анимация выключена в телефоне", Emblem.moving(Emblem.LISTENING, false));
-        assertFalse("на главной эмблема стоит", Emblem.moving(Emblem.IDLE, true));
+        assertFalse("анимация выключена в телефоне: и в ожидании", Emblem.moving(Emblem.IDLE, false));
+        assertFalse("без связи и с выключенным микрофоном сфера стоит", Emblem.moving(Emblem.OFF, true));
+        assertTrue("в ожидании сфера медленно дышит", Emblem.moving(Emblem.IDLE, true));
         assertTrue(Emblem.moving(Emblem.LISTENING, true));
     }
 

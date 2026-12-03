@@ -166,7 +166,7 @@ public class VoiceActivity extends Activity {
         badge.setMinimumHeight(dp(32));
         badge.setPadding(dp(12), 0, dp(12), 0);
         titleDot = new View(this);
-        titleDot.setBackground(Ui.oval(Palette.INK));
+        titleDot.setBackground(Ui.oval(Palette.ACCENT));
         badge.addView(titleDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         title = Ui.text(this, "", 14, Palette.TEXT, true);
         title.setTypeface(Fonts.plex(this, 700));
@@ -176,7 +176,7 @@ public class VoiceActivity extends Activity {
         badge.addView(title);
         head.addView(badge, new LinearLayout.LayoutParams(-2, -2));
         root.addView(head);
-        root.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        root.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
 
         LinearLayout words = Ui.column(this);
         words.setOnClickListener(touch);
@@ -294,9 +294,13 @@ public class VoiceActivity extends Activity {
             title.setText(head);
         }
         hint.setText(note);
-        badge.setBackground(Ui.rounded(this, state == Emblem.LISTENING ? Palette.LIME
-                : state == Emblem.ERROR ? Palette.ERROR_BUBBLE
-                : state == Emblem.CONFIRM ? Palette.CONFIRM_BUBBLE : Palette.GLASS, Ui.RADIUS));
+        int tone = state == Emblem.LISTENING ? Palette.CYAN : state == Emblem.ERROR ? Palette.DANGER
+                : state == Emblem.CONFIRM ? Palette.WARNING : state == Emblem.THINKING ? Palette.ORB_THINKING_2
+                : state == Emblem.OFF ? Palette.OFFLINE : Palette.ACCENT;
+        titleDot.setBackground(Ui.oval(tone));
+        badge.setBackground(Ui.outlined(this, state == Emblem.ERROR ? Palette.ERROR_BUBBLE
+                : state == Emblem.CONFIRM ? Palette.CONFIRM_BUBBLE : Palette.GLASS, state == Emblem.IDLE ? Palette.LINE
+                : (tone & 0xFFFFFF) | 0x80000000, 1));
         blink(Emblem.moving(state, Ui.animated(this)) && state == Emblem.LISTENING);
         String label = doneLabel(state);
         doneButton.setText(label.isEmpty() ? "Готово" : label);

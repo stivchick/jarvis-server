@@ -3,22 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#C9D6F7">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#060B14">
 <title>J.a.r.v.i.s.</title>
-<link rel="stylesheet" href="style.css?v=11">
+<script>try { if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}</script>
+<link rel="stylesheet" href="style.css?v=20">
 </head>
-<body data-state="idle" data-view="home">
+<body data-state="idle" data-view="home" data-orb="idle">
 <nav id="menu" aria-label="Разделы">
-  <div class="brand">J.a.r.v.i.s.</div>
-  <button type="button" data-view="home" data-icon="home"><span>Главная</span></button>
-  <button type="button" data-view="files" data-icon="folder"><span>Файлы</span></button>
-  <button type="button" data-view="chat" data-icon="chat"><span>Чат</span></button>
-  <button type="button" data-view="tasks" data-icon="tasks"><span>Задачи</span></button>
-  <button type="button" data-view="memory" data-icon="bookmark"><span>Память</span></button>
+  <div class="brand" title="J.a.r.v.i.s."><span class="brand-word">J.a.r.v.i.s.</span></div>
+  <button type="button" data-view="home" data-icon="home" title="Главная"><span>Главная</span></button>
+  <button type="button" data-view="chat" data-icon="chat" title="Чат"><span>Чат</span></button>
+  <button type="button" data-view="tasks" data-tab="reminders" data-icon="tasks" title="Задачи и напоминания"><span>Задачи</span></button>
+  <button type="button" class="rail-only" data-view="tasks" data-tab="automations" data-icon="bolt" title="Автоматизации"><span>Автоматизации</span></button>
+  <button type="button" class="rail-only" data-view="tasks" data-tab="inbox" data-icon="bell" title="Уведомления"><span>Уведомления</span><i class="count" id="railCount"></i></button>
+  <button type="button" data-view="memory" data-icon="bookmark" title="Память"><span>Память</span></button>
+  <button type="button" data-view="files" data-icon="folder" title="Файлы"><span>Файлы</span></button>
+  <div class="rail-foot rail-only">
+    <button type="button" id="railSettings" data-icon="gear" title="Настройки"><span>Настройки</span></button>
+    <span class="rail-link" id="railLink" role="img" aria-label="Связь с компьютером"><span class="dot"></span></span>
+  </div>
 </nav>
+<aside id="side" aria-label="Чаты">
+  <div class="side-top">
+    <button type="button" class="btn primary" id="newChat" data-icon="plus">Новый чат</button>
+    <button type="button" class="chip" id="sideHide" data-icon="panel" aria-label="Свернуть панель чатов" title="Свернуть панель"></button>
+  </div>
+  <label class="find" data-icon="search"><input type="text" id="chatFind" maxlength="100" placeholder="Найти чат по названию" aria-label="Найти чат по названию" autocomplete="off"></label>
+  <p class="side-note" id="chatLimit" hidden></p>
+  <div id="chatList" role="list" aria-label="Чаты"></div>
+</aside>
 <div id="page">
   <header>
+    <button class="chip" type="button" id="sideShow" data-icon="panel" aria-label="Показать панель чатов" title="Показать панель чатов"></button>
     <h1 id="title">Главная</h1>
     <span class="online"><span class="dot"></span><span id="linkText">Подключаюсь…</span></span>
     <div class="tools">
@@ -33,11 +50,15 @@
   </section>
 
   <section class="view" data-view="home">
-    <div class="talk">
-      <button type="button" id="talk" aria-label="Говорить с Jarvis"></button>
+    <div class="hero">
+      <button type="button" id="talk" aria-label="Говорить с Jarvis" title="Нажмите, чтобы говорить"></button>
+      <h2 class="greet">Чем могу помочь?</h2>
+      <p class="muted sub">Нажмите на сферу, чтобы говорить, или выберите действие.</p>
       <p class="muted" id="jarvis"></p>
     </div>
+    <div class="quick" id="quick" aria-label="Быстрые действия"></div>
     <div class="card" id="metrics">
+      <div class="metrics-head"><h2>Компьютер</h2><span class="muted">нагрузка сейчас</span></div>
       <div class="metric" data-icon="cpu"><span>Процессор</span><b id="cpu">—</b><progress id="cpuBar" max="100" value="0" aria-label="Процессор"></progress></div>
       <div class="metric" data-icon="memory"><span>Память</span><b id="ram">—</b><progress id="ramBar" max="100" value="0" aria-label="Память"></progress></div>
       <div class="metric" data-icon="disk"><span>Диск</span><b id="disk">—</b><progress id="diskBar" max="100" value="0" aria-label="Диск"></progress></div>
@@ -64,15 +85,18 @@
   </section>
 
   <section class="view" data-view="chat">
-    <div class="bar"><button class="chip" type="button" id="clock" data-icon="clock" title="Новый чат и прежние чаты" aria-label="Новый чат и прежние чаты"></button><span id="chatTitle">Новый чат</span><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
+    <div class="bar"><button class="chip" type="button" id="clock" data-icon="plus" title="Новый чат и прежние чаты" aria-label="Новый чат и прежние чаты"></button><span id="chatTitle">Новый чат</span><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
     <main id="feed" aria-live="polite"></main>
     <footer>
-      <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
       <div class="composer">
-        <textarea id="text" rows="1" maxlength="4000" placeholder="Напишите Jarvis" aria-label="Сообщение" enterkeyhint="send"></textarea>
-        <button class="mic" type="button" id="rec" aria-label="Начать запись"><span class="m" data-icon="mic"></span><span class="stop" data-icon="stop"></span></button>
-        <button class="btn primary" type="button" id="sendBtn" data-icon="send" aria-label="Отправить"><span class="wide">Отправить</span></button>
+        <textarea id="text" rows="1" maxlength="4000" placeholder="Напишите Jarvis…" aria-label="Сообщение. Enter — отправить, Shift+Enter — новая строка" enterkeyhint="send"></textarea>
+        <div class="composer-row">
+          <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
+          <button class="mic" type="button" id="rec" aria-label="Начать запись" title="Записать голосом"><span class="m" data-icon="mic"></span><span class="stop" data-icon="stop"></span></button>
+          <button class="btn primary send" type="button" id="sendBtn" data-icon="send" aria-label="Отправить" title="Отправить (Enter)"></button>
+        </div>
       </div>
+      <p class="fine">Enter — отправить, Shift+Enter — новая строка. Опасные действия Jarvis делает только после кнопки «Разрешить».</p>
     </footer>
   </section>
 
@@ -132,6 +156,8 @@
     <label for="key">API Key</label>
     <input id="key" type="password" autocomplete="off" placeholder="Значение API_ACCESS_KEY">
     <p class="hint"><label class="inline"><input type="checkbox" id="showKey"> Показать ключ</label></p>
+    <h2>Вид</h2>
+    <label class="inline"><input type="checkbox" id="lightTheme"> Светлая тема (только в этом браузере)</label>
     <h2>Разговор</h2>
     <label class="inline"><input type="checkbox" id="barge"> Прерывание: замолкать, если заговорили во время ответа</label>
     <h2>Разрешения на ПК</h2>
@@ -144,15 +170,15 @@
     </div>
   </form>
 </dialog>
-<script src="emblem.js?v=10"></script>
-<script src="icons.js?v=11"></script>
-<script src="markup.js?v=10"></script>
+<script src="emblem.js?v=20"></script>
+<script src="icons.js?v=20"></script>
+<script src="markup.js?v=20"></script>
 <script src="vad.js?v=10"></script>
-<script src="voice.js?v=10"></script>
-<script src="files.js?v=10"></script>
-<script src="memory.js?v=10"></script>
-<script src="jobs.js?v=10"></script>
-<script src="auto.js?v=11"></script>
-<script src="app.js?v=11"></script>
+<script src="voice.js?v=20"></script>
+<script src="files.js?v=20"></script>
+<script src="memory.js?v=20"></script>
+<script src="jobs.js?v=20"></script>
+<script src="auto.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>

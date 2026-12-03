@@ -3,7 +3,7 @@ package app.jarvis.remote;
 import java.util.Arrays;
 import java.util.TimeZone;
 
-/** Проверка правил дизайна без Android: даты, проценты, карточка нагрузки, фон, «Готово». Запуск — test/run.sh. */
+/** Проверка правил дизайна без Android: даты, проценты, карточка нагрузки, фон, сфера, «Готово». Запуск — test/run.sh. */
 public final class DesignTest {
     public static void main(String[] args) {
         TimeZone zone = TimeZone.getTimeZone("UTC");
@@ -30,8 +30,10 @@ public final class DesignTest {
 
         check("полоса", Gauge.part(-1) + " " + Gauge.part(0) + " " + Gauge.part(26) + " " + Gauge.part(250) + " "
                 + Gauge.part(Double.NaN), "0.0 0.0 0.26 1.0 0.0");
-        check("фон в узком окне", Arrays.toString(Backdrop.cover(415, 739, 415, 1478)), "[103, 0, 311, 739]");
-        check("фон в широком окне", Arrays.toString(Backdrop.cover(415, 739, 830, 739)), "[0, 184, 415, 554]");
+        check("свечение фона на телефоне", Arrays.toString(Backdrop.glow(400, 800)), "[248, -48, 418]");
+        check("свечение фона на планшете", Arrays.toString(Backdrop.glow(1280, 800)), "[794, -48, 1216]");
+        check("цвета сферы", Integer.toHexString(Emblem.mix(0xFF000000, 0xFFFFFFFF, 0.5f)) + " "
+                + Integer.toHexString(Emblem.mix(Palette.ORB_IDLE, Palette.ORB_CONFIRM, 1)), "ff808080 fff4be70");
 
         Vad vad = new Vad();
         check("«Готово» в тишине", "" + vad.finish(), "" + Vad.NONE);

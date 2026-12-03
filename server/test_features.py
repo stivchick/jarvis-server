@@ -2419,13 +2419,21 @@ class VoiceClientTests(unittest.TestCase):
         java = (self.ROOT / "android/src/app/jarvis/remote/Palette.java").read_text(encoding="utf-8")
         style = (self.ROOT / "fronted/style.css").read_text(encoding="utf-8")
         theirs = {name: value for name, value in re.findall(r"int (\w+) = 0xFF([0-9A-F]{6});", java)}
-        ours = dict(re.findall(r"--([\w-]+):#([0-9A-F]{6})\b", style))
-        pairs = {"ink": "INK", "muted": "MUTED", "accent": "ACCENT", "bg": "BG", "online": "ONLINE", "lime": "LIME",
-                 "online-text": "ONLINE_TEXT", "cpu": "CPU", "ram": "RAM", "disk": "DISK", "danger": "DANGER",
-                 "danger-text": "DANGER_TEXT", "err": "ERROR_BUBBLE", "remind": "REMINDER_BUBBLE",
-                 "ask": "CONFIRM_BUBBLE", "emblem": "EMBLEM", "amber": "EMBLEM_AMBER"}
+        main_theme = style.split(":root{", 1)[1].split("}", 1)[0]  # светлая тема — отдельный блок, только в окне
+        ours = dict(re.findall(r"--([\w-]+):#([0-9A-F]{6})\b", main_theme))
+        pairs = {"bg": "BG", "bg-2": "BG_2", "surface": "SURFACE", "surface-2": "SURFACE_2", "text": "TEXT",
+                 "muted": "MUTED", "faint": "FAINT", "accent": "ACCENT", "accent-fill": "ACCENT_FILL", "cyan": "CYAN",
+                 "online": "ONLINE", "warning": "WARNING", "danger": "DANGER", "offline": "OFFLINE", "cpu": "CPU",
+                 "ram": "RAM", "disk": "DISK", "err": "ERROR_BUBBLE", "remind": "REMINDER_BUBBLE",
+                 "ask": "CONFIRM_BUBBLE"}
         for mine, phone in pairs.items():
             self.assertEqual(ours[mine], theirs[phone], mine)
+        # Цвета сферы: emblem.js рисует те же состояния, что Emblem.java.
+        orb = (self.ROOT / "fronted/emblem.js").read_text(encoding="utf-8")
+        looks = {name: (a, b) for name, a, b in re.findall(r"(\w+): \['#([0-9A-F]{6})', '#([0-9A-F]{6})'", orb)}
+        for web, phone in (("idle", "IDLE"), ("listening", "LISTENING"), ("thinking", "THINKING"), ("speaking", "SPEAKING"),
+                           ("confirm", "CONFIRM"), ("offline", "OFF"), ("error", "ERROR")):
+            self.assertEqual(looks[web], (theirs["ORB_" + phone], theirs["ORB_" + phone + "_2"]), web)
 
     def test_follow_up_seconds_are_told_to_clients(self):
         state = TestClient(main.app).get("/api/state", headers=KEY).json()

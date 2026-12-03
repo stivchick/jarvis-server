@@ -33,6 +33,30 @@
     $('statusText').textContent = text;
     document.body.dataset.state = state;
     $('rec').setAttribute('aria-label', state === 'rec' ? 'Остановить запись' : 'Начать запись');
+    setOrb();
+  }
+
+  // Сфера показывает только то, что известно: связь, запись, ожидание ответа, задачи и кнопки чата.
+  let orbError = 0;
+  function setOrb() {
+    const body = document.body;
+    let look = 'idle';
+    if (body.dataset.link === 'off') look = 'offline';
+    else if (body.dataset.state === 'rec') look = 'listening';
+    else if (body.dataset.state === 'busy') look = 'thinking';
+    else if (state) {
+      const tasks = state.chat === chatId ? state.tasks || [] : [];
+      const asks = state.chat === chatId && (state.messages || []).some((m) => m.confirm?.length);
+      if (asks || tasks.some((t) => ['waiting_confirmation', 'waiting_input'].includes(t.status))) look = 'confirm';
+      else if (tasks.some((t) => ['planning', 'running'].includes(t.status))) look = 'executing';
+    }
+    if (Date.now() < orbError) look = 'error';
+    if (body.dataset.orb !== look) body.dataset.orb = look;
+  }
+  function flashError() {
+    orbError = Date.now() + 1600; // коротко, затем — настоящее состояние
+    setOrb();
+    setTimeout(setOrb, 1700);
   }
   const ready = () => { S.busy = false; $('sendBtn').disabled = false; setStatus('Готов', 'idle'); };
 
@@ -41,6 +65,7 @@
     $('oldChats')?.remove();
     const el = document.createElement('div');
     el.className = 'msg ' + kind;
+    if (kind === 'user') el.setAttribute('aria-label', 'Вы');
     if (formatted) Markup.render(el, text);
     else el.textContent = text;
     if (formatted) el.classList.add('md');
@@ -51,12 +76,13 @@
       a.play().catch(() => {});
     }
     $('feed').append(el);
-    el.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    if (!bulk) el.scrollIntoView({ block: 'end', behavior: 'smooth' });
     return el;
   }
   // Ошибки не хранятся на сервере и переживают перерисовку ленты.
   const errors = [];
-  const err = (t) => { errors.push(t); addMsg('err', t); if (document.body.dataset.view !== 'chat') toast(t); };
+  let bulk = false; // лента перерисовывается целиком: прокрутку решает renderFeed
+  const err = (t) => { errors.push(t); addMsg('err', t); flashError(); if (document.body.dataset.view !== 'chat') toast(t); };
   let toastTimer = null;
   function toast(text) {
     $('toast').textContent = text;
@@ -67,19 +93,33 @@
 
   // Разделы
   const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память' };
+  const TAB_TITLES = { reminders: 'Задачи', automations: 'Автоматизации', inbox: 'Уведомления' };
+  const wide = matchMedia('(min-width: 721px)');
+  // В рельсе у «Задач» три пункта (вкладки раздела), в нижнем меню — один.
+  function markNav() {
+    const view = document.body.dataset.view;
+    const tab = view === 'tasks' ? auto.current() : '';
+    if (view === 'tasks') $('title').textContent = TAB_TITLES[tab] || TITLES.tasks;
+    document.querySelectorAll('#menu button[data-view]').forEach((b) => {
+      const own = !b.dataset.tab || (wide.matches ? b.dataset.tab === tab : b.dataset.tab === 'reminders');
+      const on = b.dataset.view === view && own;
+      if (on) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+  }
   function show(view) {
     document.body.dataset.view = view;
     $('title').textContent = TITLES[view];
-    document.querySelectorAll('#menu button').forEach((b) => {
-      if (b.dataset.view === view) b.setAttribute('aria-current', 'page');
-      else b.removeAttribute('aria-current');
-    });
+    markNav();
     if (view === 'files' && state) files.open();
     if (view === 'memory') memory.open();
     if (view === 'tasks') auto.open();
     if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
-  document.querySelectorAll('#menu button').forEach((b) => { b.onclick = () => show(b.dataset.view); });
+  document.querySelectorAll('#menu button[data-view]').forEach((b) => {
+    b.onclick = () => { show(b.dataset.view); if (b.dataset.tab) auto.tab(b.dataset.tab); };
+  });
+  wide.addEventListener?.('change', () => markNav());
 
   function pickMime() {
     if (!window.MediaRecorder) return null;
@@ -202,6 +242,7 @@
       else if (!draft) { setChat(newId()); setDraft(true); } // чатов не осталось
       renderChats();
       renderFeed(force);
+      setOrb();
       remind(data.reminders.due);
       showAlerts(data.alerts);
       renderRights();
@@ -224,6 +265,9 @@
   function link(title = '', text = '') {
     document.body.dataset.link = title ? 'off' : 'on';
     $('linkText').textContent = title || 'Компьютер в сети';
+    $('railLink').title = $('linkText').textContent;
+    $('railLink').setAttribute('aria-label', 'Связь: ' + $('linkText').textContent);
+    setOrb();
     $('metrics').hidden = Boolean(title);
     if (title) $('jarvis').textContent = '';
     $('offline').hidden = !title;
@@ -383,6 +427,49 @@
 
   function renderChats() {
     $('chatTitle').textContent = state.chats.find((c) => c.id === chatId)?.title || (chatId?.startsWith('auto-') ? 'Ход автоматизации' : 'Новый чат');
+    renderChatList();
+  }
+
+  // Панель чатов: только то, что пришло с сервера (название и время последнего изменения). Поиск — по названиям.
+  const chatTime = (s) => {
+    const at = new Date(s * 1000);
+    return at.toDateString() === new Date().toDateString()
+      ? at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+      : at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+  };
+  function renderChatList() {
+    if (!state) return;
+    const query = $('chatFind').value.trim().toLowerCase();
+    const all = [...state.chats].sort((a, b) => b.updated - a.updated);
+    const list = all.filter((c) => !query || c.title.toLowerCase().includes(query));
+    const limit = state.max_chats || 3;
+    const note = all.length >= limit ? `Хранится ${limit} чатов: с первым сообщением нового самый давний удалится.` : '';
+    if (!changed('chatList', [list.map((c) => [c.id, c.title, chatTime(c.updated)]), chatId, query, note])) return;
+    $('chatLimit').textContent = note;
+    $('chatLimit').hidden = !note;
+    if (!list.length) {
+      return $('chatList').replaceChildren(emptyNote(query ? 'Чатов с таким названием нет.' : 'Чатов пока нет. Новый появится с первым сообщением.'));
+    }
+    $('chatList').replaceChildren(...list.map((chat) => {
+      const row = document.createElement('div');
+      row.className = 'chat-item';
+      row.setAttribute('role', 'listitem');
+      if (chat.id === chatId && !draft) row.setAttribute('aria-current', 'true');
+      const open = button('', () => { show('chat'); openChat(chat.id); });
+      open.className = 'open';
+      const words = document.createElement('span');
+      words.append(Object.assign(document.createElement('b'), { textContent: chat.title }),
+        Object.assign(document.createElement('small'), { textContent: chatTime(chat.updated) }));
+      open.append(document.createElement('i'), words);
+      open.setAttribute('aria-label', `Открыть чат «${chat.title}»`);
+      const remove = button('', () => deleteChat(chat, remove));
+      remove.className = 'del';
+      remove.append(Icons.make('trash'));
+      remove.setAttribute('aria-label', `Удалить чат «${chat.title}»`);
+      remove.title = 'Удалить чат';
+      row.append(open, remove);
+      return row;
+    }));
   }
 
   const occupied = () => S.busy || S.recorder?.state === 'recording';
@@ -470,9 +557,13 @@
     const tasks = state.chat === chatId ? state.tasks || [] : [];
     const signature = JSON.stringify([chatId, messages, due, errors, draft && state.chats, tasks]);
     if (signature === shownFeed && !force) return;
+    const opened = !shownFeed.startsWith(JSON.stringify([chatId]).slice(0, -1)); // другой чат
     shownFeed = signature;
-    const top = $('feed').scrollTop;
-    $('feed').replaceChildren();
+    const feed = $('feed');
+    const top = feed.scrollTop;
+    const atEnd = feed.scrollHeight - top - feed.clientHeight < 80; // читали последнее — остаёмся у последнего
+    bulk = true;
+    feed.replaceChildren();
     for (const m of messages) {
       const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text, null, m.role !== 'user');
       const load = m.role === 'user' ? null : loadOf(m.text);
@@ -494,11 +585,52 @@
       box.append(document.createElement('br'), done);
     }
     errors.forEach((t) => addMsg('err', t));
-    if (!$('feed').children.length || draft) {
-      $('feed').append(Object.assign(document.createElement('p'), { id: 'empty', className: draft ? 'empty top' : 'empty',
-        textContent: 'Напишите сообщение или нажмите на микрофон.' }));
+    if (!feed.children.length || draft) feed.append(welcome());
+    if (draft) feed.append(oldChats());
+    bulk = false;
+    if (draft) feed.scrollTop = top;
+    else if (force || opened || atEnd) feed.scrollTop = feed.scrollHeight;
+    else feed.scrollTop = top; // фоновое обновление не уводит от того, что читают
+  }
+
+  // Быстрые действия: открывают раздел или вписывают начало фразы; отправляет её только сам пользователь.
+  const QUICK = [
+    ['globe', 'Исследование', 'Найти и разобрать информацию', () => compose('Найди и кратко разбери: ')],
+    ['monitor', 'Управление ПК', 'Программы, окна, громкость, файлы', () => compose('На компьютере ')],
+    ['bolt', 'Автоматизации', 'Работа по расписанию и событию', () => { show('tasks'); auto.tab('automations'); }],
+    ['tasks', 'Мои задачи', 'Напоминания и расписание', () => { show('tasks'); auto.tab('reminders'); }],
+  ];
+  function quickCards() {
+    return QUICK.map(([icon, title, note, run]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'qcard';
+      const words = document.createElement('span');
+      words.append(Object.assign(document.createElement('b'), { textContent: title }),
+        Object.assign(document.createElement('small'), { textContent: note }));
+      b.append(Icons.make(icon), words);
+      b.onclick = run;
+      return b;
+    });
+  }
+  $('quick').replaceChildren(...quickCards());
+  // Приветствие пустого чата: один элемент со своей сферой, вставляется заново при перерисовке ленты.
+  let greeting = null;
+  function welcome() {
+    if (!greeting) {
+      greeting = document.createElement('div');
+      greeting.id = 'empty';
+      greeting.className = 'welcome';
+      const orb = document.createElement('div');
+      orb.className = 'welcome-orb';
+      const quick = document.createElement('div');
+      quick.className = 'quick';
+      quick.append(...quickCards());
+      greeting.append(orb, Object.assign(document.createElement('h2'), { className: 'greet', textContent: 'Чем могу помочь?' }),
+        Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Напишите сообщение или нажмите на микрофон.' }), quick);
+      JarvisOrb.welcomeOrb(orb);
     }
-    if (draft) { $('feed').append(oldChats()); $('feed').scrollTop = top; }
+    return greeting;
   }
 
   // Каждое напоминание озвучивается на устройстве один раз.
@@ -724,13 +856,28 @@
   const jobs = TaskCard({ api, button, explain, err, sync });
   // Служебный чат автоматизации: в списке чатов его нет, но открыть его можно из карточки или уведомления.
   const showChat = (id) => { if (occupied()) return; show('chat'); openChat(id); };
-  const auto = Automations({ api, button, explain, err, toast, openChat: showChat, store, show });
+  const auto = Automations({ api, button, explain, err, toast, openChat: showChat, store, show, marked: () => markNav() });
 
   // Настройки
   const dlg = $('dlg');
   function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); }
   $('clock').onclick = newChat;
+  $('newChat').onclick = newChat;
+  $('chatFind').oninput = renderChatList;
+  const side = (on) => { document.body.classList.toggle('side-off', !on); store.set('side', on ? '1' : '0'); };
+  side(store.get('side', '1') === '1');
+  $('sideHide').onclick = () => { side(false); $('sideShow').focus(); };
+  $('sideShow').onclick = () => { side(true); $('chatFind').focus(); };
   $('settingsBtn').onclick = () => { openSettings(); sync(); };
+  $('railSettings').onclick = () => { openSettings(); sync(); };
+  // Тема — только в этом браузере.
+  $('lightTheme').checked = store.get('theme') === 'light';
+  $('lightTheme').onchange = (e) => {
+    store.set('theme', e.target.checked ? 'light' : 'dark');
+    if (e.target.checked) document.documentElement.dataset.theme = 'light';
+    else delete document.documentElement.dataset.theme;
+    document.querySelector('meta[name=theme-color]').content = e.target.checked ? '#C9D6F7' : '#060B14';
+  };
   $('cancelBtn').onclick = () => dlg.close();
   $('showKey').onchange = (e) => { $('key').type = e.target.checked ? 'text' : 'password'; };
   $('resetBtn').onclick = () => { dlg.close(); newChat(); };

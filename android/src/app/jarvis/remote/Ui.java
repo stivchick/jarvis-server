@@ -14,7 +14,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Общий стиль всех экранов: отступы, карточки, шрифты, кнопки и переходы. */
+/** Общий стиль всех экранов (DESIGN.md): отступы, стеклянные карточки, шрифты, кнопки и переходы. */
 final class Ui {
     static final int SIDE = 20;        // поля экрана
     static final int TOP = 28;         // отступ шапки
@@ -35,7 +35,7 @@ final class Ui {
     }
 
     static GradientDrawable glass(Context context) {
-        return outlined(context, Palette.GLASS, Palette.LINE, 1.5f);
+        return outlined(context, Palette.GLASS, Palette.LINE, 1);
     }
 
     static LinearLayout card(Context context) {
@@ -70,7 +70,7 @@ final class Ui {
             row.addView(button, params);
         }
         box.addView(row);
-        box.addView(line(context, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(context, 2)));
+        box.addView(line(context, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(context, 1))));
         return box;
     }
 
@@ -133,11 +133,10 @@ final class Ui {
         LinearLayout box = row(context);
         box.setGravity(Gravity.CENTER);
         box.setMinimumHeight(dp(context, BUTTON));
-        pressable(box, primary ? rounded(context, Palette.ACCENT, RADIUS)
-                : outlined(context, Palette.GLASS, line, 1.5f));
+        pressable(box, primary ? accent(context) : outlined(context, Palette.GLASS, line, 1));
         if (kind >= 0) {
             ImageView image = new ImageView(context);
-            image.setImageDrawable(new Icons(kind, primary ? Palette.LIME : line));
+            image.setImageDrawable(new Icons(kind, primary ? Palette.ON_ACCENT : line));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(context, 18), dp(context, 18));
             params.rightMargin = dp(context, 10);
             box.addView(image, params);
@@ -226,9 +225,17 @@ final class Ui {
         view.setGravity(Gravity.CENTER);
         view.setMinHeight(dp(context, ICON));
         view.setPadding(dp(context, 16), dp(context, 9), dp(context, 16), dp(context, 9));
-        pressable(view, primary ? rounded(context, Palette.ACCENT, RADIUS) : glass(context));
+        pressable(view, primary ? accent(context) : glass(context));
         view.setOnClickListener(listener);
         return view;
+    }
+
+    /** Заливка основной кнопки: синий сверху светлее. */
+    static GradientDrawable accent(Context context) {
+        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0xFF3D8FFF, Palette.ACCENT_FILL});
+        shape.setCornerRadius(dp(context, RADIUS));
+        return shape;
     }
 
     static LinearLayout row(Context context) {

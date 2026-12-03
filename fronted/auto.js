@@ -24,6 +24,7 @@ const Automations = (app) => {
     $('inbox').hidden = name !== 'inbox';
     if (name === 'automations') load();
     if (name === 'inbox') inbox();
+    app.marked?.();
   }
   document.querySelectorAll('#taskTabs [data-tab]').forEach((b) => { b.onclick = () => tab(b.dataset.tab); });
 
@@ -36,17 +37,37 @@ const Automations = (app) => {
     } catch (e) { $('autoList').replaceChildren(note(why(e)), app.button('Повторить', load)); }
   }
 
+  // Отбор по статусу — только над уже загруженным списком, без запросов.
+  const FILTERS = [['', 'Все'], ['active', 'Работают'], ['paused', 'На паузе'], ['attention', 'Требуют внимания']];
   function render() {
     const head = el('div', 'bar');
-    head.append(app.button('Новая автоматизация', () => form()), app.button('Общие настройки', settings));
+    const add = app.button('Новая автоматизация', () => form());
+    add.classList.add('primary');
+    head.append(add, app.button('Общие настройки', settings));
     const parts = [head];
+    if (A.list.length > 1) {
+      const filters = el('div', 'filters');
+      filters.setAttribute('role', 'group');
+      filters.setAttribute('aria-label', 'Показать');
+      for (const [status, title] of FILTERS) {
+        const count = status ? A.list.filter((a) => a.status === status).length : A.list.length;
+        if (status && !count) continue;
+        const chip = app.button(`${title} · ${count}`, () => { A.filter = status; render(); });
+        chip.className = 'chip';
+        chip.setAttribute('aria-pressed', String((A.filter || '') === status));
+        filters.append(chip);
+      }
+      parts.push(filters);
+    }
     if (!A.enabled) parts.push(el('p', 'card warn', 'Автоматические запуски выключены. Ручной запуск работает; включить — в общих настройках.'));
     if (A.usage) {
       const u = A.usage;
       parts.push(el('p', 'hint', `Сегодня: Gemini ${u.model} из ${u.model_max}, новых задач ${u.tasks} из ${u.tasks_max}, проверок сайтов ${u.web} из ${u.web_max}.`));
     }
     if (!A.list.length) parts.push(note('Автоматизаций нет. Скажите, например: «Каждый понедельник в 9 утра собирай новости по ИИ» или нажмите «Новая автоматизация».'));
-    for (const a of A.list) parts.push(item(a));
+    const shown = A.list.filter((a) => !A.filter || a.status === A.filter);
+    if (A.list.length && !shown.length) parts.push(note('С таким статусом автоматизаций нет.'));
+    for (const a of shown) parts.push(item(a));
     $('autoList').replaceChildren(...parts);
   }
 
@@ -55,7 +76,19 @@ const Automations = (app) => {
     box.dataset.status = a.status;
     const head = el('div', 'taskcard-head');
     head.append(el('b', '', a.title), el('span', 'taskcard-status', a.status_title));
-    box.append(head, el('p', 'muted', `${a.kind_title} · ${a.when}`));
+    const top = el('div', 'auto-head');
+    top.append(head);
+    // Переключатель — та же пауза/включение на сервере; после ответа список перечитывается и показывает его состояние.
+    if (['active', 'attention', 'paused'].includes(a.status)) {
+      const toggle = el('label', 'switch');
+      const box2 = Object.assign(document.createElement('input'), { type: 'checkbox', checked: a.status !== 'paused' });
+      box2.setAttribute('role', 'switch');
+      box2.setAttribute('aria-label', `Автоматизация «${a.title}» включена`);
+      box2.onchange = () => { box2.disabled = true; act(a, box2.checked ? 'resume' : 'pause'); };
+      toggle.append(box2);
+      top.append(toggle);
+    }
+    box.append(top, el('p', 'muted', `${a.kind_title} · ${a.when}`));
     if (a.next_at) box.append(el('p', '', 'Следующий запуск: ' + when(a.next_at)));
     if (a.reason) box.append(el('p', 'taskcard-reason', a.reason));
     if (a.running) box.append(el('p', 'taskcard-note', `Идёт запуск: ${a.running.task_status_title || a.running.status_title}`));
@@ -63,8 +96,7 @@ const Automations = (app) => {
     if (a.monitor?.errors) box.append(el('p', 'taskcard-reason', `Источник недоступен (${a.monitor.errors} подряд): ${a.monitor.error}`));
     const acts = el('div', 'bar');
     acts.append(app.button(A.open === a.id ? 'Скрыть' : 'Подробнее', () => { A.open = A.open === a.id ? '' : a.id; render(); }));
-    if (a.status === 'active' || a.status === 'attention') acts.append(app.button('Пауза', () => act(a, 'pause')));
-    if (a.status !== 'active') acts.append(app.button('Включить', () => act(a, 'resume')));
+    if (!['active', 'attention', 'paused'].includes(a.status)) acts.append(app.button('Включить', () => act(a, 'resume')));
     acts.append(app.button('Запустить сейчас', () => act(a, 'run')));
     if (a.chat_id) acts.append(app.button('Открыть ход', () => app.openChat(a.chat_id)));
     box.append(acts);
@@ -289,6 +321,7 @@ const Automations = (app) => {
     $('inbox').replaceChildren(head, ...data.items.map((n) => {
       const box = el('div', 'card notice' + (n.read ? '' : ' unread'));
       box.dataset.level = n.level;
+      box.dataset.category = n.category;
       const top = el('div', 'taskcard-head');
       top.append(el('b', '', n.title), el('span', 'when', when(n.at)));
       box.append(top, el('small', 'muted', n.category_title));
@@ -314,6 +347,7 @@ const Automations = (app) => {
     if (!summary) return; // прежний сервер
     $('bellBtn').hidden = false;
     $('bellCount').textContent = summary.unread ? String(summary.unread) : '';
+    $('railCount').textContent = summary.unread ? String(summary.unread) : '';
     $('bellBtn').classList.toggle('unread', summary.unread > 0);
     if (A.seen < 0) { A.seen = summary.latest; app.store.set('notifSeen', String(A.seen)); return; } // первый запуск
     if (summary.latest <= A.seen) return;
@@ -332,5 +366,5 @@ const Automations = (app) => {
   }
 
   $('bellBtn').onclick = () => { app.show('tasks'); tab('inbox'); };
-  return { sync, tab, open: () => { if (A.tab !== 'reminders') tab(A.tab); } };
+  return { sync, tab, current: () => A.tab, open: () => { if (A.tab !== 'reminders') tab(A.tab); } };
 };

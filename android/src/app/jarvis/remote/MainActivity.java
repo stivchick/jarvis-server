@@ -121,6 +121,7 @@ public class MainActivity extends Activity {
     private final TextView[] loadValues = new TextView[3];
     private final Gauge[] gauges = new Gauge[3];
     private View homeDot;
+    private Emblem homeEmblem;
     private TextView homeOnline;
     private View metrics;
     private View powerOn;
@@ -776,8 +777,9 @@ public class MainActivity extends Activity {
         int dot = connected ? Palette.ONLINE : Palette.MUTED;
         String words = online == null ? "Подключение…" : connected ? "Компьютер в сети"
                 : waking ? "Компьютер включается…" : "Компьютер не в сети";
-        homeDot.setBackgroundColor(dot);
-        chatDot.setBackgroundColor(dot);
+        homeDot.setBackground(Ui.oval(dot));
+        homeEmblem.setState(lost ? Emblem.OFF : Emblem.IDLE); // без связи сфера приглушена и стоит
+        chatDot.setBackground(Ui.oval(dot));
         homeOnline.setTextColor(color);
         homeOnline.setText(words);
         chatOnline.setTextColor(color);
@@ -1094,7 +1096,7 @@ public class MainActivity extends Activity {
         box.setClickable(false);
         box.setFocusable(false);
         box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        box.setButtonTintList(ColorStateList.valueOf(Palette.INK));
+        box.setButtonTintList(ColorStateList.valueOf(Palette.ACCENT));
         row.addView(box, new LinearLayout.LayoutParams(dp(38), -2));
         LinearLayout words = column();
         TextView name = text(item.optString("text"), 15, Palette.TEXT, true);
@@ -1494,11 +1496,12 @@ public class MainActivity extends Activity {
         tab = page;
         for (int i = 0; i < pages.length; i++) {
             pages[i].setVisibility(i == page ? View.VISIBLE : View.GONE);
-            navIcons[i].setColor(i == page ? Palette.ON_ACCENT : Palette.TEXT);
-            navLabels[i].setTextColor(i == page ? Palette.ON_ACCENT : Palette.TEXT);
+            navIcons[i].setColor(i == page ? Palette.TEXT : Palette.FAINT);
+            navLabels[i].setTextColor(i == page ? Palette.TEXT : Palette.FAINT);
             navLabels[i].setTypeface(Fonts.plex(this, i == page ? 600 : 500));
             navItems[i].setBackground(new RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE),
-                    rounded(i == page ? Palette.ACCENT : 0, Ui.RADIUS), rounded(Palette.INK, Ui.RADIUS)));
+                    i == page ? Ui.outlined(this, Palette.ACCENT_SOFT, (Palette.ACCENT & 0xFFFFFF) | 0x59000000, 1)
+                            : rounded(0, Ui.RADIUS), rounded(0xFF000000, Ui.RADIUS)));
             navItems[i].setSelected(i == page);
         }
         if (changed) {
@@ -1541,8 +1544,8 @@ public class MainActivity extends Activity {
 
     private LinearLayout buildNav() {
         LinearLayout column = column();
-        column.setBackgroundColor(Palette.GLASS);
-        column.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        column.setBackgroundColor(Palette.NAV_BAR);
+        column.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
         LinearLayout bar = new LinearLayout(this);
         bar.setPadding(dp(10), dp(8), dp(10), dp(14));
         String[] titles = {"Главная", "Файлы", "Чат", "Задачи", "Память"};
@@ -1552,7 +1555,7 @@ public class MainActivity extends Activity {
             LinearLayout item = column();
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setPadding(0, dp(9), 0, dp(10));
-            navIcons[i] = new Icons(kinds[i], Palette.TEXT);
+            navIcons[i] = new Icons(kinds[i], Palette.FAINT);
             ImageView image = new ImageView(this);
             image.setImageDrawable(navIcons[i]);
             item.addView(image, new LinearLayout.LayoutParams(dp(22), dp(22)));
@@ -1606,7 +1609,14 @@ public class MainActivity extends Activity {
                 talk();
             }
         });
-        box.addView(emblem, new LinearLayout.LayoutParams(-1, dp(290)));
+        homeEmblem = emblem;
+        box.addView(emblem, new LinearLayout.LayoutParams(-1, dp(Ui.fontScale(this) > 1.15f ? 220 : 250)));
+        TextView greet = Ui.heading(this, "Чем могу помочь?", 24, 600);
+        greet.setGravity(Gravity.CENTER);
+        box.addView(greet, new LinearLayout.LayoutParams(-1, -2));
+        TextView tap = text("Нажмите на сферу, чтобы говорить", 14, Palette.MUTED, false);
+        tap.setGravity(Gravity.CENTER);
+        box.addView(tap, spaced(-1, 6));
 
         LinearLayout load = column();
         load.addView(Ui.heading(this, "Нагрузка", 17, 600));
@@ -1615,12 +1625,13 @@ public class MainActivity extends Activity {
         String[] names = {"Процессор", "Память", "Диск"};
         int[] colors = {Palette.CPU, Palette.RAM, Palette.DISK};
         for (int i = 0; i < names.length; i++) {
-            Ui.divide(load, i == 0);
+            Ui.divide(load, false);
             loadRow(load, i, names[i], colors[i]);
         }
-        Ui.divide(load, true);
+        load.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+        load.setPadding(dp(16), dp(14), dp(16), dp(8));
         metrics = load;
-        box.addView(load, spaced(-1, 8));
+        box.addView(load, spaced(-1, 22));
         box.addView(offlineCard(false), spaced(-1, 8));
 
         LinearLayout actions = row();
@@ -2093,10 +2104,10 @@ public class MainActivity extends Activity {
             boolean on = (i == 0) == exploring;
             float r = dp(Ui.RADIUS) - dp(1);
             GradientDrawable shape = new GradientDrawable();
-            shape.setColor(on ? Palette.ACCENT : 0);
+            shape.setColor(on ? Palette.ACCENT_SOFT : 0);
             shape.setCornerRadii(i == 0 ? new float[] {r, r, 0, 0, 0, 0, r, r} : new float[] {0, 0, r, r, r, r, 0, 0});
             pressable(sections[i], shape);
-            sections[i].setTextColor(on ? Palette.ON_ACCENT : Palette.TEXT);
+            sections[i].setTextColor(on ? Palette.TEXT : Palette.MUTED);
             sections[i].setTypeface(Fonts.plex(this, on ? 600 : 500));
             sections[i].setSelected(on);
         }
@@ -2178,11 +2189,11 @@ public class MainActivity extends Activity {
             boolean on = i == taskSection;
             float r = dp(Ui.RADIUS) - dp(1);
             GradientDrawable shape = new GradientDrawable();
-            shape.setColor(on ? Palette.ACCENT : 0);
+            shape.setColor(on ? Palette.ACCENT_SOFT : 0);
             shape.setCornerRadii(i == 0 ? new float[] {r, r, 0, 0, 0, 0, r, r}
                     : i == taskSections.length - 1 ? new float[] {0, 0, r, r, r, r, 0, 0} : new float[8]);
             pressable(taskSections[i], shape);
-            taskSections[i].setTextColor(on ? Palette.ON_ACCENT : Palette.TEXT);
+            taskSections[i].setTextColor(on ? Palette.TEXT : Palette.MUTED);
             taskSections[i].setTypeface(Fonts.plex(this, on ? 600 : 500));
             taskSections[i].setSelected(on);
         }
@@ -2246,7 +2257,7 @@ public class MainActivity extends Activity {
         LinearLayout top = column();
         top.setPadding(dp(8), 0, dp(16), 0);
         top.addView(head);
-        top.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        top.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
         page.addView(top);
 
         LinearLayout lost = column();
@@ -2269,7 +2280,7 @@ public class MainActivity extends Activity {
 
         LinearLayout bottom = column();
         bottom.setBackgroundColor(Palette.GLASS);
-        bottom.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, dp(2)));
+        bottom.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
         LinearLayout composer = new LinearLayout(this);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(16), dp(12), dp(16), dp(18));
@@ -2298,7 +2309,7 @@ public class MainActivity extends Activity {
         composer.addView(field, new LinearLayout.LayoutParams(0, -2, 1));
         sendButton = icon(Icons.SEND, Palette.ON_ACCENT);
         sendButton.setPadding(dp(16), dp(16), dp(16), dp(16));
-        pressable(sendButton, rounded(Palette.ACCENT, Ui.RADIUS));
+        pressable(sendButton, Ui.accent(this));
         sendButton.setContentDescription("Отправить");
         sendButton.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -2397,7 +2408,7 @@ public class MainActivity extends Activity {
 
     /** color 0 — ответ Jarvis: текст без пузыря. */
     private void bubble(CharSequence text, boolean mine, int color) {
-        TextView view = text("", color == 0 ? 16 : 15, mine ? Palette.ON_ACCENT : Palette.TEXT, false);
+        TextView view = text("", color == 0 ? 16 : 15, Palette.TEXT, false);
         if (mine) {
             view.setTypeface(Fonts.plex(this, 500));
         }
@@ -2412,7 +2423,8 @@ public class MainActivity extends Activity {
         } else {
             view.setPadding(dp(14), dp(12), dp(14), dp(12));
             view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 2 / 3);
-            view.setBackground(mine ? rounded(color, Ui.RADIUS) : Ui.outlined(this, color, Palette.LINE, 1));
+            view.setBackground(mine ? Ui.outlined(this, Palette.SURFACE_2, (Palette.ACCENT & 0xFFFFFF) | 0x47000000, 1)
+                    : Ui.outlined(this, color, Palette.LINE, 1)); // своё — тёмно-синяя карточка, как в окне на ПК
             line.addView(view, spaced(-2, 0));
         }
         feed.addView(line, spaced(-1, 18));
@@ -2444,7 +2456,7 @@ public class MainActivity extends Activity {
         view.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 4 / 5);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(16), dp(9), dp(16), dp(9));
-        pressable(view, primary ? rounded(Palette.ACCENT, Ui.RADIUS)
+        pressable(view, primary ? Ui.accent(this)
                 : Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
         view.setOnClickListener(listener);
         return view;

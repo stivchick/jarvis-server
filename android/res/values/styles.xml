@@ -1,17 +1,23 @@
-<!-- Цвета — из Palette.java: ресурсам они нужны для системных окон. -->
+<!-- Цвета — из Palette.java: ресурсам они нужны для системных окон (диалоги, выбор из списка, поля ввода). -->
 <resources>
-    <color name="backdrop">#C9D6F7</color>
-    <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <color name="backdrop">#060B14</color>
+    <style name="App" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/backdrop</item>
-        <item name="android:colorAccent">#2563EB</item>
-        <item name="android:textColorPrimary">#0F1B33</item>
-        <item name="android:textColorSecondary">#4B5570</item>
+        <item name="android:colorAccent">#348BFF</item>
+        <item name="android:colorPrimary">#101D30</item>
+        <item name="android:colorPrimaryDark">#060B14</item>
+        <item name="android:colorControlNormal">#9AAFC8</item>
+        <item name="android:textColorPrimary">#E9F2FF</item>
+        <item name="android:textColorSecondary">#9AAFC8</item>
+        <item name="android:textColorHint">#7389A6</item>
         <item name="android:alertDialogTheme">@style/Dialog</item>
     </style>
-    <style name="Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+    <style name="Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/dialog</item>
-        <item name="android:colorAccent">#2563EB</item>
-        <item name="android:textColorPrimary">#0F1B33</item>
-        <item name="android:textColorSecondary">#4B5570</item>
+        <item name="android:colorAccent">#4EA8FF</item>
+        <item name="android:colorControlNormal">#9AAFC8</item>
+        <item name="android:textColorPrimary">#E9F2FF</item>
+        <item name="android:textColorSecondary">#9AAFC8</item>
+        <item name="android:textColorHint">#7389A6</item>
     </style>
 </resources>

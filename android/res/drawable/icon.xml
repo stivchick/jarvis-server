@@ -1,10 +1,13 @@
-<!-- Малая эмблема из дизайна. Буква J — линией: шрифтов в значке нет. -->
+<!-- Значок приложения: малая сфера Jarvis без движения (как Badge.java). Только сплошные цвета: сборка — android-23. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="240" android:viewportHeight="240">
-    <path android:fillColor="#0F1B33" android:pathData="M0,120a120,120 0 1 1 240,0a120,120 0 1 1 -240,0z" />
-    <path android:strokeColor="#CC7FDBFF" android:strokeWidth="12" android:pathData="M218.0,120.0A98,98 0 0 1 217.9,124.0M216.8,135.3A98,98 0 0 1 216.1,139.3M213.2,150.3A98,98 0 0 1 211.9,154.1M207.3,164.5A98,98 0 0 1 205.4,168.0M199.3,177.6A98,98 0 0 1 196.9,180.8M189.3,189.3A98,98 0 0 1 186.4,192.1M177.6,199.3A98,98 0 0 1 174.3,201.6M164.5,207.3A98,98 0 0 1 160.9,209.1M150.2,213.2A98,98 0 0 1 146.4,214.4M135.3,216.8A98,98 0 0 1 131.3,217.3M119.9,218.0A98,98 0 0 1 115.9,217.9M104.6,216.8A98,98 0 0 1 100.7,216.1M89.6,213.2A98,98 0 0 1 85.9,211.9M75.4,207.3A98,98 0 0 1 71.9,205.4M62.3,199.2A98,98 0 0 1 59.1,196.8M50.6,189.2A98,98 0 0 1 47.9,186.3M40.7,177.5A98,98 0 0 1 38.4,174.2M32.6,164.4A98,98 0 0 1 30.9,160.8M26.8,150.2A98,98 0 0 1 25.6,146.3M23.2,135.2A98,98 0 0 1 22.6,131.3M22.0,119.9A98,98 0 0 1 22.1,115.9M23.2,104.5A98,98 0 0 1 23.9,100.6M26.8,89.6A98,98 0 0 1 28.2,85.8M32.7,75.4A98,98 0 0 1 34.6,71.9M40.8,62.3A98,98 0 0 1 43.2,59.1M50.8,50.6A98,98 0 0 1 53.7,47.8M62.5,40.6A98,98 0 0 1 65.8,38.3M75.7,32.6A98,98 0 0 1 79.3,30.9M89.9,26.7A98,98 0 0 1 93.7,25.6M104.8,23.2A98,98 0 0 1 108.8,22.6M120.2,22.0A98,98 0 0 1 124.2,22.1M135.5,23.2A98,98 0 0 1 139.5,24.0M150.5,26.9A98,98 0 0 1 154.2,28.2M164.7,32.8A98,98 0 0 1 168.2,34.7M177.8,40.8A98,98 0 0 1 181.0,43.3M189.4,50.9A98,98 0 0 1 192.2,53.7M199.4,62.6A98,98 0 0 1 201.7,65.9M207.4,75.7A98,98 0 0 1 209.2,79.3M213.3,89.9A98,98 0 0 1 214.4,93.8M216.8,104.9A98,98 0 0 1 217.4,108.9" />
-    <path android:strokeColor="#5CC2F2" android:strokeWidth="26" android:pathData="M194.0,120.0A74,74 0 0 1 183.4,158.1M180.2,163.1A74,74 0 0 1 149.4,187.9M143.8,190.1A74,74 0 0 1 104.4,192.3M98.6,190.8A74,74 0 0 1 65.2,169.7M61.3,165.1A74,74 0 0 1 46.5,128.5M46.0,122.5A74,74 0 0 1 55.3,84.1M58.4,78.9A74,74 0 0 1 88.3,53.1M93.9,50.8A74,74 0 0 1 133.2,47.2M139.1,48.5A74,74 0 0 1 173.1,68.5M177.1,73.0A74,74 0 0 1 193.2,109.1M193.8,115.0A74,74 0 0 1 194.0,120.0" />
-    <path android:strokeColor="#F5B83D" android:strokeWidth="7" android:strokeLineCap="round" android:pathData="M43.8,164.0A88,88 0 0 1 35.2,96.3" />
-    <path android:fillColor="#0A1426" android:strokeColor="#46CFFF" android:strokeWidth="5" android:pathData="M70,120a50,50 0 1 1 100,0a50,50 0 1 1 -100,0z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="9" android:pathData="M112,98h22v36a10,10 0 0 1 -10,10h-8a10,10 0 0 1 -10,-10v-4" />
+    <path android:fillColor="#060B14" android:pathData="M0,120a120,120 0 1 1 240,0a120,120 0 1 1 -240,0z" />
+    <path android:fillColor="#1A348BFF" android:pathData="M20,120a100,100 0 1 1 200,0a100,100 0 1 1 -200,0z" />
+    <path android:fillColor="#071533" android:pathData="M56,120a64,64 0 1 1 128,0a64,64 0 1 1 -128,0z" />
+    <path android:fillColor="#2468D8" android:pathData="M62,114a58,58 0 1 1 116,0a58,58 0 1 1 -116,0z" />
+    <path android:fillColor="#348BFF" android:pathData="M70,104a46,46 0 1 1 92,0a46,46 0 1 1 -92,0z" />
+    <path android:fillColor="#7FC4FF" android:pathData="M80,94a28,28 0 1 1 56,0a28,28 0 1 1 -56,0z" />
+    <path android:fillColor="#C9F4FF" android:pathData="M88,88a14,14 0 1 1 28,0a14,14 0 1 1 -28,0z" />
+    <path android:strokeColor="#42D9EF" android:strokeWidth="6" android:fillColor="#00000000"
+        android:pathData="M21.34,163.92a108,32 -24 1 0 197.32,-87.84a108,32 -24 1 0 -197.32,87.84z" />
 </vector>

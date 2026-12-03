@@ -1,5 +1,5 @@
 <!-- Проверка вида окна с выдуманным сервером: запускает test_features.py в Edge. Пользователю не отдаётся.
-     ?view=tasks (home, files, chat, memory, voice) — только показать раздел, для снимка. -->
+     ?view=tasks (home, files, chat, memory, voice, draft, automations, inbox) — только показать раздел, для снимка. -->
 <script>
 (() => {
   localStorage.setItem('apiKey', 'test');
@@ -25,7 +25,22 @@
     speech: { rate: 1.4, stop_id: 0, stopped_ago: null }, voice: { follow_up: 8 },
     alerts: [{ id: 1, text: 'старое', at: 0 }, { id: 2, text: 'Температура видеокарты 85°.', at: 0 }],
     system: { cpu_percent: 1.2, ram_percent: 26, disk_percent: 40 },
+    proactive: { unread: 1, latest: 3 },
+    tasks: [{ id: 't1', title: 'Собрать сводку по отчётам', status: 'running', status_title: 'выполняется', current: 1, done: 1,
+      plan_version: 2, reason: '', confirm: [], question: '', actions: ['pause', 'cancel'], stopping: '',
+      steps: [{ title: 'Найти отчёты в папке', status: 'done', basis: 'model' }, { title: 'Свести цифры в таблицу', status: 'pending' },
+        { title: 'Написать вывод', status: 'pending' }],
+      budget: { model: 3, model_max: 20, tools: 4, tools_max: 40, seconds: 35, seconds_max: 900 } }],
   };
+  const automations = { enabled: true, usage: { model: 2, model_max: 30, tasks: 1, tasks_max: 10, web: 3, web_max: 50 }, automations: [
+    { id: 'a1', title: 'Новости ИИ', status: 'active', status_title: 'работает', kind_title: 'Сложная задача', when: 'по понедельникам в 9:00',
+      next_at: now + 86400, last: { finished: now - 3600, result: 'Собрано 5 новостей' }, chat_id: 'auto-a1' },
+    { id: 'a2', title: 'Цена видеокарты', status: 'paused', status_title: 'на паузе', kind_title: 'Мониторинг без модели', when: 'каждый час' },
+    { id: 'a3', title: 'Курс валют', status: 'attention', status_title: 'требует внимания', kind_title: 'Мониторинг без модели', when: 'каждые 30 минут',
+      monitor: { errors: 3, error: 'сайт не отвечает' } }] };
+  const notifications = { latest: 3, items: [
+    { id: 3, title: 'Новости ИИ: готово', text: 'Собрано 5 новостей за неделю.', category: 'result', category_title: 'Результаты', level: 'info', at: now - 600, read: false, action: '', chat_id: 'auto-a1' },
+    { id: 2, title: 'Курс валют: сайт не отвечает', text: '', category: 'error', category_title: 'Ошибки', level: 'error', at: now - 7200, read: true, action: '', automation_id: 'a3' }] };
   const memory = { categories: { profile: 'О пользователе', preferences: 'Предпочтения', projects: 'Проекты', other: 'Прочее' }, total: 2,
     items: [{ id: 1, text: 'я разрабатываю Jarvis на Python', category: 'projects', category_title: 'Проекты', created: now,
       updated: now, source: 'chat', source_title: 'сказано в чате', outdated: false },
@@ -41,7 +56,9 @@
         { name: 'план.pdf', folder: false, size: 20480, modified: now, sendable: true, openable: true }] }
         : path.startsWith('/api/browse') ? { roots: [{ root: 0, name: 'Assistant', folder: '~\\Documents' }] }
           : path.startsWith('/api/memory?') ? memory
-            : { ok: true, ready: true, stop_id: 1 };
+            : path === '/api/automations' ? automations
+              : path.startsWith('/api/notifications?') ? notifications
+                : { ok: true, ready: true, stop_id: 1 };
     return { ok: true, status: 200, json: async () => data };
   };
   navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); // настоящий микрофон не трогаем
@@ -63,16 +80,27 @@
   const run = async () => {
     await sleep(800);
     const only = new URLSearchParams(location.search).get('view');
-    if (only) { if (only === 'voice') $('talk').click(); else await go(only); return ''; }
+    if (only) {
+      if (only === 'voice') $('talk').click();
+      else if (only === 'draft') $('clock').click();
+      else if (['automations', 'inbox'].includes(only)) { await go('tasks'); document.querySelector(`#taskTabs [data-tab=${only}]`).click(); }
+      else await go(only);
+      return '';
+    }
     await document.fonts.ready;
-    check('шрифт заголовков', document.fonts.check('700 34px Tektur') && [...document.fonts].some((f) => f.family === 'Tektur' && f.status === 'loaded'));
+    check('шрифт заголовков', document.fonts.check('600 22px Tektur') && [...document.fonts].some((f) => f.family === 'Tektur' && f.status === 'loaded'));
     check('шрифт текста', [...document.fonts].some((f) => f.family.includes('Plex') && f.status === 'loaded'));
     check('название', $('title').textContent === 'J.a.r.v.i.s.');
     check('на связи', $('linkText').textContent === 'Компьютер в сети');
-    check('эмблема', $('talk').querySelector('svg') && getComputedStyle($('talk')).backgroundImage === 'none');
+    check('сфера', $('talk').querySelector('canvas') && getComputedStyle($('talk')).backgroundImage === 'none');
+    check('сфера ждёт кнопку', document.body.dataset.orb === 'confirm');
+    check('быстрые действия', document.querySelectorAll('#quick .qcard').length === 4);
+    check('панель чатов', (innerWidth >= 1000) === visible($('side'))
+      && (innerWidth < 1000 || document.querySelector('#chatList .chat-item[aria-current] b').textContent === 'Компьютер'));
     check('нагрузка', [$('cpu'), $('ram'), $('disk')].map((b) => b.textContent).join() === '1%,26%,40%');
     check('триггер показан', $('toast').textContent === 'Температура видеокарты 85°.');
     check('меню', (innerWidth > 720) === ($('menu').getBoundingClientRect().left === 0 && $('menu').clientHeight > innerHeight / 2));
+    check('счётчик уведомлений', $('railCount').textContent === '1' && $('bellCount').textContent === '1');
     fits('главная');
     await go('tasks');
     check('следующая', document.querySelector('.next b').textContent === 'Позвонить в сервис');
@@ -92,7 +120,35 @@
     check('карточка нагрузки одна', document.querySelectorAll('.load').length === 1);
     check('цифры карточки', document.querySelector('.load').textContent === 'Процессор1%Память26%Диск40%');
     check('кнопки подтверждения', document.querySelectorAll('.ask button').length === 2);
+    check('карточка задачи', document.querySelectorAll('.taskcard-steps li').length === 3
+      && document.querySelector('.taskcard').textContent.includes('Шагов выполнено: 1 из 3')
+      && document.querySelector('.taskcard').textContent.includes('(оценка модели)'));
     fits('чат');
+    $('clock').click();
+    await sleep(300);
+    check('пустой чат: приветствие', visible($('empty')) && $('empty').querySelector('canvas') && $('empty').querySelectorAll('.qcard').length === 4);
+    const before2 = calls.filter((c) => c.startsWith('POST')).length;
+    [...$('empty').querySelectorAll('.qcard')][0].click();
+    check('быстрое действие только вписывает', $('text').value === 'Найди и кратко разбери: '
+      && calls.filter((c) => c.startsWith('POST')).length === before2);
+    $('text').value = '';
+    fits('пустой чат');
+    if (innerWidth > 720) {
+      document.querySelector('#menu [data-tab=automations]').click();
+      await sleep(400);
+      check('рельс: автоматизации', $('title').textContent === 'Автоматизации' && document.querySelectorAll('#autoList .auto').length === 3
+        && document.querySelector('#menu [data-tab=automations]').hasAttribute('aria-current'));
+      check('переключатели', document.querySelectorAll('#autoList [role=switch]').length === 3
+        && document.querySelectorAll('#autoList [role=switch]:checked').length === 2);
+      fits('автоматизации');
+      document.querySelector('#autoList [role=switch]:checked').click();
+      await sleep(300);
+      check('переключатель — через сервер', calls.includes('POST /api/automations/a1/pause'));
+      document.querySelector('#menu [data-tab=inbox]').click();
+      await sleep(400);
+      check('уведомления', document.querySelectorAll('#inbox .notice').length === 2 && document.querySelectorAll('#inbox .notice.unread').length === 1);
+      fits('уведомления');
+    }
     await go('files');
     await sleep(300);
     check('папки', document.querySelector('#entries .name').textContent === 'Assistant');
@@ -118,7 +174,7 @@
     await go('home');
     $('talk').click();
     await sleep(600);
-    check('экран разговора', visible($('voice')) && visible($('voiceDone')) && $('voiceIcon').querySelector('svg'));
+    check('экран разговора', visible($('voice')) && visible($('voiceDone')) && $('voiceIcon').querySelector('canvas'));
     fits('разговор');
     $('voiceExit').click();
     check('«Отменить» закрывает', $('voice').hidden);

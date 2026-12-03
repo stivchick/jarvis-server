@@ -25,7 +25,13 @@ const Icons = (() => {
     download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
     send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
     tasks: '<path d="M9 6h11M9 12h11M9 18h11M3 6l1.5 1.5L7 5m-4 7 1.5 1.5L7 11"/>',
-    bookmark: '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/>', // вкладка «Память»; в приложении её пока нет
+    bookmark: '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4z"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    bolt: '<path d="M13 2.5 5 13.5h6l-1 8 8-11h-6z"/>',
+    panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2.5"/><path d="M9 20h6M12 16v4"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   };
   function make(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

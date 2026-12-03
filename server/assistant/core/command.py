@@ -12,8 +12,8 @@ from urllib.parse import unquote_plus
 from google.genai import types
 
 # Начала слов (ё заменено на е).
-OPEN = ("откро", "откры", "запус", "запущ", "включ", "вруби", "врубай", "стартуй", "покаж", "open", "launch", "start",
-        "run")
+OPEN = ("откро", "откры", "запус", "запущ", "включ", "вруби", "врубай", "стартуй", "покаж", "зайд", "зайти", "заход",
+        "open", "launch", "start", "run")
 CLOSE = ("закро", "закры", "выключ", "выруб", "заверш", "убей", "убить", "выйд", "выйти", "выход", "close", "quit",
          "exit", "kill")
 FOCUS = (*OPEN, "переключ", "перейд", "активир", "вывед", "верн", "switch", "focus", "show", "back")
@@ -227,6 +227,19 @@ class Command:
     def says(self, text: str) -> bool:
         """Прозвучало ли это (все значимые слова) в самом последнем сообщении."""
         return bool(text.strip()) and _mentioned(text, self.text)
+
+    def covers(self, values: Iterable[str], share: float = 0.5) -> bool:
+        """Взят ли запрос из слов пользователя: большая часть значимых слов каждого значения есть в последнем
+        сообщении (или двух прежних), а числа из 4 и более цифр — все. Модель уточняет запрос, но не вписывает чужое."""
+        said = stems(f"{self.text} {self.earlier}", 5)
+        digits = set(re.findall(r"\d{4,}", f"{self.text} {self.earlier}"))
+        for value in values:
+            words = stems(value, 5)
+            if any(number not in digits for number in re.findall(r"\d{4,}", value)):
+                return False
+            if words and len(words & said) < share * len(words):
+                return False
+        return True
 
     def names(self, targets: Iterable[Iterable[str]]) -> bool:
         """Названы ли все цели; для каждой достаточно одного из вариантов названия."""

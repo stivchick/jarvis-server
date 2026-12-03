@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -14,7 +14,7 @@ from assistant.core.agent import Agent
 from assistant.core.context import ContextBuilder, Window
 from assistant.core.policy import Trust
 from assistant.core.tasks import TaskRuntime
-from assistant.core.tool import current_images
+from assistant.core.tool import current_images, current_mode
 from assistant.errors import ToolError
 from assistant.services.gemini import GeminiClient
 from assistant.storage.chats import FOREIGN, ChatStore
@@ -58,6 +58,8 @@ class Conversation:
                  permissions: Permissions | None = None) -> None:
         self.agent = agent
         self.vision = vision
+        # Итог кнопки — в идущий разговор Live (LiveManager.confirmed); задаёт container.
+        self.after_confirm: Callable[[str, bool, str], Awaitable[None]] | None = None
         self._permissions = permissions
         self.tasks = tasks
         self._gemini = gemini
@@ -282,6 +284,7 @@ class Conversation:
         if not heard:
             return "Не расслышал команду."
         chat_id = await asyncio.to_thread(self._chats.latest) or uuid.uuid4().hex
+        current_mode.set("standard")
         result = await self.answer(heard, chat_id)
         return result["reply_text"] + (" Нужно подтверждение на экране." if result.get("confirm") else "")
 
@@ -291,12 +294,22 @@ class Conversation:
         reply, files, chat = await self.agent.confirm(key, approve, actions, outcome)
         if chat:
             extra: dict[str, Any] = {"files": files} if files else {}
+            if outcome.get("search"):
+                extra["search"] = outcome["search"]
             if actions:
                 extra["actions"] = actions
             if outcome.get("task"):
                 extra["task"] = outcome["task"]
             await asyncio.to_thread(self._chats.add, chat, "note", reply, extra)
         result: dict[str, Any] = {"reply_text": reply, "files": files}
+        for field in ("search", "open_on_phone"):  # карточки и «открой на телефоне» — как в обычном ответе
+            if outcome.get(field):
+                result[field] = outcome[field]
+        if self.after_confirm is not None:  # кнопку показал разговор Live: он продолжается с итогом
+            try:
+                await self.after_confirm(key, approve, reply)
+            except Exception:
+                log.exception("Итог кнопки не передан в Live")
         if outcome.get("task") and self.tasks:  # итог кнопки — результат действия задачи, и задача идёт дальше
             await self.tasks.confirmed({**outcome, "key_id": key}, reply)
             result["task_id"] = outcome["task"]

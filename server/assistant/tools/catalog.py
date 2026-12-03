@@ -411,7 +411,7 @@ def _file_changes(fileops: FileOps) -> list[Tool]:
         tool("move_file", "Переместить или переименовать файл; target — папка или новое имя", fileops.move_file,
              command.MOVE, "Переместить файл", "target", target=TEXT),
         tool("delete_file", "Удалить файл в корзину", fileops.delete_file, command.DELETE, "Удалить в корзину",
-             critical=always),  # удаление — кнопкой (кроме уровня «Расширенный»)
+             critical=always),  # удаление — кнопкой на любом уровне
     ]
 
 

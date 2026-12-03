@@ -546,22 +546,21 @@ class DirectActionTests(unittest.TestCase):
         with fake_tools(web_search=lambda **kw: []):
             self.say("что нового", ("web_search", {"query": "q"}))
 
-    def setUp_extended(self):  # удаление без кнопки — только на уровне «Расширенный» (server/AUTONOMY.md)
-        PERMISSIONS.set_autonomy("extended")
-
     def test_clean_chat_needs_no_buttons(self):
-        self.setUp_extended()
         functions = {n: Mock(return_value="ок") for n in ("open_app", "close_app", "focus_app", "open_file", "write_file",
-                                                          "make_folder", "copy_file", "move_file", "delete_file")}
+                                                          "make_folder", "copy_file", "move_file")}
         calls = [("open_app", {"name": "блокнот"}), ("close_app", {"name": "блокнот"}), ("focus_app", {"name": "блокнот"}),
                  ("open_file", {"path": "план.txt"}), ("write_file", {"path": "a.txt", "text": "x"}),
                  ("make_folder", {"path": "d"}), ("copy_file", {"path": "план.txt", "target": "b.txt"}),
-                 ("move_file", {"path": "план.txt", "target": "c.txt"}), ("delete_file", {"path": "план.txt"})]
+                 ("move_file", {"path": "план.txt", "target": "c.txt"})]
         with fake_tools(**functions):
             for call in calls:
                 self.assertEqual(self.say("сделай", call), [])
         for name, function in functions.items():
             function.assert_called_once()
+        PERMISSIONS.set_autonomy("extended")  # удаление — кнопкой на любом уровне (server/AUTONOMY.md)
+        with fake_tools(delete_file=Mock(return_value="ок")):
+            self.assertEqual(len(self.say("удали план", ("delete_file", {"path": "план.txt"}))), 1)
 
     def test_after_foreign_text_only_what_user_named(self):
         self.taint()
@@ -3403,6 +3402,8 @@ class EverydayTests(unittest.TestCase):
         self.assertTrue(need("personal", "write_file", {"path": "a.txt", "text": "x", "mode": "replace"}, "замени a"))
         self.assertFalse(need("personal", "write_file", {"path": "a.txt", "text": "x", "mode": "create"}, "создай a"))
         self.assertTrue(need("extended", "type_text", {"name": "блокнот", "text": "x"}, "напиши x"))  # всегда кнопка
+        self.assertTrue(need("extended", "delete_file", {"path": "план.txt"}, "удали план"))
+        self.assertTrue(need("extended", "write_file", {"path": "a.txt", "text": "x", "mode": "replace"}, "замени a"))
         r = self.client.put("/api/autonomy", headers=KEY, json={"level": "cautious"})
         self.assertEqual(r.json()["level"], "cautious")
         self.assertEqual(self.client.put("/api/autonomy", headers=KEY, json={"level": "max"}).status_code, 400)
@@ -3444,6 +3445,23 @@ class EverydayTests(unittest.TestCase):
             r = self.client.post("/api/search/open", headers=KEY,
                                  json={"chat_id": "other", "search_id": cards["search_id"], "number": 3})
             self.assertEqual(r.status_code, 400)
+
+    def test_voice_gets_cards_and_button_result_is_readable(self):
+        tools = AGENT.tools["open_result"].function.__self__
+        with patch.object(search, "_from_page", return_value=self.found()),                 patch.object(tools, "opener", Mock(return_value="Страница открыта в браузере; браузер на переднем плане.")),                 patch.object(S.gemini, "transcribe", AsyncMock(return_value="найди гайд на линга")),                 patch.object(S.gemini.client.aio.models, "generate_content", new=AsyncMock(side_effect=[
+                    reply(call=("youtube_search", {"query": "гайд Линг"})), reply("Нашёл пять видео.")])):
+            r = self.client.post("/api/voice", headers=KEY, data={"session_id": "v"},
+                                 files={"audio": ("a.wav", b"RIFF" + b"0" * 2000, "audio/wav")})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(len(r.json()["search"]["items"]), 5)  # Standard Voice — те же карточки
+        PERMISSIONS.set_autonomy("cautious")
+        with patch.object(tools, "opener", Mock(return_value="Страница открыта в браузере; браузер на переднем плане.")):
+            r = self.chat("открой второе", ("open_result", {"number": 2}), chat="v")
+            self.assertEqual(len(r["confirm"]), 1)  # «Осторожный»: открытие — кнопкой
+            done = self.client.post("/api/confirm", headers=KEY, json={"id": r["confirm"][0]["id"], "approve": True})
+        text = done.json()["reply_text"]
+        self.assertTrue(text.startswith("Открыл видео №2"), text)
+        self.assertNotIn("{", text)
 
     def test_failed_search_is_not_invented(self):
         with patch.object(search, "_from_page", side_effect=ValueError("нет")), \

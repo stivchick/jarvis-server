@@ -27,6 +27,9 @@ import main  # noqa: E402
 from assistant.core import live as live_module, proactive as proactive_module  # noqa: E402
 from assistant.core.live import LiveManager  # noqa: E402
 from assistant.storage.permissions import TITLES  # noqa: E402
+from assistant.core.agent import readable  # noqa: E402
+from assistant.tools import search as search_module  # noqa: E402
+from unittest.mock import Mock, patch  # noqa: E402
 
 proactive_module.Proactive._run = lambda self: asyncio.sleep(10 ** 6)
 KEY = {"X-API-Key": "k" * 32}
@@ -38,7 +41,7 @@ class FakeLink:
     def __init__(self, loop):
         self.loop = loop
         self.inbox: asyncio.Queue = asyncio.Queue()
-        self.audio, self.frames, self.history, self.responses = [], [], [], []
+        self.audio, self.frames, self.history, self.responses, self.turns = [], [], [], [], []
 
     def push(self, message):  # из потока теста
         self.loop.call_soon_threadsafe(self.inbox.put_nowait, message)
@@ -54,6 +57,9 @@ class FakeLink:
 
     async def send_tool_responses(self, responses):
         self.responses.append(responses)
+
+    async def send_turn(self, turns):
+        self.turns.append(turns)
 
     async def receive(self):
         while True:
@@ -379,6 +385,87 @@ class LimitTests(Base):
                 break
             time.sleep(0.02)
         self.assertIsNone(LIVE.active)
+
+
+def heard(text, finished=False):
+    return server(input_transcription=types.Transcription(text=text, finished=finished))
+
+
+class VoiceTurnTests(Base):
+    """server/AUTONOMY.md: Live — та же автономность, что в чате; реплика берётся из расшифровки, даже поздней."""
+
+    VIDEOS = [search_module._item(f"vid{n:08d}", f"Гайд {n}", "Канал", 600) for n in range(1, 7)]
+
+    def answers(self, link, count=1):
+        for _ in range(200):
+            if len(link.responses) >= count:
+                return link.responses[count - 1][0].response
+            time.sleep(0.02)
+        self.fail("нет ответа инструменту")
+
+    def test_call_before_transcript_in_parts_runs_without_button(self):
+        S.permissions.update({"browser": True})
+        opener = Mock(return_value="Страница открыта в браузере; браузер на переднем плане.")
+        tools = S.agent.tools["open_result"].function.__self__
+        with patch.object(search_module, "_from_page", return_value=self.VIDEOS), patch.object(tools, "opener", opener):
+            ws, link = self.open()
+            session = LIVE.active
+            session.trust.tainted = session.trust.private = True  # кадры экрана уже были: самый строгий случай
+            link.push(tool_call("youtube_search", query="гайд Линг Mobile Legends"))  # вызов раньше расшифровки
+            link.push(heard("Найди гайд "))
+            link.push(heard("на Линга в мобайл легендс", finished=True))
+            result = self.answers(link)
+            self.assertNotIn("status", result)
+            self.assertEqual(result["result"]["results"][1]["title"], "Гайд 2")
+            cards = self.until(ws, "search")["search"]
+            self.assertEqual(len(cards["items"]), 5)
+            link.push(spoken("Нашёл пять видео."))
+            link.push(server(turn_complete=True))
+            link.push(heard("Давай второе."))  # новая реплика: пауза в расшифровке заканчивает её
+            link.push(tool_call("open_result", number=2))
+            result = self.answers(link, 2)
+            self.assertIn("Открыл видео №2", result["result"])
+            opener.assert_called_once_with("https://www.youtube.com/watch?v=vid00000002")
+            ws.send_json({"type": "end"})
+
+    def test_old_reply_is_not_a_new_command(self):
+        S.permissions.update({"apps": True})
+        ws, link = self.open()
+        session = LIVE.active
+        session.trust.tainted = True
+        link.push(heard("Найди гайд", finished=True))
+        link.push(spoken("Нашёл."))
+        link.push(server(turn_complete=True))
+        time.sleep(0.2)
+        link.push(tool_call("set_volume", level=100))  # новой реплики нет: прошлая «найди» — не согласие
+        self.until(ws, "confirm")
+        ws.send_json({"type": "end"})
+
+    def test_button_result_continues_the_conversation(self):
+        ws, link = self.open()
+        link.push(tool_call("remember", text="кофе без сахара", category="preference"))  # реплики нет — кнопка
+        item = self.until(ws, "confirm")["items"][0]
+        self.assertEqual(LIVE.active.state, "waiting_confirmation")
+        answer = self.client.post("/api/confirm", headers=KEY, json={"id": item["id"], "approve": True})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        event = self.until(ws, "confirmed")
+        self.assertTrue(event["approved"])
+        self.assertNotIn("{", event["text"])  # итог по-человечески, не словарь
+        for _ in range(100):
+            if link.turns:
+                break
+            time.sleep(0.02)
+        turns = link.turns[0]
+        self.assertEqual([t.role for t in turns], ["model", "user"])
+        self.assertIn("Служебное", turns[-1].parts[0].text)
+        self.assertEqual(len(link.responses), 1)  # закрытый вызов повторно не отвечается
+        ws.send_json({"type": "end"})
+
+    def test_readable_results(self):
+        self.assertEqual(readable({"result": "Telegram открыт."}), "Telegram открыт.")
+        self.assertEqual(readable({"results": [{"n": 1, "title": "Гайд", "channel": "MLBB", "url": "https://x"}],
+                                   "search_id": "ab12"}), "1. Гайд — MLBB")
+        self.assertNotIn("{", readable({"status": "ок", "id": 5}))
 
 
 if __name__ == "__main__":

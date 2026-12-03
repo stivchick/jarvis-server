@@ -21,6 +21,8 @@ current_chat: ContextVar[str] = ContextVar("current_chat", default="")
 current_images: ContextVar[tuple[str, ...]] = ContextVar("current_images", default=())
 # Выполняется ли действие после нажатия «Разрешить» (запись в памяти тогда — «подтверждено кнопкой»).
 by_button: ContextVar[bool] = ContextVar("by_button", default=False)
+# Откуда пришла просьба (для журнала разработчика о кнопках): chat, standard (голос) или live.
+current_mode: ContextVar[str] = ContextVar("current_mode", default="chat")
 
 
 # Смысл внешнего действия. Всё, кроме read, — изменение: свежая кнопка, защита от повтора в задаче, журнал.
@@ -59,7 +61,7 @@ class Tool:
     # Обычное обратимое действие (программа, окно, поиск, браузер, звук): по прямой просьбе — без кнопки и после
     # чужого текста, если в последнем сообщении пользователя есть глагол из verbs (уровень «Персональный»).
     everyday: bool = False
-    # Существенное (удаление, перезапись): кнопка на уровнях «Осторожный» и «Персональный», даже по прямой просьбе.
+    # Существенное (удаление, перезапись): кнопка на любом уровне автономности, даже по прямой просьбе.
     critical: Callable[[Args], bool] = _never
     opens_url: bool = False   # обращается по адресу, выбранному моделью
     confirm: Callable[[Args], bool] = _never          # требует кнопки при любых обстоятельствах

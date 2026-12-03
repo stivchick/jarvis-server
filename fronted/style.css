@@ -551,3 +551,5 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 .result-words .btn{min-height:36px;margin-top:4px}
 #autonomy select{width:100%;min-height:44px}
 @media (max-width:720px){.result{flex-direction:column}.result img{width:100%;height:auto;aspect-ratio:16/9}}
+.results-pane{width:100%;max-height:42vh;overflow:auto;text-align:left}
+.results-pane:empty{display:none}

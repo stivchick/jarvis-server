@@ -285,5 +285,7 @@ class SearchTools:
         cards = {"search_id": found["id"], "kind": found["kind"], "query": found["query"], "source": found["source"],
                  "items": [{k: v for k, v in item.items() if k != "seconds"} for item in items],
                  "more": end < len(found["items"])}
-        return {"search_id": found["id"], "source": found["source"], "query": found["query"],
-                "shown": f"{start + 1}–{end} из {len(found['items'])}", "results": model, "_cards": cards}
+        return {"results": model, "shown": f"{start + 1}–{end} из {len(found['items'])}", "source": found["source"],
+                "search_id": found["id"],  # только для open_result по прошлому поиску; пользователю не называется
+                "for_user": "Пользователь видит эти результаты карточками. Назови номера и суть названий, без ссылок.",
+                "_cards": cards}

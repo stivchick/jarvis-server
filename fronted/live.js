@@ -155,8 +155,11 @@ const Live = (app) => {
       $('liveScreen').textContent = L.screen ? 'Остановить показ' : 'Показать экран';
       $('liveVideo').hidden = m.source === 'off';
     } else if (m.type === 'task') $('liveHint').textContent = 'Задача запущена. Результат появится в чате.';
-    else if (m.type === 'search') { // карточки сохранены в чате; здесь — коротко, что нашлось
-      $('liveHint').textContent = m.search.items.map((i) => `${i.n}. ${i.title}`).join('\n');
+    else if (m.type === 'search') { // те же карточки, что в чате; список живёт до нового поиска
+      if (app.cards) $('liveResults').replaceChildren(app.cards(m.search, () => { $('liveHint').textContent = 'Скажите «покажи ещё».'; }));
+    } else if (m.type === 'confirmed') { // кнопку нажали здесь или на другом устройстве: итог озвучит модель
+      $('liveAsk').replaceChildren();
+      $('liveAnswer').textContent = m.text || '';
     }
     else if (m.type === 'error') fallback(m.message);
     else if (m.type === 'closed') end(m.reason);
@@ -229,6 +232,7 @@ const Live = (app) => {
   function close() {
     end();
     L.open = false;
+    $('liveResults').replaceChildren();
     $('live').hidden = true;
     $('menu').inert = $('page').inert = false;
     app.sync();

@@ -464,6 +464,9 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
   карточки — в `extra` сообщения ассистента (`messages[].search` в `/api/state`).
 - `open_on_phone` — адрес https, который телефон открывает сам («открой на телефоне»). В Live — события
   `{"type": "search", "search": {...}}` и `{"type": "open_url", "url": "..."}`.
+- `/api/confirm` тоже может вернуть `search` и `open_on_phone` (кнопка у поиска или открытия). Если кнопка из Live,
+  сессия получает итог и озвучивает его; в WebSocket — событие `{"type": "confirmed", "id", "approved", "text"}`
+  (клиент убирает карточку кнопки и показывает `text`). `reply_text` кнопки — читаемый текст, без JSON и служебных полей.
 - `POST /api/search/open`, JSON `{"chat_id", "search_id", "number"}` → `{"text"}`: открыть результат этого чата в
   браузере ПК (на переднем плане). 400 с `detail` — нет такого результата в этом чате, устарел или ПК выключен.
 - `GET /api/autonomy` → `{"level", "levels": {ключ: подпись}}`; `PUT /api/autonomy` с `{"level": "cautious"|"personal"|

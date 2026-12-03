@@ -38,7 +38,15 @@ Live сам не включается: ни по «Джарвис», ни при
   1,5× реального времени, очередь 25 фрагментов — старые теряются); JSON `mute`/`unmute`/`end`/`image`
   (`data` — base64)/`video` (`source`: `screen`|`camera`|`off`)/`frame`. Сервер шлёт двоичный PCM16 24 кГц и JSON
   `state` (connecting, listening, processing, speaking, interrupted, waiting_confirmation, closed, error),
-  `transcript`, `interrupted`, `confirm`, `usage`, `warning`, `notice`, `video`, `task`, `error`, `closed`.
+  `transcript`, `interrupted`, `confirm`, `confirmed`, `search`, `open_url`, `usage`, `warning`, `notice`, `video`,
+  `task`, `error`, `closed`.
+- Голосовой ход: Gemini часто присылает вызов инструмента раньше расшифровки речи. Вызов ждёт расшифровку своего хода
+  (до 1,5 с: пока не пришёл `finished` или 0,4 с без новых слов), Command — из неё и пары прошлых реплик этого
+  разговора (`earlier`). Не дождались — Command из того, что есть, а в журнале причина кнопки помечена «реплика=неполная».
+- После кнопки: `/api/confirm` выполняет действие как обычно и передаёт итог в сессию (`LiveSession.confirmed`):
+  событие `confirmed` клиенту и ход «итог + служебная просьба сказать его» модели; состояние выходит из
+  `waiting_confirmation`. Результаты поиска — событием `search`, те же карточки, что в чате (поле прокручивается,
+  держится до нового поиска).
 - Перебивание: VAD Live (`START_OF_ACTIVITY_INTERRUPTS`); по `interrupted` клиент сбрасывает очередь, а сервер не
   пересылает поздние фрагменты прерванного ответа. Прерванный ответ сохраняется с пометкой «ответ прерван».
 - История: завершённый ход — две реплики в обычном чате (`extra.live`), без промежуточных слов и без звука.

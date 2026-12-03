@@ -307,6 +307,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     live = LiveManager(settings, permissions, db, agent, chats, context, settings.system_prompt,
                        (settings.history_max_messages, settings.history_max_chars),
                        lambda: GeminiLive(gemini.client), screen_service.grab)
+    conversation.after_confirm = live.confirmed  # итог кнопки продолжает разговор Live
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,

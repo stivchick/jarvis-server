@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import BaseModel
 
 from assistant.api.deps import Services
+from assistant.core.tool import current_mode
 from assistant.errors import ApiError
 from assistant.services.endpoint import MAX_BYTES
 
@@ -83,6 +84,7 @@ async def voice(services: Services, audio: UploadFile = File(...), session_id: s
         if not heard:
             return {"transcript": "", "reply_text": "Не расслышал. Повторите, пожалуйста.",
                     "reply_audio_base64": None}
+        current_mode.set("standard")  # для журнала разработчика о кнопках
         return await services.conversation.answer(heard, session_id)
     finally:
         await audio.close()  # удаляет временный файл загрузки, если он создавался

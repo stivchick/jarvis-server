@@ -98,6 +98,38 @@ final class SearchCards {
         return list;
     }
 
+    /** Действия карточек в голосовых экранах: «На ПК» — POST /api/search/open фоном, итог всплывающей строкой;
+     *  «Ещё» — подсказка сказать это голосом. Чат — тот, в котором искали (результаты чужих чатов сервер не откроет). */
+    static Actions remote(final Activity activity, final Api api, final String chat, final Runnable more) {
+        return new Actions() {
+            public void openOnPc(final String searchId, final int number) {
+                new Thread() {
+                    public void run() {
+                        String text;
+                        try {
+                            Api.Reply reply = api.send("POST", "/api/search/open", new JSONObject().put("chat_id", chat)
+                                    .put("search_id", searchId).put("number", number).toString());
+                            JSONObject body = new JSONObject(reply.body);
+                            text = body.optString("text", body.optString("detail", "Не удалось открыть."));
+                        } catch (Exception e) {
+                            text = "Нет связи с компьютером.";
+                        }
+                        final String shown = text;
+                        activity.runOnUiThread(new Runnable() {
+                            public void run() {
+                                android.widget.Toast.makeText(activity, shown, android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                }.start();
+            }
+
+            public void more() {
+                more.run();
+            }
+        };
+    }
+
     /** Открыть на телефоне: только https (результаты поиска и ответ сервера), обычным Intent без особых прав. */
     static void openHere(Activity activity, String url) {
         if (url == null || !url.startsWith("https://")) {

@@ -387,9 +387,16 @@ const Voice = (app) => {
       V.unheard = 0;
       $('voiceSaid').textContent = data.transcript;
       $('voiceAsk').replaceChildren(...(data.confirm || []).map(ask));
+      results(data.search);
       answer(data.reply_text, asked);
       $('voiceAsk').lastElementChild?.scrollIntoView({ block: 'nearest' }); // кнопки видны и под длинным ответом
     });
+  }
+
+  // Карточки поиска — те же, что в чате; остаются, пока выбирают, и меняются только новым поиском.
+  function results(found) {
+    if (!found?.items?.length || !app.cards) return;
+    $('voiceResults').replaceChildren(app.cards(found, () => { $('voiceHint').textContent = 'Скажите «покажи ещё».'; }));
   }
 
   function answer(text, asked) {
@@ -418,6 +425,7 @@ const Voice = (app) => {
         request('/api/confirm', {
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id, approve }),
         }, (data, asked) => {
+          results(data.search);
           answer(data.reply_text, asked);
           if (data.files?.length) {
             $('voiceAnswer').append(Object.assign(document.createElement('div'), { textContent: 'Сохранить файл можно в чате.' }));

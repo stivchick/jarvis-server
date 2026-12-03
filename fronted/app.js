@@ -721,7 +721,8 @@
   };
 
   // Карточки результатов поиска (server/AUTONOMY.md): все сведения — из ответа источника, ссылки не основной интерфейс.
-  function searchCards(found) {
+  // more — что делает «Ещё результаты»: в чате — фраза, в голосовых режимах — подсказка сказать её.
+  function searchCards(found, more) {
     const box = document.createElement('div');
     box.className = 'results';
     for (const item of found.items) {
@@ -757,7 +758,7 @@
     const foot = Object.assign(document.createElement('small'), { className: 'muted', textContent: 'Источник: ' + found.source });
     box.append(foot);
     if (found.more) {
-      box.append(button('Ещё результаты', () => { $('text').value = 'Покажи ещё результаты'; sendText(); }));
+      box.append(button('Ещё результаты', more || (() => { $('text').value = 'Покажи ещё результаты'; sendText(); })));
     }
     return box;
   }
@@ -924,7 +925,7 @@
   }
 
   const talk = Voice({
-    api, explain, sessionId, sync,
+    api, explain, sessionId, sync, cards: searchCards,
     rate: () => voice.rate,
     isLocal: () => state?.local === true,
     began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
@@ -996,7 +997,7 @@
     store.get('voiceMode') === 'live' ? live.open() : talk.open();
   };
   // Режим выбирает пользователь: Live сам не включается, Standard — по умолчанию.
-  const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, isLocal: () => state?.local === true,
+  const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, cards: searchCards, isLocal: () => state?.local === true,
     standard: () => talk.open() });
   $('voiceMode').onclick = () => { talk.close(); store.set('voiceMode', 'live'); live.open(); };
   $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };

@@ -23,6 +23,7 @@ class LiveLink(Protocol):
     async def send_frame(self, data: bytes, mime: str) -> None: ...
     async def send_history(self, turns: list[types.Content]) -> None: ...
     async def send_tool_responses(self, responses: list[types.FunctionResponse]) -> None: ...
+    async def send_turn(self, turns: list[types.Content]) -> None: ...
     def receive(self) -> AsyncIterator[types.LiveServerMessage]: ...
 
 
@@ -63,6 +64,10 @@ class _SdkLink:
 
     async def send_tool_responses(self, responses: list[types.FunctionResponse]) -> None:
         await self._session.send_tool_response(function_responses=responses)
+
+    async def send_turn(self, turns: list[types.Content]) -> None:
+        """Ход без голоса (итог кнопки подтверждения): модель отвечает на него сразу."""
+        await self._session.send_client_content(turns=turns, turn_complete=True)
 
     async def receive(self) -> AsyncIterator[types.LiveServerMessage]:
         # receive() SDK заканчивается на turn_complete: следующий ход — новый вызов.

@@ -14,7 +14,7 @@ from assistant.core.command import Command
 from assistant.core.pending import PendingAction, PendingActions
 from assistant.core.policy import Policy, Trust
 from assistant.core.resources import Resources
-from assistant.core.tool import Args, Tool, by_button, current_chat
+from assistant.core.tool import Args, Tool, by_button, current_chat, current_mode
 from assistant.errors import ToolError, UnknownOutcome
 from assistant.storage.context import as_text
 from assistant.tools.info import get_time
@@ -28,6 +28,33 @@ STEP_TIMEOUT = 20  # один шаг сценария, секунд
 WAITING = {"status": "ждёт подтверждения пользователя кнопкой, ещё НЕ выполнено"}
 PERSONAL_NOTE = "Здесь сведения из вашей долговременной памяти: после «Разрешить» они уйдут во внешний сервис."
 
+def readable(result: Any) -> str:
+    """Итог действия для человека (кнопка, голос): текст как есть, у словаря — его смысловое поле, у списка —
+    названия по строкам. Без представления Python и служебных ключей."""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        for key in ("result", "message", "text", "status"):
+            if isinstance(result.get(key), str):
+                return result[key]
+        rows = result.get("results")
+        if isinstance(rows, list):
+            return readable(rows) or "Ничего не найдено."
+        shown = {k: v for k, v in result.items() if not k.startswith("_") and k not in ("id", "url", "search_id")
+                 and isinstance(v, (str, int, float))}
+        return "; ".join(f"{k}: {v}" for k, v in shown.items()) or "Готово."
+    if isinstance(result, list):
+        lines = []
+        for number, row in enumerate(result, 1):
+            if isinstance(row, dict):
+                title = row.get("title") or row.get("name") or row.get("text") or ""
+                lines.append(f"{row.get('n', number)}. {title}" + (f" — {row['channel']}" if row.get("channel") else ""))
+            else:
+                lines.append(str(row))
+        return "\n".join(lines)
+    return "Готово." if result is None else str(result)
+
+
 # Что пользователь хочет: ответ, поиск, открытие или действие (server/AUTONOMY.md).
 INTENTS = ("Различай намерения. Вопрос («что такое Telegram?») — ответ. «Найди информацию», «что пишут о…» — "
            "web_search и ответ по найденному. «Поищи в Google», «загугли» — browser_search: страница поиска в "
@@ -39,7 +66,9 @@ INTENTS = ("Различай намерения. Вопрос («что тако
            "browser_control; пауза и треки — media_control; громкость — set_volume. «Не открывай…» — не открывай. "
            "Есть инструмент — выполни поручение сам, а не объясняй, как это сделать, и не присылай ссылку вместо "
            "открытия. После действия отвечай коротко («Telegram открыт», «Открываю второе видео»), строго по "
-           "результату инструмента: если окно не удалось вывести на передний план или оно не появилось, так и скажи.")
+           "результату инструмента: если окно не удалось вывести на передний план или оно не появилось, так и скажи. "
+           "Не зачитывай и не пиши ссылки, идентификаторы (search_id, id видео), названия полей и служебные статусы: "
+           "о найденном — номер, название, канал и, если важно, длительность.")
 
 Generate = Callable[[list[types.Content], types.GenerateContentConfig],
                     Awaitable[types.GenerateContentResponse]]
@@ -95,7 +124,9 @@ class GateBusy(ToolError):
 class _Turn:
     """Состояние одного ответа: что ждёт кнопки и что уже сделано."""
 
-    def __init__(self, trust: Trust, chat: str, command: Command, task: TaskHooks | None = None) -> None:
+    def __init__(self, trust: Trust, chat: str, command: Command, task: TaskHooks | None = None,
+                 complete: bool = True) -> None:
+        self.complete = complete  # реплика пользователя получена целиком (в Live расшифровка может опоздать)
         self.trust = trust
         self.chat = chat
         self.command = command
@@ -283,13 +314,14 @@ class Agent:
         return "" if task else "Слишком много шагов. Разбейте просьбу на части.", turn.waiting
 
     async def live_call(self, call: types.FunctionCall, trust: Trust, chat: str, said: str, allowed: set[str],
-                        log_to: list[journal.Entry] | None = None,
-                        info: dict[str, Any] | None = None) -> tuple[types.FunctionResponse, list[Confirmation]]:
+                        log_to: list[journal.Entry] | None = None, info: dict[str, Any] | None = None,
+                        earlier: str = "", complete: bool = True) -> tuple[types.FunctionResponse, list[Confirmation]]:
         """Один вызов инструмента из JARVIS Live — тем же путём, что в run(): Policy, права, Trust, кнопки, журнал.
         said — завершённая реплика пользователя (транскрипция его речи): только она — Command; пустая — всё
         чувствительное по кнопке. Аргументы вызова согласием не считаются. allowed — набор инструментов Live."""
-        command = Command.of([types.Content(role="user", parts=[types.Part(text=said)])]) if said else Command()
-        turn = _Turn(trust, chat, command)
+        command = Command(said, earlier) if said else Command()  # earlier — прошлые реплики («открой его»)
+        turn = _Turn(trust, chat, command, complete=complete)
+        current_mode.set("live")
         turn.names = {t.name for t in self._declared(False) if t.name in allowed}
         if log_to is not None:
             turn.log = log_to
@@ -377,12 +409,19 @@ class Agent:
         self.policy.check_permission(tool, args)
         if tool.check:
             tool.check(args)
-        confirm = self.policy.needs_confirmation(tool, args, turn.trust, turn.command, self.policy.level())
+        level = self.policy.level()
+        why = self.policy.reason(tool, args, turn.trust, turn.command, level)
+        confirm = bool(why)
         if turn.task:
             confirm = turn.task.guard(tool, args) or confirm  # повтор сделанного — отказ, неизвестного — кнопка
             if getattr(turn.task, "automated", False) and tool.changes:  # расписание не даёт права что-то менять
                 confirm = True
         if confirm:
+            # Журнал разработчика: почему кнопка (без слов пользователя и аргументов) — «Live снова спросил про поиск».
+            log.info("Кнопка: режим=%s инструмент=%s уровень=%s реплика=%s чужой=%s личное=%s причина=%s",
+                     current_mode.get(), name, level, "полная" if turn.command.text and turn.complete else
+                     ("неполная" if turn.command.text else "нет"), turn.trust.tainted, turn.trust.private,
+                     why or "задача")
             if tool.freeze and tool.freezes(args):
                 turn.trust.observe(tool)  # уточнение уже показывает модели чужой текст, даже если откажет
                 args = await asyncio.to_thread(tool.freeze, args)  # может сходить в сеть: не держит цикл событий
@@ -420,6 +459,8 @@ class Agent:
                 turn.info["search"] = output.pop("_cards")
             if "_phone_url" in output:
                 turn.info["open_on_phone"] = output.pop("_phone_url")
+        if isinstance(output, dict) and list(output) == ["result"]:
+            output = output["result"]  # без вложенного {"result": {"result": …}}
         if tool.foreign_result(output):  # до того, как модель увидит результат и вызовет что-то ещё
             turn.trust.tainted = True
         if tool.reveals:
@@ -561,10 +602,14 @@ class Agent:
             by_button.reset(pressed)
         if isinstance(result, dict) and "_images" in result:  # по кнопке снимок сохраняется, модели не уходит
             result = {k: v for k, v in result.items() if k not in ("_images", "_attachments")}
+        if isinstance(result, dict) and ("_cards" in result or "_phone_url" in result):
+            result = dict(result)  # карточки и адрес для телефона — клиенту, как в обычном ответе
+            report["search"] = result.pop("_cards", None)
+            report["open_on_phone"] = result.pop("_phone_url", None)
         status = journal.STARTED if tool.unfinished(result) else journal.DONE
         self._record(log_to, action.tool, action.args, status)
         report.update(status=status, untrusted=tool.untrusted or tool.foreign_result(result))
-        text = tool.render(result)
+        text = tool.render(result) if tool.render is not str else readable(result)
         if gate:
             await gate.end(tool, action.args, status, result, text)
         return text, [result] if tool.gives_file else [], action.chat

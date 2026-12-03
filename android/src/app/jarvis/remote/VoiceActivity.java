@@ -79,6 +79,7 @@ public class VoiceActivity extends Activity {
     private TextView youSaid;
     private TextView answer;
     private LinearLayout confirms;
+    private LinearLayout results; // карточки поиска: до нового поиска, следующая реплика их не стирает
     private ImageView micButton;
     private TextView doneButton;
 
@@ -208,6 +209,8 @@ public class VoiceActivity extends Activity {
         words.addView(answer, new LinearLayout.LayoutParams(-1, -2));
         confirms = Ui.column(this);
         words.addView(confirms, new LinearLayout.LayoutParams(-1, -2));
+        results = Ui.column(this);
+        words.addView(results, Ui.spaced(this, -1, 12));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(words);
@@ -482,6 +485,19 @@ public class VoiceActivity extends Activity {
 
     // ---------- запросы ----------
 
+    /** Те же карточки, что в чате (SearchCards): «На ПК», «На телефоне», «Ещё». */
+    private void results(JSONObject found) {
+        if (found == null || found.optJSONArray("items") == null) {
+            return;
+        }
+        results.removeAllViews();
+        results.addView(SearchCards.build(this, found, SearchCards.remote(this, api(), chatId(), new Runnable() {
+            public void run() {
+                hint.setText("Скажите «покажи ещё».");
+            }
+        })));
+    }
+
     private Api api() {
         return new Api(prefs.getString("url", ""), prefs.getString("key", ""));
     }
@@ -564,6 +580,7 @@ public class VoiceActivity extends Activity {
                 unheard = 0;
                 youSaid.setText(heard);
                 confirms.removeAllViews();
+                results(data.optJSONObject("search"));
                 show(data.optString("reply_text"));
                 if (!data.optString("open_on_phone").isEmpty()) { // «открой на телефоне»: обычный Intent
                     SearchCards.openHere(VoiceActivity.this, data.optString("open_on_phone"));
@@ -619,6 +636,7 @@ public class VoiceActivity extends Activity {
                     public void ok(JSONObject data) {
                         String reply = data.optString("reply_text");
                         JSONArray files = data.optJSONArray("files");
+                        results(data.optJSONObject("search"));
                         show(reply);
                         if (files != null && files.length() > 0) {
                             answer.append("\n\nСохранить файл можно в чате.");

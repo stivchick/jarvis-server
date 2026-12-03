@@ -48,6 +48,7 @@ public final class LiveActivity extends Activity {
     private Emblem emblem;
     private TextView title, hint, meter, said, answer, screenNote;
     private LinearLayout confirms;
+    private LinearLayout results; // карточки поиска: до нового поиска или конца разговора
     private ImageButtonRow rowButtons;
     private volatile LiveSocket socket;
     private volatile boolean running, muted, speaking, echoFree, choosing;
@@ -143,6 +144,8 @@ public final class LiveActivity extends Activity {
         words.addView(answer, Ui.spaced(this, -1, 10));
         confirms = Ui.column(this);
         words.addView(confirms, new LinearLayout.LayoutParams(-1, -2));
+        results = Ui.column(this);
+        words.addView(results, Ui.spaced(this, -1, 12));
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(words);
@@ -316,14 +319,17 @@ public final class LiveActivity extends Activity {
                 hint.setText(m.optString("message"));
             } else if (type.equals("task")) {
                 hint.setText("Задача запущена. Результат появится в чате.");
-            } else if (type.equals("search")) { // карточки сохранены в чате; здесь — номера и названия
-                JSONArray items = m.getJSONObject("search").optJSONArray("items");
-                StringBuilder lines = new StringBuilder();
-                for (int i = 0; items != null && i < items.length(); i++) {
-                    JSONObject item = items.getJSONObject(i);
-                    lines.append(i > 0 ? "\n" : "").append(item.optInt("n")).append(". ").append(item.optString("title"));
-                }
-                hint.setText(lines);
+            } else if (type.equals("search")) { // те же карточки, что в чате
+                results.removeAllViews();
+                results.addView(SearchCards.build(this, m.getJSONObject("search"), SearchCards.remote(this,
+                        new Api(prefs.getString("url", ""), prefs.getString("key", "")), chatId(), new Runnable() {
+                            public void run() {
+                                hint.setText("Скажите «покажи ещё».");
+                            }
+                        })));
+            } else if (type.equals("confirmed")) { // кнопку нажали здесь или на другом устройстве; итог скажет модель
+                confirms.removeAllViews();
+                answer.setText(m.optString("text"));
             } else if (type.equals("open_url")) { // «открой на телефоне» в разговоре
                 SearchCards.openHere(this, m.optString("url"));
             } else if (type.equals("video")) {

@@ -57,6 +57,10 @@ class Policy:
         self._permissions = permissions
         self._catalog = catalog
 
+    def level(self) -> str:
+        """Уровень автономности: cautious, personal (по умолчанию), extended."""
+        return self._permissions.autonomy()
+
     def check_permission(self, tool: Tool, args: Args) -> None:
         needed = [name for name in (tool.permission, tool.also_needs) if name]
         if tool.permission == "apps" and self._catalog and self._catalog.is_browser(args.get("name", "")):
@@ -82,8 +86,13 @@ class Policy:
         return personal_leaks(Policy.outgoing(tool, args), trust.personal, command.text)
 
     @staticmethod
-    def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command()) -> bool:
+    def needs_confirmation(tool: Tool, args: Args, trust: Trust, command: Command = Command(),
+                           level: str = "personal") -> bool:
+        """level — уровень автономности. Всё выше проверки уровня (confirm, задачи, личное из памяти, слова
+        пользователя для памяти и сценариев) действует на любом уровне."""
         if tool.confirm(args):
+            return True
+        if level != "extended" and tool.critical(args):
             return True
         if tool.starts_task and trust.tainted:  # чужой текст не заводит задач: только кнопкой пользователя
             return True
@@ -100,6 +109,16 @@ class Policy:
             sent = [[value] for value in tool.outbound(args) if str(value).strip()]
             if sent and not command.names(sent):
                 return True
+        if level == "cautious" and tool.changes and tool.mode != "task":
+            return True  # «Осторожный»: всё, что меняет что-то вне разговора, — кнопкой
+        if tool.everyday and level in ("personal", "extended"):  # шаги сценария («scenario») — по-прежнему
+            # Прямая просьба пользователя — достаточное согласие на обычное обратимое действие, даже если в чате уже
+            # был чужой текст (результаты поиска, страница): нужен глагол в его последнем сообщении, а если у действия
+            # есть цель (программа) — и она названа им самим. «Расширенный» — и без этого.
+            if level == "extended" or not trust.tainted:
+                return False
+            if command.orders(tool.verbs) and (tool.targets is None or command.names(tool.targets(args))):
+                return False
         if not trust.tainted and not (trust.private and tool.opens_url):
             return False
         # В чате уже был чужой текст. Без кнопки — только то, что пользователь назвал сам.

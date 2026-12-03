@@ -9,6 +9,8 @@ import android.view.View;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -157,6 +159,7 @@ public class SettingsActivity extends Activity {
 
     private void show(JSONObject data) {
         rights.removeAllViews();
+        autonomy(data.optJSONObject("autonomy_levels"), data.optString("autonomy"));
         JSONObject titles = data.optJSONObject("permission_titles");
         JSONObject values = data.optJSONObject("permissions");
         for (Iterator<String> names = titles.keys(); names.hasNext();) {
@@ -174,6 +177,58 @@ public class SettingsActivity extends Activity {
         }
         info.setText("Подключено.\n«Джарвис» на ПК: " + data.optString("jarvis")
                 + (data.optBoolean("pc_control") ? "" : "\nУправление ПК выключено в .env на компьютере."));
+    }
+
+    /** Уровень автономности (server/AUTONOMY.md): сколько обычных действий выполняется без кнопки. */
+    private void autonomy(JSONObject levels, String current) {
+        if (levels == null) {
+            return; // прежний сервер
+        }
+        rights.addView(Ui.text(this, "Самостоятельность", 15, Palette.TEXT, true));
+        RadioGroup group = new RadioGroup(this);
+        for (Iterator<String> keys = levels.keys(); keys.hasNext();) {
+            final String key = keys.next();
+            RadioButton choice = new RadioButton(this);
+            choice.setId(View.generateViewId());
+            choice.setText(levels.optString(key));
+            choice.setTextColor(Palette.TEXT);
+            choice.setButtonTintList(ColorStateList.valueOf(Palette.ACCENT));
+            choice.setMinHeight(Ui.dp(this, Ui.ICON));
+            group.addView(choice);
+            choice.setChecked(key.equals(current));
+            choice.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    setAutonomy(key);
+                }
+            });
+        }
+        rights.addView(group);
+        rights.addView(Ui.text(this, "Удаление, перезапись, отправка писем и ввод текста — всегда кнопкой.", 13,
+                Palette.FAINT, false));
+    }
+
+    private void setAutonomy(final String level) {
+        new Thread() {
+            public void run() {
+                String why = "Не удалось изменить уровень: нет связи с ПК.";
+                try {
+                    if (api().send("PUT", "/api/autonomy", new JSONObject().put("level", level).toString()).status
+                            == 200) {
+                        why = "";
+                    }
+                } catch (Exception ignored) {
+                    // ниже — сообщение
+                }
+                final String problem = why;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!problem.isEmpty()) {
+                            info.setText(problem);
+                        }
+                    }
+                });
+            }
+        }.start();
     }
 
     private void change(final String name, final boolean on, final Switch toggle) {

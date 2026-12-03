@@ -6,7 +6,7 @@ import time
 from assistant.config import AppSpec
 from assistant.errors import ToolError
 from assistant.storage.permissions import Permissions
-from assistant.tools import win32
+from assistant.tools import activation, win32
 from assistant.tools.apps import AppCatalog
 from assistant.tools.guard import program_name
 
@@ -16,6 +16,12 @@ ALLOWED_KEYS = (
     "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "f5", "ctrl+a",
     "ctrl+c", "ctrl+x", "ctrl+z", "ctrl+f", "ctrl+k", "ctrl+l", "ctrl+t", "ctrl+w", "alt+left", "alt+right",
 )
+# Браузер: штатные сочетания клавиш, только после проверки, что активно именно окно браузера.
+BROWSER_KEYS = {"new_tab": "ctrl+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab", "close_tab": "ctrl+w",
+                "back": "alt+left", "forward": "alt+right", "reload": "f5", "fullscreen": "f11",
+                "video_fullscreen": "f", "video_play_pause": "k", "focus": ""}
+APP_ACTIONS = ("focus", "minimize", "maximize", "restore", "close")
+MEDIA_ACTIONS = ("play_pause", "next", "previous", "stop")
 MAX_TYPED_CHARS = 2000
 MAX_KEYS = 10
 
@@ -41,17 +47,95 @@ class WindowTools:
         return [title for _, title in self._visible()][:40]
 
     def focus_app(self, name: str) -> str:
+        """Активировать уже открытое окно программы (свёрнутое — восстановить). Не запускает: для ввода с клавиатуры."""
         app = self._catalog.get(name)
         if _is_active(app):  # лишнее нажатие Alt открыло бы меню программы
             return f"Активно окно: {name}"
-        wanted = [p.lower() for p in app.processes]
-        handle = next((h for h, _ in win32.windows() if win32.process_of(h) in wanted), None)
-        if handle is None:
+        found = activation.windows_of(activation.processes_of(app.processes, app.command, app.args))
+        if not found:
             raise ToolError("Окно программы не найдено. Возможно, она не запущена или свёрнута в трей.")
-        win32.activate(handle)
-        if not _is_active(app):
+        if not activation.show(found[0]).ok or not _is_active(app):
             raise ToolError("Windows не дала вывести окно на передний план.")
         return f"Активно окно: {name}"
+
+    def _app_window(self, name: str) -> tuple[activation.Window, str]:
+        """Окно программы по названию, «current» — активное, «previous» — бывшее активным до него."""
+        if name == "previous":
+            window = activation.previous_window()
+            if window is None:
+                raise ToolError("Предыдущего окна нет.")
+            return window, activation.Names()(window[2]).removesuffix(".exe") or "окно"
+        if name == "current":
+            handle = win32.foreground()
+            if not handle:
+                raise ToolError("Активного окна нет.")
+            return (handle, "", win32.pid_of(handle), False), win32.process_of(handle).removesuffix(".exe") or "окно"
+        app = self._catalog.get(name)
+        found = activation.windows_of(activation.processes_of(app.processes, app.command, app.args))
+        if not found:
+            raise ToolError(f"Окно программы {name} не найдено: она не открыта или свёрнута в трей.")
+        return found[0], name
+
+    def is_allowed_window(self, name: str) -> bool:
+        """Окно разрешённой программы (для «закрой текущее окно»: чужое закрывается только кнопкой)."""
+        if name not in ("current", "previous"):
+            return self._catalog.lookup(name) is not None
+        try:
+            window, _ = self._app_window(name)
+        except ToolError:
+            return False
+        return self._catalog.owns_process(activation.Names()(window[2]))
+
+    def app_window(self, name: str, action: str) -> str:
+        """Окно программы: переключиться, свернуть, развернуть, восстановить, закрыть (как крестиком: программа сама
+        спросит о несохранённом). Заголовок окна в ответ не попадает — это чужой текст."""
+        if action not in APP_ACTIONS:
+            raise ToolError("Действия: " + ", ".join(APP_ACTIONS))
+        window, label = self._app_window(name)
+        if action == "focus":
+            if not activation.show(window).ok:
+                raise ToolError(f"Windows не дала вывести {label} на передний план.")
+            return f"{label}: окно на переднем плане."
+        if action == "close":
+            win32.close(window[0])
+            return f"{label}: окну отправлена команда закрытия (несохранённое программа спросит сама)."
+        win32.show(window[0], action)
+        if action in ("maximize", "restore"):
+            activation.show(window)
+        return f"{label}: {dict(minimize='свёрнуто', maximize='развёрнуто', restore='восстановлено')[action]}."
+
+    def browser_control(self, action: str, tab: int = 0) -> str:
+        """Вкладки и страница браузера сочетаниями клавиш — только когда активно окно браузера."""
+        if action not in BROWSER_KEYS and action != "tab":
+            raise ToolError("Действия: " + ", ".join([*BROWSER_KEYS, "tab"]))
+        processes = {name + ".exe" for name in self._catalog.browser_processes()}
+        found = activation.windows_of(processes)
+        if not found:
+            raise ToolError("Браузер не открыт.")
+        if not activation.show(found[0]).ok or win32.foreground_process() not in processes:
+            raise ToolError("Windows не дала активировать браузер, клавиши не нажаты.")
+        if action == "focus":
+            return "Браузер на переднем плане."
+        if action == "tab":
+            if not 1 <= int(tab) <= 9:
+                raise ToolError("Номер вкладки — от 1 до 9 (9 — последняя).")
+            win32.tap(f"ctrl+{int(tab)}")
+            return f"Открыта вкладка {int(tab)}."
+        win32.tap(BROWSER_KEYS[action])
+        return f"Браузер: {action} — выполнено."
+
+    def media_control(self, action: str, target: str = "system") -> str:
+        """Воспроизведение. system — мультимедийные клавиши Windows (их получает текущий источник звука); browser —
+        видео YouTube в активной вкладке браузера (клавиша k), не трогая другие плееры."""
+        if action not in MEDIA_ACTIONS:
+            raise ToolError("Действия: " + ", ".join(MEDIA_ACTIONS))
+        if target == "browser":
+            if action != "play_pause":
+                raise ToolError("В браузере — только пауза и продолжение; для остального target=system.")
+            self.browser_control("video_play_pause")
+            return "Видео в браузере: нажата пауза/продолжение (проверить, играет ли видео, нельзя)."
+        win32.media_key(action)
+        return f"Мультимедиа: {action} — команда отправлена текущему плееру."
 
     def _match(self, title: str, exact: bool = False) -> tuple[int, str]:
         wanted = title.strip().lower()

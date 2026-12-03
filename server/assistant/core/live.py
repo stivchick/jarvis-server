@@ -40,6 +40,9 @@ log = logging.getLogger(__name__)
 LIVE_TOOLS = {"get_time", "get_weather", "get_pc_status", "web_search", "read_page", "add_note", "find_notes",
               "add_reminder", "list_reminders", "cancel_reminder", "remember", "recall", "forget",
               "get_saved_result", "start_task", "find_files", "read_file", "open_app", "set_volume",
+              # Повседневные поручения (server/AUTONOMY.md): те же инструменты и правила кнопок, что в чате.
+              "focus_app", "app_window", "open_url", "browser_search", "browser_control", "media_control",
+              "youtube_search", "show_results", "open_result",
               "gmail_search", "gmail_list_unread", "gmail_get_message", "calendar_list_events",
               "calendar_get_event", "calendar_check_freebusy"}
 LIVE_RULES = ("\n\nСейчас разговор голосом в реальном времени (JARVIS Live). Отвечай коротко и разговорно, по-русски, "
@@ -643,6 +646,11 @@ class LiveSession:
                 await self.emit({"type": "confirm", "items": waiting, "chat_id": self.chat})
             if self.info.get("task"):
                 await self.emit({"type": "task", "task_id": self.info.pop("task")})
+            if self.info.get("search"):  # карточки поиска: клиенту сейчас и в историю чата с этим ходом
+                self.info["shown_search"] = self.info.pop("search")
+                await self.emit({"type": "search", "search": self.info["shown_search"], "chat_id": self.chat})
+            if self.info.get("open_on_phone"):
+                await self.emit({"type": "open_url", "url": self.info.pop("open_on_phone")})
             if responses and generation == self._generation:  # ответы прежнему соединению не шлются
                 await self._send("send_tool_responses", responses)
 
@@ -652,6 +660,7 @@ class LiveSession:
         """Завершённый ход — две реплики (без промежуточных слов). Прерванный ответ так и помечен."""
         said, reply = self.user_text.strip(), self.model_text.strip()
         actions, waiting = self.actions, self.info.pop("waiting", None)
+        cards = self.info.pop("shown_search", None)
         self.user_text, self.model_text, self.interrupted, interrupted = "", "", False, self.interrupted
         self.actions = []
         if not said and not reply and not actions:
@@ -663,6 +672,8 @@ class LiveSession:
         extra: dict[str, Any] = {"live": True}
         if actions:
             extra["actions"] = actions
+        if cards:
+            extra["search"] = cards
         if waiting:
             extra["confirm"] = waiting
         if interrupted:

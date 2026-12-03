@@ -18,6 +18,14 @@ from google.genai import errors, types
 import main
 from assistant.services import power
 
+# Окна пользователя тесты не видят и не трогают: активация (tools/activation.py) работает с пустым рабочим столом.
+from assistant.tools import activation as _activation, apps as _apps, win32 as _win32
+_win32.app_windows = lambda: []
+_win32.bring_to_front = lambda handle: False
+_activation.WAIT_SECONDS = 0.0
+_apps.BROWSER_SETTLE = 0.0
+
+
 chats = main.container.chats
 
 def reply(text):

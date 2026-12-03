@@ -57,6 +57,14 @@ from assistant.tools import hardware, info, web, win32, youtube
 from assistant.tools.apps import AppCatalog
 from assistant.tools.windows import WindowTools
 
+# Окна пользователя тесты не видят и не трогают: активация (tools/activation.py) работает с пустым рабочим столом.
+from assistant.tools import activation as _activation, apps as _apps, win32 as _win32
+_win32.app_windows = lambda: []
+_win32.bring_to_front = lambda handle: False
+_activation.WAIT_SECONDS = 0.0
+_apps.BROWSER_SETTLE = 0.0
+
+
 KEY = {"X-API-Key": "k" * 32}
 SERVICES = main.container
 AGENT, PC, CHATS, PERMISSIONS = SERVICES.agent, SERVICES.pc, SERVICES.chats, SERVICES.permissions

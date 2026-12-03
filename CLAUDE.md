@@ -21,15 +21,17 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
     proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
     live.py          JARVIS Live (`server/LIVE.md`): WebSocket-сессия Gemini Live, лимиты, учёт; инструменты — Agent.live_call
+    (повседневное — `server/AUTONOMY.md`: уровни автономности, Tool.everyday/critical в policy.py)
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
+                     activation (окна на передний план), search (YouTube, результаты по номеру),
                      files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), info,
                      web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
   vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
   services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
-  storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, deps
+  storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -47,7 +49,8 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
 - Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
 - Файлы — только через `Folders.locate` (скрытое и секретное — в каждой части пути), программы — только через `AppCatalog.get`. Из `folders` ничего не запускается.
 - Удаление и замена — только `recycle.to_bin`, существующее молча не затирается. Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
-- Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
+- Без кнопки: программы из `config.json`, файлы в `folders`, белый список; повседневное (`everyday`) — по прямой просьбе и после чужого текста
+  (уровень «Персональный»). Удаление и перезапись (`critical`) — кнопкой, кроме «Расширенного». Окна — только через `activation.py`. Ввод текста, отправка файлов, закрытие чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
 - Триггер только говорит и уведомляет (создание — кнопка), сводка — из `safe`. Сценарий: шаги лишь из `STEP_TOOLS`, без
   кнопки — только названный в этой фразе (`must_be_named`), каждый шаг — через `Policy`/`Trust`.
 - Журнал действий собирает код: без результатов (кроме `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон.

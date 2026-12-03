@@ -565,6 +565,9 @@ public class VoiceActivity extends Activity {
                 youSaid.setText(heard);
                 confirms.removeAllViews();
                 show(data.optString("reply_text"));
+                if (!data.optString("open_on_phone").isEmpty()) { // «открой на телефоне»: обычный Intent
+                    SearchCards.openHere(VoiceActivity.this, data.optString("open_on_phone"));
+                }
                 JSONArray waiting = data.optJSONArray("confirm");
                 for (int i = 0; waiting != null && i < waiting.length(); i++) {
                     ask(waiting.optJSONObject(i));

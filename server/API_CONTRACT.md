@@ -456,3 +456,16 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 - `/api/vision/settings`: `settings.encrypted` — шифрует ли DPAPI; новое `settings.in_memory` — DPAPI нет, изображения
   только в памяти процесса. В `usage.days` новое поле `images_sent` — фактические передачи изображений в Gemini
   (включая повторы в цикле агента).
+
+## Повседневные поручения: поиск и автономность (server/AUTONOMY.md)
+- В ответе `/api/chat`, `/api/voice`, `/api/vision/chat` может быть `search` — карточки результатов поиска:
+  `{"search_id", "kind": "youtube"|"web", "query", "source", "more": bool, "items": [{"n", "id", "title", "channel",
+  "duration", "published", "views", "description", "thumbnail", "url"}]}` (пустые поля — источник их не дал). Те же
+  карточки — в `extra` сообщения ассистента (`messages[].search` в `/api/state`).
+- `open_on_phone` — адрес https, который телефон открывает сам («открой на телефоне»). В Live — события
+  `{"type": "search", "search": {...}}` и `{"type": "open_url", "url": "..."}`.
+- `POST /api/search/open`, JSON `{"chat_id", "search_id", "number"}` → `{"text"}`: открыть результат этого чата в
+  браузере ПК (на переднем плане). 400 с `detail` — нет такого результата в этом чате, устарел или ПК выключен.
+- `GET /api/autonomy` → `{"level", "levels": {ключ: подпись}}`; `PUT /api/autonomy` с `{"level": "cautious"|"personal"|
+  "extended"}` → то же; неизвестный уровень — 400. В `/api/state` — `autonomy` и `autonomy_levels` (прежний сервер их
+  не присылает). `PUT /api/permissions` уровень не меняет.

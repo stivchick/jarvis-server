@@ -52,7 +52,10 @@ from assistant.storage.tasks import TaskStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
-from assistant.tools.catalog import (automation_tools, base_tools, memory_tools, pc_tools, scenario_tools, task_tools,
+from assistant.storage.searches import SearchStore
+from assistant.tools.search import SearchTools
+from assistant.tools.catalog import (automation_tools, base_tools, memory_tools, pc_tools, scenario_tools, search_tools,
+                                     task_tools,
                                      trigger_tools, vision_tools)
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
@@ -119,6 +122,7 @@ class Container:
     http: Http | None = None
     vision: VisionStore | None = None
     live: LiveManager | None = None
+    searches: SearchStore | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -211,7 +215,9 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     wake = WakeListener(settings, permissions, speaker)
     hardware = HardwareTool(settings.lhm_url)
 
-    tools = base_tools(notes, reminders, WeatherTool(settings.default_city), hardware)
+    searches = SearchStore(db)
+    search = SearchTools(searches, settings.youtube_api_key)
+    tools = base_tools(notes, reminders, WeatherTool(settings.default_city), hardware, search)
     rules = RuleStore(db)
     # Сводка собирается без модели и только из безопасных инструментов: другие движку недоступны.
     safe = {tool.name: tool.function for tool in tools if tool.safe and tool.name in BRIEFING}
@@ -269,6 +275,9 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
         tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
+    if pc:
+        search.opener = pc.apps.open_url  # результат открывается в браузере ПК и выводит его на передний план
+    tools += search_tools(search, pc is not None)
     tools += vision_tools(VisionTools(vision, permissions, pc.files.safe_file if pc else None))
 
     integrations = google_auth = None
@@ -303,7 +312,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
         tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
-        vision=vision, live=live)
+        vision=vision, live=live, searches=searches)
 
 
 def _short(folder: Path) -> str:

@@ -316,6 +316,16 @@ public final class LiveActivity extends Activity {
                 hint.setText(m.optString("message"));
             } else if (type.equals("task")) {
                 hint.setText("Задача запущена. Результат появится в чате.");
+            } else if (type.equals("search")) { // карточки сохранены в чате; здесь — номера и названия
+                JSONArray items = m.getJSONObject("search").optJSONArray("items");
+                StringBuilder lines = new StringBuilder();
+                for (int i = 0; items != null && i < items.length(); i++) {
+                    JSONObject item = items.getJSONObject(i);
+                    lines.append(i > 0 ? "\n" : "").append(item.optInt("n")).append(". ").append(item.optString("title"));
+                }
+                hint.setText(lines);
+            } else if (type.equals("open_url")) { // «открой на телефоне» в разговоре
+                SearchCards.openHere(this, m.optString("url"));
             } else if (type.equals("video")) {
                 screenNote.setText("off".equals(m.optString("source")) ? "" : "● Кадры передаются в Gemini");
             } else if (type.equals("error")) {

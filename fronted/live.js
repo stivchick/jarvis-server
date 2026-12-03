@@ -155,6 +155,9 @@ const Live = (app) => {
       $('liveScreen').textContent = L.screen ? 'Остановить показ' : 'Показать экран';
       $('liveVideo').hidden = m.source === 'off';
     } else if (m.type === 'task') $('liveHint').textContent = 'Задача запущена. Результат появится в чате.';
+    else if (m.type === 'search') { // карточки сохранены в чате; здесь — коротко, что нашлось
+      $('liveHint').textContent = m.search.items.map((i) => `${i.n}. ${i.title}`).join('\n');
+    }
     else if (m.type === 'error') fallback(m.message);
     else if (m.type === 'closed') end(m.reason);
   }

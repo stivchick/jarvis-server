@@ -19,15 +19,21 @@ from assistant.tools.hardware import HardwareTool
 from assistant.tools.info import WeatherTool, get_time
 from assistant.tools.memory import Memory, SavedResults
 from assistant.tools.scenarios import STEP_TOOLS, ScenarioTools
+from assistant.tools.search import SearchTools
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.volume import set_volume
-from assistant.tools.windows import ALLOWED_KEYS, KeyboardTools, WindowTools
+from assistant.tools.windows import ALLOWED_KEYS, APP_ACTIONS, BROWSER_KEYS, MEDIA_ACTIONS, KeyboardTools, WindowTools
 from assistant.tools.youtube import video_id, youtube_transcript
 
 
 def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
-               hardware: HardwareTool) -> list[Tool]:
-    """Доступны всегда."""
+               hardware: HardwareTool, search: SearchTools | None = None) -> list[Tool]:
+    """Доступны всегда. search — нумерованные результаты web_search сохраняются в чате («открой второй»)."""
+
+    def web_search(query: str, news: bool = False, period: str = "") -> Any:
+        found = web.web_search(query, news, period)
+        return search.remember_web(query, found) if search else found
+
     return [
         Tool("get_time", "Точные дата, время и день недели на компьютере", get_time, safe=True),
         Tool("get_weather", "Погода сейчас и на 3 дня, либо на дату ГГГГ-ММ-ДД (прогноз до 16 дней)",
@@ -35,8 +41,10 @@ def base_tools(notes: NoteStore, reminders: ReminderStore, weather: WeatherTool,
              {"city": {"type": "string", "description": "город в именительном падеже"}, "date": TEXT}, safe=True,
              outbound=lambda args: [args.get("city", "")], title="Узнать погоду", render=_render_weather,
              journal=("city", "date"), keep_result=True),
-        Tool("web_search", "Поиск в интернете; news=true для новостей. Нужную дату впиши в query",
-             web.web_search, {"query": TEXT, "news": FLAG, "period": choice("d", "w", "m", "y")}, ("query",),
+        Tool("web_search", "Поиск источников в интернете (DuckDuckGo), чтобы ответить пользователю по найденному или "
+             "показать варианты: «найди информацию о…», «что пишут о…». news=true для новостей; нужную дату впиши в "
+             "query. Результаты пронумерованы: открыть — open_result. Не называй эти результаты результатами Google",
+             web_search, {"query": TEXT, "news": FLAG, "period": choice("d", "w", "m", "y")}, ("query",),
              untrusted=True, safe=True, found_urls=web.found_urls, outbound=lambda args: [args.get("query", "")],
              title="Искать в интернете", render=_render_search, keep_result=True),
         # Ходит в сеть по адресу от модели, поэтому под переключателем «Браузер».
@@ -212,6 +220,39 @@ def trigger_tools(rules: triggers.TriggerTools) -> list[Tool]:
     ]
 
 
+def search_tools(search: SearchTools, pc: bool) -> list[Tool]:
+    """Поиск YouTube и выбор из сохранённых результатов чата (server/AUTONOMY.md)."""
+    return [
+        Tool("youtube_search", "Найти видео на YouTube: настоящие результаты с номерами, названием, каналом, "
+             "длительностью и датой; пользователь видит их карточками. query — суть просьбы (герой, игра, тема, автор, "
+             "язык), без лишних слов. order: relevance (обычно), date — свежее; period: day/week/month/year — «свежий»,"
+             " «актуальный»; duration: short (<4 мин), medium, long (>20 мин); language: ru/en; shorts=true только "
+             "если просят Shorts. Ссылки не присылай: открывает open_result. «Найди и открой» — найди и сразу открой "
+             "самый подходящий по смыслу (не по просмотрам). Точного совпадения нет — так и скажи",
+             search.youtube_search, {"query": TEXT, "count": ID, "order": choice("relevance", "date", "views"),
+                                     "duration": choice("", "short", "medium", "long"),
+                                     "period": choice("", "day", "week", "month", "year"), "language": TEXT,
+                                     "shorts": FLAG}, ("query",),
+             untrusted=True, safe=True, outbound=lambda args: [args.get("query", "")], title="Искать на YouTube",
+             journal=("order", "duration", "period"), journal_counts=lambda r: {"показано": len(r["results"])},
+             keep_result=True),
+        Tool("show_results", "Снова показать сохранённые результаты поиска этого чата без нового поиска: more — "
+             "следующие («покажи ещё», «нет, другое»), current — те же, previous — предыдущий поиск («вернись к "
+             "прошлым результатам»)", search.show_results,
+             {"which": choice("more", "current", "previous"), "search_id": TEXT}, untrusted=True, safe=True,
+             journal=("which",), keep_result=True),
+        Tool("open_result", "Открыть результат поиска этого чата по номеру: «открой второе», «давай третье», «включи "
+             "первое видео». Номер — из последних показанных результатов (search_id — если нужен другой поиск). "
+             "device: pc — в браузере компьютера на переднем плане (обычно), phone — на телефоне, только если "
+             "пользователь так сказал. Нового поиска для этого не нужно. Не говори, что видео играет: это не "
+             "проверяется", search.open_result,
+             {"number": ID, "search_id": TEXT, "device": choice("pc", "phone")}, ("number",),
+             permission="browser" if pc else "", everyday=True, verbs=command.SELECT, title="Открыть результат",
+             describe=lambda args: f"Открыть результат №{args.get('number')}", journal=("number", "device"),
+             resource=DESKTOP if pc else ""),
+    ]
+
+
 def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard: KeyboardTools, files: FileTools,
              fileops: FileOps, downloader: DownloadTool, semantic: SemanticSearch) -> list[Tool]:
     """Только если есть config.json."""
@@ -232,21 +273,50 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
         catalog.get(args.get("name", ""))
 
     return [
-        Tool("open_url", "Открыть страницу в основном браузере", apps.open_url, {"url": TEXT}, ("url",),
+        Tool("open_url", "Открыть адрес (сайт) в браузере компьютера и вывести браузер на передний план. Найденное "
+             "поиском открывай через open_result", apps.open_url, {"url": TEXT}, ("url",),
              permission="browser", opens_url=True, title="Открыть страницу", journal=("url",), resource=DESKTOP),
-        Tool("browser_search", "Показать результаты поиска в браузере пользователя", apps.browser_search,
-             {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",), permission="browser",
-             outbound=lambda args: [args.get("query", "")], title="Открыть поиск в браузере", journal=("engine",),
-             resource=DESKTOP),
-        Tool("open_app", "Запустить разрешённую программу или игру", apps.open_app, {"name": TEXT}, ("name",),
-             permission="apps", verbs=command.OPEN, targets=app, check=check_app, title="Запустить",
-             journal=("name",), resource=DESKTOP),
+        Tool("browser_search", "Открыть страницу результатов поиска в браузере компьютера на переднем плане: «поищи в "
+             "Google…», «загугли…», «открой поиск YouTube…». Ответа по результатам не даёт; если пользователь хочет "
+             "ответ или варианты — web_search или youtube_search", apps.browser_search,
+             {"query": TEXT, "engine": choice(*SEARCH_ENGINES)}, ("query",), permission="browser", everyday=True,
+             verbs=(*command.SEARCH, *command.OPEN), outbound=lambda args: [args.get("query", "")],
+             title="Открыть поиск в браузере", journal=("engine",), resource=DESKTOP),
+        Tool("open_app", "Открыть разрешённую программу или игру и показать её окно: уже открытую — вывести на "
+             "передний план (свёрнутую — восстановить), иначе запустить и дождаться окна. background=true — "
+             "«открой в фоне», не переключаясь; new_window=true — только если просят новое окно или ещё один "
+             "экземпляр. name — как назвал пользователь («телеграм», «хром», «ворд»)", apps.open_app,
+             {"name": TEXT, "background": FLAG, "new_window": FLAG}, ("name",),
+             permission="apps", everyday=True, verbs=command.OPEN, targets=app, check=check_app, title="Открыть",
+             journal=("name", "background", "new_window"), resource=DESKTOP),
         Tool("close_app", "Закрыть разрешённую программу или игру", apps.close_app, {"name": TEXT}, ("name",),
              permission="apps", verbs=command.CLOSE, targets=app, check=check_app, title="Закрыть программу",
              journal=("name",), resource=DESKTOP),
-        Tool("focus_app", "Вывести окно программы на передний план", windows.focus_app, {"name": TEXT}, ("name",),
-             permission="apps", verbs=command.FOCUS, targets=app, check=check_app, title="Переключиться на",
-             journal=("name",), resource=DESKTOP),
+        Tool("focus_app", "Переключиться на программу: «вернись в телеграм», «покажи стим». Окно выводится на "
+             "передний план; если окна нет — программа запускается", lambda name: apps.open_app(name),
+             {"name": TEXT}, ("name",), permission="apps", everyday=True, verbs=command.FOCUS, targets=app,
+             check=check_app, title="Переключиться на", journal=("name",), resource=DESKTOP),
+        Tool("app_window", "Окно программы: focus, minimize («сверни ворд»), maximize («разверни окно»), restore, "
+             "close («закрой текущее окно»: как крестиком, несохранённое программа спросит сама). name — название "
+             "программы, current — активное окно, previous — предыдущее приложение («переключись на предыдущее»)",
+             windows.app_window, {"name": TEXT, "action": choice(*APP_ACTIONS)}, ("name", "action"),
+             permission="apps", everyday=True, verbs=(*command.WINDOW, "верн", "предыдущ"),
+             confirm=lambda args: args.get("action") == "close" and not windows.is_allowed_window(args.get("name", "")),
+             describe=lambda args: f"Окно {args.get('name')}: {args.get('action')}", journal=("name", "action"),
+             resource=DESKTOP),
+        Tool("browser_control", "Браузер компьютера: сначала выводит его на передний план, затем нажимает штатное "
+             "сочетание. new_tab, next_tab, previous_tab, close_tab, back, forward, reload, fullscreen (F11), "
+             "video_fullscreen и video_play_pause (видео YouTube в открытой вкладке), focus («покажи браузер»), "
+             "tab — перейти на вкладку с номером tab (1–8, 9 — последняя)", windows.browser_control,
+             {"action": choice(*BROWSER_KEYS, "tab"), "tab": ID}, ("action",), permission="browser",
+             also_needs="apps", everyday=True, verbs=command.BROWSER, title="Браузер", journal=("action", "tab"),
+             resource=DESKTOP),
+        Tool("media_control", "Воспроизведение: play_pause («пауза», «продолжи»), next, previous («следующий/"
+             "предыдущий трек»), stop. target: system — текущий плеер Windows (обычно), browser — видео YouTube в "
+             "браузере, если речь о нём. Громкость — set_volume", windows.media_control,
+             {"action": choice(*MEDIA_ACTIONS), "target": choice("system", "browser")}, ("action",),
+             permission="apps", everyday=True, verbs=command.MEDIA, title="Воспроизведение",
+             journal=("action", "target"), resource=DESKTOP),
         Tool("type_text", "Вставить текст в активное поле программы; press_enter=true отправляет",
              keyboard.type_text, {"name": TEXT, "text": TEXT, "press_enter": FLAG}, ("name", "text"),
              permission="apps", confirm=always, check=check_input, describe=_describe_typing,
@@ -285,9 +355,10 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
              confirm=closes_foreign_window, freeze=freeze_window, freezes=lambda args: args.get("action") == "close",
              describe=lambda args: f"Окно «{args.get('title')}»: {args.get('action')}",
              journal=("action",), resource=DESKTOP),  # без title: заголовок окна — чужой текст
-        Tool("set_volume", "Узнать или изменить громкость (0-100) и выключение звука", set_volume,
-             {"level": ID, "mute": FLAG}, permission="apps", title="Изменить громкость",
-             journal=("level", "mute"), resource=DESKTOP),
+        Tool("set_volume", "Узнать или изменить громкость: level — 0-100, change — на сколько («громче» +10, «тише» "
+             "-10), mute — выключить (true) или включить (false) звук", set_volume,
+             {"level": ID, "change": ID, "mute": FLAG}, permission="apps", everyday=True, verbs=command.VOLUME,
+             title="Изменить громкость", journal=("level", "change", "mute"), resource=DESKTOP),
     ]
 
 
@@ -320,9 +391,9 @@ def _file_changes(fileops: FileOps) -> list[Tool]:
     """Изменения в папках пользователя: путь полный либо имя внутри первой папки."""
 
     def tool(name: str, about: str, function: Callable[..., str], verbs: tuple[str, ...], title: str,
-             *more: str, also_needs: str = "", resource: str = FILES, **props) -> Tool:
+             *more: str, also_needs: str = "", resource: str = FILES, critical=lambda _: False, **props) -> Tool:
         return Tool(name, about, function, {"path": TEXT, **props}, ("path", *more), permission="files",
-                    also_needs=also_needs, verbs=verbs, targets=_file_names, check=fileops.check_paths,
+                    also_needs=also_needs, verbs=verbs, targets=_file_names, check=fileops.check_paths, critical=critical,
                     describe=lambda args: _describe_file(title, args), journal=("path", "target", "mode"),
                     resource=resource)
 
@@ -332,13 +403,15 @@ def _file_changes(fileops: FileOps) -> list[Tool]:
              command.OPEN, "Открыть", also_needs="apps", resource=DESKTOP),
         tool("write_file", "Записать текст в файл .txt, .md, .csv или .log: create — новый файл, append — дописать "
              "в конец, replace — заменить содержимое", fileops.write_file, command.WRITE, "Записать в файл",
-             "text", text=TEXT, mode=choice("create", "append", "replace")),
+             "text", text=TEXT, mode=choice("create", "append", "replace"),
+             critical=lambda args: args.get("mode") == "replace"),  # перезапись — кнопкой
         tool("make_folder", "Создать папку", fileops.make_folder, command.FOLDER, "Создать папку"),
         tool("copy_file", "Скопировать файл; target — папка или новое имя", fileops.copy_file, command.COPY,
              "Скопировать файл", "target", target=TEXT),
         tool("move_file", "Переместить или переименовать файл; target — папка или новое имя", fileops.move_file,
              command.MOVE, "Переместить файл", "target", target=TEXT),
-        tool("delete_file", "Удалить файл в корзину", fileops.delete_file, command.DELETE, "Удалить в корзину"),
+        tool("delete_file", "Удалить файл в корзину", fileops.delete_file, command.DELETE, "Удалить в корзину",
+             critical=always),  # удаление — кнопкой (кроме уровня «Расширенный»)
     ]
 
 
@@ -376,8 +449,9 @@ def _describe_reminder(args: Args) -> str:
     return f"Поставить напоминание: {', '.join(values)}"
 
 
-def _render_search(found: list[dict[str, Any]]) -> str:
-    lines = [f"- {r.get('title') or 'без названия'}: {r.get('url') or ''}" for r in found]
+def _render_search(found: Any) -> str:
+    rows = found.get("results", []) if isinstance(found, dict) else found
+    lines = [f"- {r.get('title') or 'без названия'}: {r.get('url') or ''}" for r in rows]
     return "\n".join(lines) or "Ничего не найдено."
 
 

@@ -94,6 +94,10 @@ class Conversation:
             result["images"] = info["attached"]
         if info.get("images"):
             result["reply_images"] = info["images"]
+        if info.get("search"):  # карточки результатов поиска (server/AUTONOMY.md)
+            result["search"] = info["search"]
+        if info.get("open_on_phone"):  # «открой на телефоне»: клиент телефона открывает адрес сам
+            result["open_on_phone"] = info["open_on_phone"]
         if info.get("task") and self.tasks:  # необязательные поля: старые клиенты их не читают
             task = await asyncio.to_thread(self.tasks.store.get, info["task"])
             if task:
@@ -249,6 +253,8 @@ class Conversation:
         attached, captured = info.get("attached") or [], info.get("images") or []
         if captured:  # снимок экрана или файл, который модель посмотрела по просьбе: пользователь видит тот же кадр
             extra["images"] = [_brief(item) for item in captured]
+        if info.get("search"):  # карточки поиска остаются в истории чата
+            extra["search"] = info["search"]
         said = self._chats.add(chat_id, "user", text, {"images": [_brief(i) for i in attached]} if attached else None)
         self._chats.add(chat_id, "assistant", reply, extra)
         for note in shown:  # обычный note: в контекст модели его текст не попадает никогда

@@ -72,6 +72,8 @@ class Settings:
     live_max_session_minutes: int = 10
     live_max_daily_minutes: int = 30
     live_idle_timeout_seconds: int = 60
+    # Поиск YouTube (tools/search.py): с ключом — официальный YouTube Data API v3, без него — страница поиска YouTube.
+    youtube_api_key: str = field(default="", repr=False)
 
     @property
     def max_audio_bytes(self) -> int:
@@ -151,10 +153,11 @@ def get_settings() -> Settings:
         live_max_session_minutes=max(1, min(60, _number("LIVE_MAX_SESSION_MINUTES", 10, int))),
         live_max_daily_minutes=max(1, min(600, _number("LIVE_MAX_DAILY_MINUTES", 30, int))),
         live_idle_timeout_seconds=max(15, min(600, _number("LIVE_IDLE_TIMEOUT_SECONDS", 60, int))),
+        youtube_api_key=_text("YOUTUBE_API_KEY"),
     )
     # Чтобы ключи не получали запускаемые программы и cloudflared.
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "API_ACCESS_KEY", "GITHUB_GIST_TOKEN", "GOOGLE_CLIENT_SECRET",
-                 "GOOGLE_CLIENT_ID"):
+                 "GOOGLE_CLIENT_ID", "YOUTUBE_API_KEY"):
         os.environ.pop(name, None)
     return settings
 

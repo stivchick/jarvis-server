@@ -50,6 +50,12 @@ INTEGRATION_PERMISSIONS = tuple(name for name in TITLES if ("_" in name or name 
                                 and name not in VISION_PERMISSIONS + LIVE_PERMISSIONS)
 DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
             **{name: False for name in VISION_PERMISSIONS + LIVE_PERMISSIONS}, **{name: False for name in INTEGRATION_PERMISSIONS}}
+# Уровень автономности (server/AUTONOMY.md): сколько обычных действий выполняется без кнопки. Хранится в том же файле;
+# модель его не меняет. Критичное (удаление, отправка, платежи, права, ввод текста) — кнопкой на любом уровне.
+AUTONOMY = {"cautious": "Осторожный: изменения — кнопкой",
+            "personal": "Персональный: обычные поручения сразу, кнопка — для существенного",
+            "extended": "Расширенный: обычные действия сразу и после чужого текста"}
+DEFAULT_AUTONOMY = "personal"
 
 
 class Permissions:
@@ -77,12 +83,35 @@ class Permissions:
     def allowed(self, name: str) -> bool:
         return self.get_all().get(name, False)
 
+    def autonomy(self) -> str:
+        """Испорченный файл — самый осторожный уровень, как и права (всё выключено)."""
+        try:
+            with self._lock:
+                saved = json.loads(self.path.read_text(encoding="utf-8-sig"))
+            level = saved.get("autonomy", DEFAULT_AUTONOMY)
+        except FileNotFoundError:
+            return DEFAULT_AUTONOMY
+        except (OSError, ValueError, AttributeError):
+            return "cautious"
+        return level if level in AUTONOMY else DEFAULT_AUTONOMY
+
+    def set_autonomy(self, level: str) -> str:
+        if level not in AUTONOMY:
+            raise ValueError(level)
+        self._write(self.get_all(), level)
+        return level
+
     def update(self, changes: dict[str, Any]) -> dict[str, bool]:
         with self._lock:
             values = self.get_all()
             values.update({k: v is True for k, v in changes.items() if k in DEFAULTS})
+            self._write(values, self.autonomy())
+            return values
+
+    def _write(self, values: dict[str, bool], autonomy: str) -> None:
+        with self._lock:
             temp = self.path.with_suffix(".tmp")
-            temp.write_text(json.dumps(values, indent=2), encoding="utf-8")
+            temp.write_text(json.dumps({**values, "autonomy": autonomy}, indent=2), encoding="utf-8")
             for attempt in range(10):
                 try:
                     temp.replace(self.path)
@@ -91,4 +120,3 @@ class Permissions:
                     if attempt == 9:
                         raise
                     time.sleep(0.05)
-            return values

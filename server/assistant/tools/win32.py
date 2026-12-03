@@ -15,8 +15,11 @@ KEYEVENTF_UNICODE = 0x4
 KEY_CODES = {
     "ctrl": 0x11, "shift": 0x10, "alt": VK_ALT, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20,
     "backspace": 0x08, "delete": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
-    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "f5": 0x74,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "f5": 0x74, "f11": 0x7A,
 }
+# Мультимедийные клавиши: Windows передаёт их текущему источнику звука (плееру, вкладке браузера).
+MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "mute": 0xAD, "volume_down": 0xAE,
+              "volume_up": 0xAF}
 EXTENDED_KEYS = {"delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}
 
 
@@ -93,6 +96,73 @@ def windows() -> list[tuple[int, str]]:
 
     user32.EnumWindows(callback_type(visit), 0)
     return result
+
+
+def app_windows() -> list[tuple[int, str, int, bool]]:
+    """Окна приложений, как на панели задач: (handle, заголовок, pid, свёрнуто), сверху вниз по порядку окон.
+    Без невидимых, принадлежащих другому окну, служебных (WS_EX_TOOLWINDOW) и скрытых DWM (выгруженные UWP)."""
+    user32 = _user32()
+    from ctypes import wintypes
+
+    user32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    dwm = ctypes.WinDLL("dwmapi")
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    result: list[tuple[int, str, int, bool]] = []
+
+    def visit(handle, _):
+        title = ctypes.create_unicode_buffer(256)
+        if not user32.IsWindowVisible(handle) or user32.GetWindow(handle, 4):  # GW_OWNER
+            return True
+        if user32.GetWindowLongW(handle, -20) & 0x80:  # GWL_EXSTYLE, WS_EX_TOOLWINDOW
+            return True
+        cloaked = wintypes.DWORD()
+        if dwm.DwmGetWindowAttribute(handle, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+            return True
+        if user32.GetWindowTextW(handle, title, 256):
+            result.append((handle, title.value, pid_of(handle), bool(user32.IsIconic(handle))))
+        return True
+
+    user32.EnumWindows(callback_type(visit), 0)
+    return result
+
+
+def foreground() -> int:
+    return _user32().GetForegroundWindow() or 0
+
+
+def bring_to_front(handle: int) -> bool:
+    """Восстановить свёрнутое и сделать окно активным. True — Windows действительно сделала его активным.
+    Без «поверх всех окон» и без изменения настроек системы: только штатные вызовы и одно нажатие Alt."""
+    user32 = _user32()
+    from ctypes import wintypes
+
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    if user32.IsIconic(handle):
+        user32.ShowWindow(handle, SHOW["restore"])
+    elif not user32.IsWindowVisible(handle):
+        user32.ShowWindow(handle, 5)  # SW_SHOW
+    for _ in range(2):  # вторая попытка — если первую Windows отклонила
+        # Короткое нажатие Alt снимает запрет Windows на смену активного окна из фона.
+        user32.keybd_event(VK_ALT, 0, 0, 0)
+        user32.keybd_event(VK_ALT, 0, KEYEVENTF_KEYUP, 0)
+        user32.SetForegroundWindow(handle)
+        user32.BringWindowToTop(handle)
+        time.sleep(0.25)
+        if foreground() == handle:
+            return True
+    return False
+
+
+def media_key(name: str) -> None:
+    user32 = _user32()
+    code = MEDIA_KEYS[name]
+    user32.keybd_event(code, 0, 1, 0)  # KEYEVENTF_EXTENDEDKEY
+    user32.keybd_event(code, 0, 1 | KEYEVENTF_KEYUP, 0)
+    time.sleep(0.1)
 
 
 def pid_of(handle: int | None) -> int:

@@ -116,6 +116,9 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS vision_usage (day TEXT NOT NULL, kind TEXT NOT NULL, value INTEGER NOT NULL, "
     "PRIMARY KEY (day, kind))",
     "CREATE TABLE IF NOT EXISTS vision_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # Последние результаты поиска чата (storage/searches.py): «открой второе» — по сохранённому списку.
+    "CREATE TABLE IF NOT EXISTS search_results (id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, "
+    "query TEXT NOT NULL, source TEXT NOT NULL, items TEXT NOT NULL, shown INTEGER NOT NULL, created REAL NOT NULL)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

@@ -58,7 +58,7 @@ from assistant.core import agent as agent_module
 from assistant.core import command, journal
 from assistant.core.command import Command
 from assistant.core.context import RESULTS_HEADER
-from assistant.core.policy import Trust
+from assistant.core.policy import Policy, Trust
 from assistant.core.tool import current_chat
 from assistant.errors import ToolError
 from assistant.instance import SingleInstance
@@ -67,8 +67,16 @@ from assistant.storage.chats import ChatStore
 from assistant.storage import permissions, rules
 from assistant.storage import scenarios as scenario_store
 from assistant.storage.db import Database
-from assistant.tools import download, fileops, guard, recycle, scenarios, semantic, triggers, web, win32
+from assistant.tools import activation, download, fileops, guard, recycle, scenarios, search, semantic, triggers, web, win32
 from assistant.tools.files import Folders
+
+# Окна пользователя тесты не видят и не трогают: активация (tools/activation.py) работает с пустым рабочим столом.
+from assistant.tools import activation as _activation, apps as _apps, win32 as _win32
+_win32.app_windows = lambda: []
+_win32.bring_to_front = lambda handle: False
+_activation.WAIT_SECONDS = 0.0
+_apps.BROWSER_SETTLE = 0.0
+
 
 KEY = {"X-API-Key": "k" * 32}
 S = main.container
@@ -538,7 +546,11 @@ class DirectActionTests(unittest.TestCase):
         with fake_tools(web_search=lambda **kw: []):
             self.say("что нового", ("web_search", {"query": "q"}))
 
+    def setUp_extended(self):  # удаление без кнопки — только на уровне «Расширенный» (server/AUTONOMY.md)
+        PERMISSIONS.set_autonomy("extended")
+
     def test_clean_chat_needs_no_buttons(self):
+        self.setUp_extended()
         functions = {n: Mock(return_value="ок") for n in ("open_app", "close_app", "focus_app", "open_file", "write_file",
                                                           "make_folder", "copy_file", "move_file", "delete_file")}
         calls = [("open_app", {"name": "блокнот"}), ("close_app", {"name": "блокнот"}), ("focus_app", {"name": "блокнот"}),
@@ -562,7 +574,7 @@ class DirectActionTests(unittest.TestCase):
             ("не закрывай блокнот", ("close_app", {"name": "блокнот"}), True),
             ("да", ("close_app", {"name": "браузер"}), True),
             ("что такое хром", ("open_app", {"name": "хром"}), True),
-            ("удали план", ("delete_file", {"path": str(ALLOWED / "план.txt")}), False),
+            ("удали план", ("delete_file", {"path": str(ALLOWED / "план.txt")}), True),  # удаление — кнопкой
             ("прочитай план", ("delete_file", {"path": str(ALLOWED / "план.txt")}), True),
             ("перенеси план в архив", ("move_file", {"path": "план.txt", "target": str(ALLOWED / "Архив" / "план.txt")}), False),
             ("перенеси план в архив", ("move_file", {"path": "план.txt", "target": str(SECOND / "Другое" / "план.txt")}), True),
@@ -715,11 +727,11 @@ class JournalTests(unittest.TestCase):
         def refuse(**kwargs):
             raise ToolError(self.SECRET)
 
-        with fake_tools(make_folder=Mock(return_value=self.SECRET), delete_file=refuse):
-            self.say("сделай", ("make_folder", {"path": "Архив"}), ("delete_file", {"path": "план.txt"}))
+        with fake_tools(make_folder=Mock(return_value=self.SECRET), copy_file=refuse):
+            self.say("сделай", ("make_folder", {"path": "Архив"}), ("copy_file", {"path": "план.txt", "target": "Архив"}))
         text, lines = self.context()
         self.assertEqual(lines, [self.line("make_folder", {"path": "Архив"}, journal.DONE),
-                                 self.line("delete_file", {"path": "план.txt"}, journal.FAILED)])
+                                 self.line("copy_file", {"path": "план.txt", "target": "Архив"}, journal.FAILED)])
         self.assertNotIn(self.SECRET, text)
 
     def test_every_button_outcome(self):
@@ -3295,6 +3307,169 @@ class LocalAddressTests(unittest.TestCase):
             with self.assertRaises(ToolError, msg=url):
                 tools.check_step({"tool": "open_url", "url": url})
         self.assertEqual(tools.check_step({"tool": "open_url", "url": self.GOOD[0]})["url"], self.GOOD[0])
+
+
+@WINDOWS
+class EverydayTests(unittest.TestCase):
+    """server/AUTONOMY.md: программы и окна, поиск YouTube и выбор результата, уровни автономности."""
+
+    say, taint = DirectActionTests.say, DirectActionTests.taint
+    WINDOW = (101, "Окно", 7, True)
+
+    def setUp(self):
+        for chat in CHATS.all_chats():
+            CHATS.delete(chat["id"])
+        AGENT.pending.clear()
+        PERMISSIONS.path.unlink(missing_ok=True)
+        self.client = TestClient(main.app)
+
+    def test_spoken_names_find_programs(self):
+        catalog = PC.catalog
+        for spoken, key in (("телеграм", "телега"), ("Телеграмм", "телега"), ("телегу", "телега"), ("Хром", "браузер"),
+                            ("браузер", "браузер"), ("блокнотом", "блокнот"), ("дискорд", "discord"),
+                            ("приложение телеграм", "телега")):
+            self.assertEqual(catalog.lookup(spoken)[0], key, spoken)
+        self.assertIn("телеграм", catalog.titles("телега"))
+        for unknown in ("ворд", "калькулятор", ""):
+            self.assertIsNone(catalog.lookup(unknown))
+        with app(command="C:/Apps/Telegram2/Telegram.exe", processes=("Telegram.exe",)):
+            with self.assertRaisesRegex(ToolError, "несколько"):
+                catalog.get("телеграм")
+
+    def test_open_shows_existing_window_instead_of_a_second_copy(self):
+        shown = activation.Shown("activated", "Telegram")
+        with patch.object(activation, "windows_of", return_value=[self.WINDOW]), \
+                patch.object(activation, "show", return_value=shown) as show, patch("os.startfile") as start:
+            self.assertIn("переднем плане", PC.apps.open_app("телеграм"))
+            self.assertIn("переключаться не стал", PC.apps.open_app("телеграм", background=True))
+        start.assert_not_called()
+        show.assert_called_once_with(self.WINDOW)
+
+    def test_started_app_is_reported_as_it_really_is(self):
+        with patch.object(activation, "windows_of", return_value=[]), patch("subprocess.Popen") as popen:
+            with patch.object(activation, "wait_for", return_value=None):
+                self.assertIn("не появилось", PC.apps.open_app("блокнот"))
+            with patch.object(activation, "wait_for", return_value=self.WINDOW), \
+                    patch.object(activation, "show", return_value=activation.Shown("not_activated")):
+                self.assertIn("не дала", PC.apps.open_app("блокнот"))
+            with patch.object(activation, "wait_for", return_value=self.WINDOW), \
+                    patch.object(activation, "show", return_value=activation.Shown("activated")):
+                self.assertIn("переднем плане", PC.apps.open_app("блокнот"))
+            self.assertIn("в фоне", PC.apps.open_app("блокнот", background=True))
+        self.assertEqual(popen.call_count, 4)
+        self.assertIn("startupinfo", popen.call_args.kwargs)  # в фоне — свёрнутым и без фокуса
+        self.assertEqual(activation.processes_of((), "C:/Apps/Update.exe", ("--processStart", "Discord.exe")),
+                         {"update.exe", "discord.exe"})
+
+    def test_keys_go_only_to_an_active_browser(self):
+        with patch.object(activation, "windows_of", return_value=[self.WINDOW]), \
+                patch.object(activation, "show", return_value=activation.Shown("not_activated")), \
+                patch.object(win32, "tap") as tap:
+            with self.assertRaisesRegex(ToolError, "не дала"):
+                PC.windows.browser_control("close_tab")
+        tap.assert_not_called()
+
+    def test_everyday_requests_after_search_need_no_button(self):
+        self.taint()
+        names = ("open_app", "focus_app", "browser_search", "set_volume", "media_control", "browser_control",
+                 "app_window", "delete_file")
+        cases = [  # прежние сообщения тоже называют цель («открой его»), поэтому «назвал другое» — первым
+            ("открой блокнот", ("open_app", {"name": "телеграм"}), True),
+            ("открой телеграм", ("open_app", {"name": "телеграм"}), False),
+            ("вернись в телегу", ("focus_app", {"name": "телега"}), False),
+            ("поищи в гугле как настроить OBS", ("browser_search", {"query": "как настроить OBS"}), False),
+            ("сделай громче", ("set_volume", {"change": 10}), False),
+            ("поставь на паузу", ("media_control", {"action": "play_pause"}), False),
+            ("следующая вкладка", ("browser_control", {"action": "next_tab"}), False),
+            ("сверни блокнот", ("app_window", {"name": "блокнот", "action": "minimize"}), False),
+            ("не открывай телеграм", ("open_app", {"name": "телеграм"}), True),
+            ("что такое телеграм", ("open_app", {"name": "телеграм"}), True),
+            ("удали план", ("delete_file", {"path": "план.txt"}), True),
+        ]
+        with fake_tools(**{name: Mock(return_value="ок") for name in names}):
+            for text, call, button in cases:
+                self.assertEqual(bool(self.say(text, call)), button, text)
+
+    def test_levels(self):
+        def need(level, tool, args, said, tainted=False):
+            return Policy.needs_confirmation(AGENT.tools[tool], args, Trust(tainted=tainted), Command(said), level)
+
+        self.assertTrue(need("cautious", "open_app", {"name": "блокнот"}, "открой блокнот"))
+        self.assertFalse(need("cautious", "youtube_search", {"query": "гайд"}, "найди гайд"))
+        self.assertFalse(need("personal", "open_app", {"name": "блокнот"}, "открой блокнот", True))
+        self.assertTrue(need("personal", "set_volume", {"level": 5}, "ладно", True))
+        self.assertFalse(need("extended", "set_volume", {"level": 5}, "ладно", True))
+        self.assertTrue(need("personal", "delete_file", {"path": "план.txt"}, "удали план"))
+        self.assertTrue(need("personal", "write_file", {"path": "a.txt", "text": "x", "mode": "replace"}, "замени a"))
+        self.assertFalse(need("personal", "write_file", {"path": "a.txt", "text": "x", "mode": "create"}, "создай a"))
+        self.assertTrue(need("extended", "type_text", {"name": "блокнот", "text": "x"}, "напиши x"))  # всегда кнопка
+        r = self.client.put("/api/autonomy", headers=KEY, json={"level": "cautious"})
+        self.assertEqual(r.json()["level"], "cautious")
+        self.assertEqual(self.client.put("/api/autonomy", headers=KEY, json={"level": "max"}).status_code, 400)
+        self.client.put("/api/permissions", headers=KEY, json={"browser": True})  # права не сбрасывают уровень
+        self.assertEqual(self.client.get("/api/state", headers=KEY).json()["autonomy"], "cautious")
+        self.assertEqual(AGENT.policy.level(), "cautious")
+
+    VIDEOS = [{"id": f"vid{n:08d}", "title": f"Гайд {n}", "channel": "Канал", "seconds": s} for n, s in
+              ((1, 600), (2, 45), (3, 900), (1, 600), (4, 1200), (5, 300), (6, 700), (7, 800))]
+
+    def found(self):
+        return [search._item(v["id"], v["title"], v["channel"], v["seconds"]) for v in self.VIDEOS]
+
+    def test_youtube_search_then_open_second_without_buttons(self):
+        opener = Mock(return_value="Страница открыта в браузере; браузер на переднем плане.")
+        tools = AGENT.tools["open_result"].function.__self__
+        with patch.object(search, "_from_page", return_value=self.found()), patch.object(tools, "opener", opener):
+            r = self.chat("найди гайд на Линга", ("youtube_search", {"query": "гайд Линг Mobile Legends"}))
+            cards = r["search"]
+            self.assertEqual([i["title"] for i in cards["items"]], ["Гайд 1", "Гайд 3", "Гайд 4", "Гайд 5", "Гайд 6"])
+            self.assertTrue(cards["more"])  # без повторов и Shorts, остальное — «ещё»
+            self.assertEqual(cards["source"], "поиск YouTube")
+            r = self.chat("открой второй", ("open_result", {"number": 2}))
+            self.assertNotIn("confirm", r)
+            opener.assert_called_once_with("https://www.youtube.com/watch?v=vid00000003")
+            r = self.chat("покажи ещё", ("show_results", {"which": "more"}))
+            self.assertEqual([i["n"] for i in r["search"]["items"]], [6])
+            r = self.chat("открой на телефоне первое", ("open_result", {"number": 1, "device": "phone"}))
+            self.assertEqual(r["open_on_phone"], "https://www.youtube.com/watch?v=vid00000001")
+            other = self.chat("открой второй", ("open_result", {"number": 2}), chat="other")
+            self.assertEqual(opener.call_count, 1)  # в другом чате своих результатов нет
+            self.assertNotIn("confirm", other)
+            messages = self.client.get("/api/state?chat=s", headers=KEY).json()["messages"]
+            self.assertTrue(any(m.get("search") for m in messages))  # карточки остаются в истории
+            r = self.client.post("/api/search/open", headers=KEY,
+                                 json={"chat_id": "s", "search_id": cards["search_id"], "number": 3})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(opener.call_args.args[0], "https://www.youtube.com/watch?v=vid00000004")
+            r = self.client.post("/api/search/open", headers=KEY,
+                                 json={"chat_id": "other", "search_id": cards["search_id"], "number": 3})
+            self.assertEqual(r.status_code, 400)
+
+    def test_failed_search_is_not_invented(self):
+        with patch.object(search, "_from_page", side_effect=ValueError("нет")), \
+                patch.object(search, "_from_ddg", return_value=[]):
+            with self.assertRaisesRegex(ToolError, "browser_search"):
+                AGENT.tools["youtube_search"].function("гайд")
+
+    def test_page_results_are_read_from_youtube_data(self):
+        data = {"contents": [{"videoRenderer": {
+            "videoId": "abcdefghijk", "title": {"runs": [{"text": "Гайд на Линга"}]},
+            "ownerText": {"runs": [{"text": "MLBB"}]}, "lengthText": {"simpleText": "21:38"},
+            "publishedTimeText": {"simpleText": "3 месяца назад"}, "viewCountText": {"simpleText": "57 078 просмотров"},
+            "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/abcdefghijk/hq.jpg?x=1"}]}}}]}
+        page = Mock(text=f"<script>var ytInitialData = {json.dumps(data)};</script>", raise_for_status=Mock())
+        with patch.object(httpx2.Client, "get", return_value=page):
+            item = search._from_page("линг", "relevance", "", "", "ru")[0]
+        self.assertEqual((item["title"], item["channel"], item["duration"], item["seconds"], item["url"]),
+                         ("Гайд на Линга", "MLBB", "21:38", 1298, "https://www.youtube.com/watch?v=abcdefghijk"))
+        self.assertEqual(search._seconds("PT1H2M3S"), 3723)
+
+    def chat(self, text, call, chat="s"):
+        with patch.object(S.gemini.client.aio.models, "generate_content",
+                          new=AsyncMock(side_effect=[reply(call=call), reply("готово")])):
+            r = self.client.post("/api/chat", headers=KEY, json={"message": text, "session_id": chat})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
 
 
 if __name__ == "__main__":

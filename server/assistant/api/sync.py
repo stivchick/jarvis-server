@@ -9,7 +9,7 @@ from assistant.api.deps import Services
 from assistant.api.local import is_local
 from assistant.errors import ToolError
 from assistant.storage.chats import AUTO_CHAT, MAX_CHATS
-from assistant.storage.permissions import INTEGRATION_PERMISSIONS, TITLES
+from assistant.storage.permissions import AUTONOMY, INTEGRATION_PERMISSIONS, TITLES
 from assistant.tools import hardware
 
 router = APIRouter()
@@ -69,6 +69,8 @@ def state(request: Request, services: Services, chat: str = ""):
         # Переключатели сервисов — в разделе «Интеграции» (/api/integrations): старые клиенты их не показывают.
         "permissions": {k: v for k, v in services.permissions.get_all().items() if k not in INTEGRATION_PERMISSIONS},
         "permission_titles": {k: v for k, v in TITLES.items() if k not in INTEGRATION_PERMISSIONS},
+        # Уровень автономности и подписи уровней (server/AUTONOMY.md); меняется через PUT /api/autonomy.
+        "autonomy": services.permissions.autonomy(), "autonomy_levels": AUTONOMY,
         "local": is_local(request), "pc_control": services.pc is not None, "jarvis": services.wake.status,
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
         "voice": {"follow_up": services.settings.follow_up_seconds},
@@ -91,6 +93,8 @@ def new_chat(services: Services):
 @router.delete("/api/chats/{chat_id}")
 def delete_chat(chat_id: str, services: Services):
     services.chats.delete(chat_id)
+    if services.searches:
+        services.searches.delete_chat(chat_id)  # результаты поиска удалённого чата не остаются
     if services.vision:
         services.vision.sweep()  # файлы изображений удалённого чата — сразу, не дожидаясь очистки по таймеру
     return {"ok": True}

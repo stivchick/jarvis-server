@@ -32,8 +32,9 @@ def web_search(query: str, news: bool = False, period: str = "") -> list[dict[st
              "text": r.get("body"), "date": r.get("date")} for r in found]
 
 
-def found_urls(results: list[dict[str, Any]]) -> set[str]:
-    return {r["url"] for r in results if r.get("url")}
+def found_urls(results: Any) -> set[str]:
+    rows = results.get("results", []) if isinstance(results, dict) else results
+    return {r["url"] for r in rows if r.get("url")}
 
 
 def _is_public(address: str) -> bool:

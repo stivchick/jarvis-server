@@ -711,6 +711,10 @@ public class MainActivity extends Activity {
             if (images != null && images.length() > 0) {
                 feed.addView(imageRow(images, mine), spaced(-1, 8));
             }
+            JSONObject search = message.optJSONObject("search");
+            if (search != null && search.optJSONArray("items") != null) {
+                feed.addView(SearchCards.build(this, search, searchActions), spaced(-1, 8));
+            }
             JSONArray confirm = message.optJSONArray("confirm");
             for (int j = 0; confirm != null && j < confirm.length(); j++) {
                 askConfirm(confirm.optJSONObject(j));
@@ -744,6 +748,33 @@ public class MainActivity extends Activity {
             });
         }
     }
+
+    /** Карточки поиска: «На ПК» — тот же результат открывается в браузере компьютера (без Gemini), «Ещё» — фраза. */
+    private final SearchCards.Actions searchActions = new SearchCards.Actions() {
+        public void openOnPc(final String searchId, final int number) {
+            if (busy) {
+                return;
+            }
+            final String chat = chatId();
+            request("Открываю на компьютере...", new Job() {
+                public Api.Reply call(Api api) throws Exception {
+                    return api.send("POST", "/api/search/open", new JSONObject().put("chat_id", chat)
+                            .put("search_id", searchId).put("number", number).toString());
+                }
+            }, new Done() {
+                public void ok(JSONObject data) {
+                    notice(data.optString("text"));
+                }
+            });
+        }
+
+        public void more() {
+            if (!busy && recorder == null) {
+                input.setText("Покажи ещё результаты");
+                sendText();
+            }
+        }
+    };
 
     /** Действия карточки задачи: тот же фоновый запрос, что у кнопок подтверждения; после него — новый опрос. */
     private final TaskCard.Actions taskActions = new TaskCard.Actions() {
@@ -1767,6 +1798,9 @@ public class MainActivity extends Activity {
     private void answered(JSONObject data) {
         errors.clear();
         String reply = data.optString("reply_text");
+        if (!data.optString("open_on_phone").isEmpty()) { // «открой на телефоне»: обычный Intent, только https
+            SearchCards.openHere(this, data.optString("open_on_phone"));
+        }
         if (data.has("transcript") && data.optString("transcript").isEmpty()) {
             errors.add(reply); // нераспознанная речь на сервере не сохраняется
         }

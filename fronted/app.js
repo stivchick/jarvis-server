@@ -584,6 +584,7 @@
       const load = m.role === 'user' ? null : loadOf(m.text);
       if (load) box.append(loadCard(load));
       if (m.images?.length) vision.thumbs(m.images, box);
+      if (m.search?.items?.length) box.append(searchCards(m.search));
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
     }
@@ -700,6 +701,7 @@
       label.append(box, title);
       return label;
     }));
+    renderAutonomy();
     const t = state.tunnel;
     $('info').textContent = [
       '«Джарвис»: ' + state.jarvis,
@@ -717,6 +719,65 @@
     if (!r.ok) throw { status: r.status, detail: (await r.json().catch(() => ({}))).detail };
     return r;
   };
+
+  // Карточки результатов поиска (server/AUTONOMY.md): все сведения — из ответа источника, ссылки не основной интерфейс.
+  function searchCards(found) {
+    const box = document.createElement('div');
+    box.className = 'results';
+    for (const item of found.items) {
+      const card = document.createElement('div');
+      card.className = 'result';
+      if (found.kind === 'youtube' && item.thumbnail?.startsWith('https://')) {
+        const img = Object.assign(document.createElement('img'), { src: item.thumbnail, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer' });
+        img.onerror = () => img.remove();
+        card.append(img);
+      }
+      const words = document.createElement('div');
+      words.className = 'result-words';
+      const meta = [item.channel, item.duration, item.published, item.views].filter(Boolean).join(' · ');
+      words.append(Object.assign(document.createElement('b'), { textContent: `${item.n}. ${item.title}` }),
+        Object.assign(document.createElement('small'), { textContent: meta }));
+      if (item.description) words.append(Object.assign(document.createElement('p'), { textContent: item.description }));
+      const open = button('Открыть', async () => {
+        open.disabled = true;
+        try {
+          const r = await api('/api/search/open', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, search_id: found.search_id, number: item.n }),
+          });
+          toast((await r.json()).text);
+        } catch (e) { err(e.status === 400 && e.detail ? e.detail : explain(e)); }
+        open.disabled = false;
+      });
+      open.classList.add('primary');
+      words.append(open);
+      card.append(words);
+      box.append(card);
+    }
+    const foot = Object.assign(document.createElement('small'), { className: 'muted', textContent: 'Источник: ' + found.source });
+    box.append(foot);
+    if (found.more) {
+      box.append(button('Ещё результаты', () => { $('text').value = 'Покажи ещё результаты'; sendText(); }));
+    }
+    return box;
+  }
+
+  // Уровень автономности: сколько обычных действий выполняется без кнопки. Меняет только пользователь.
+  function renderAutonomy() {
+    if (!state.autonomy_levels) return; // прежний сервер
+    const select = document.createElement('select');
+    for (const [key, title] of Object.entries(state.autonomy_levels)) {
+      select.append(Object.assign(document.createElement('option'), { value: key, textContent: title, selected: key === state.autonomy }));
+    }
+    select.onchange = async () => {
+      try {
+        state.autonomy = (await (await api('/api/autonomy', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ level: select.value }),
+        })).json()).level;
+      } catch (e) { select.value = state.autonomy; err(explain(e)); }
+    };
+    $('autonomy').replaceChildren(select);
+  }
 
   function button(label, onClick) {
     const b = document.createElement('button');

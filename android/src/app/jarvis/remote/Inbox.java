@@ -79,7 +79,9 @@ final class Inbox {
                     if (id <= seen) {
                         continue;
                     }
-                    if (enabled(prefs)) {
+                    // Подтверждение, пришедшее на телефон поздно, уже не действует: системное уведомление не зовёт
+                    // «подтвердить» то, что подтвердить нельзя (в разделе «Уведомления» оно видно с пометкой).
+                    if (enabled(prefs) && !item.optBoolean("stale")) {
                         post(context, item, details(prefs), quiet);
                     }
                     newest = Math.max(newest, id);

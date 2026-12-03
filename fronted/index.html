@@ -19,6 +19,7 @@
   <button type="button" class="rail-only" data-view="tasks" data-tab="inbox" data-icon="bell" title="Уведомления"><span>Уведомления</span><i class="count" id="railCount"></i></button>
   <button type="button" data-view="memory" data-icon="bookmark" title="Память"><span>Память</span></button>
   <button type="button" data-view="files" data-icon="folder" title="Файлы"><span>Файлы</span></button>
+  <button type="button" class="rail-only" data-view="integrations" data-icon="plug" title="Интеграции"><span>Интеграции</span></button>
   <div class="rail-foot rail-only">
     <button type="button" id="railSettings" data-icon="gear" title="Настройки"><span>Настройки</span></button>
     <span class="rail-link" id="railLink" role="img" aria-label="Связь с компьютером"><span class="dot"></span></span>
@@ -111,6 +112,14 @@
     <div class="list" id="inbox" hidden></div>
   </section>
 
+  <section class="view" data-view="integrations">
+    <div class="bar">
+      <p class="hint integ-lead">Gmail, Календарь, Диск, Документы, GitHub и MCP-серверы</p>
+      <button type="button" class="chip" id="integReload" data-icon="refresh" aria-label="Обновить" title="Обновить"></button>
+    </div>
+    <div class="list" id="integList"></div>
+  </section>
+
   <section class="view" data-view="memory">
     <div class="bar" id="memoryBar">
       <input type="text" id="memoryFind" maxlength="200" placeholder="Найти по смыслу" aria-label="Поиск в памяти" autocomplete="off">
@@ -162,6 +171,7 @@
     <label class="inline"><input type="checkbox" id="barge"> Прерывание: замолкать, если заговорили во время ответа</label>
     <h2>Разрешения на ПК</h2>
     <div id="rights"></div>
+    <p class="hint"><button type="button" class="btn" id="openInteg" data-icon="plug">Интеграции: Gmail, Календарь, GitHub, MCP</button></p>
     <p class="hint" id="info"></p>
     <div class="row">
       <button type="button" class="btn" id="resetBtn">Новый диалог</button>
@@ -177,6 +187,7 @@
 <script src="voice.js?v=20"></script>
 <script src="files.js?v=20"></script>
 <script src="memory.js?v=20"></script>
+<script src="integrations.js?v=21"></script>
 <script src="jobs.js?v=20"></script>
 <script src="auto.js?v=20"></script>
 <script src="app.js?v=20"></script>

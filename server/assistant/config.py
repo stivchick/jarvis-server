@@ -59,6 +59,12 @@ class Settings:
     db_path: Path
     permissions_path: Path
     gist_id_path: Path = SERVER_DIR / "gist_id.txt"
+    # Внешние сервисы (server/INTEGRATIONS.md). OAuth-клиент Google типа «Desktop app»: его секрет не считается тайной
+    # по правилам Google для настольных приложений, но всё равно не печатается и не уходит модели.
+    integrations_enabled: bool = True
+    google_client_id: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    mcp_config_path: Path = SERVER_DIR / "mcp.json"
 
     @property
     def max_audio_bytes(self) -> int:
@@ -128,9 +134,14 @@ def get_settings() -> Settings:
         pc_config_path=Path(os.getenv("ASSISTANT_CONFIG") or SERVER_DIR / "config.json"),
         db_path=Path(os.getenv("ASSISTANT_DB") or SERVER_DIR / "data.db"),
         permissions_path=Path(os.getenv("ASSISTANT_PERMISSIONS") or SERVER_DIR / "permissions.json"),
+        integrations_enabled=_text("INTEGRATIONS", "1") != "0",
+        google_client_id=_text("GOOGLE_CLIENT_ID"),
+        google_client_secret=_text("GOOGLE_CLIENT_SECRET"),
+        mcp_config_path=Path(os.getenv("ASSISTANT_MCP_CONFIG") or SERVER_DIR / "mcp.json"),
     )
     # Чтобы ключи не получали запускаемые программы и cloudflared.
-    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "API_ACCESS_KEY", "GITHUB_GIST_TOKEN"):
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "API_ACCESS_KEY", "GITHUB_GIST_TOKEN", "GOOGLE_CLIENT_SECRET",
+                 "GOOGLE_CLIENT_ID"):
         os.environ.pop(name, None)
     return settings
 

@@ -78,6 +78,7 @@ class Proactive:
         self._checks = asyncio.Semaphore(2)
         if enabled:
             tasks.automation_gate = self.gate_model
+            tasks.automation_alive = self.gate_alive
 
     # ---------- жизнь ----------
 
@@ -208,9 +209,47 @@ class Proactive:
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
 
+    def _stale(self, run: dict[str, Any]) -> str:
+        """Причина не начинать зарезервированный запуск или "". Между резервом и началом автоматизацию могли удалить,
+        изменить (новая версия — новое согласие), поставить на паузу или выключить все автоматические запуски. Ручной
+        запуск пользователь сделал сам: ему мешают только удаление и правка."""
+        automation = self.store.get(run["automation_id"])
+        if automation is None:
+            return "Автоматизацию удалили до начала запуска."
+        if automation["version"] != run["version"]:
+            return "Автоматизацию изменили до начала запуска: старая версия не выполняется."
+        if run["origin"] != "manual":
+            if automation["status"] in (PAUSED, EXPIRED, ATTENTION):
+                return f"Автоматизация {STATUS_TITLES[automation['status']]}: запуск не начат."
+            if not self.enabled():
+                return "Автоматические запуски выключены: запуск не начат."
+        return ""
+
+    async def _claim(self, run: dict[str, Any]) -> bool:
+        """Зарезервированный запуск -> «выполняется» сравнением статуса, затем проверка, что он всё ещё нужен. Отмена,
+        успевшая раньше, не даёт ему начаться; изменение, успевшее раньше, отменяет его с понятной причиной."""
+        if not await asyncio.to_thread(self.store.update_run, run["id"], (RESERVED,), status=RUNNING):
+            return False  # отменили до начала
+        why = await asyncio.to_thread(self._stale, run)
+        if why:
+            await asyncio.to_thread(self.store.update_run, run["id"], status=RUN_CANCELLED, reason=why)
+            return False
+        return True
+
+    def gate_alive(self, state: dict[str, Any]) -> str:
+        """Перед каждым действием задачи автоматизации и перед кнопкой её задачи: автоматизация та же (не удалена и не
+        изменена). Пауза останавливает только будущие запуски; идущий останавливают отменой запуска."""
+        info = state.get("automation") or {}
+        automation = self.store.get(str(info.get("id", "")))
+        if automation is None or automation["version"] != info.get("version"):
+            return "автоматизацию изменили или удалили — этот запуск остановлен"
+        return ""
+
     async def _start_task(self, automation: dict[str, Any], run: dict[str, Any]) -> None:
         """Сложная задача в служебном чате: id задачи = id запуска, поэтому связь восстановима и повтор не создаст
         второй задачи."""
+        if not await self._claim(run):
+            return
         chat = AUTO_CHAT + automation["id"]
         await asyncio.to_thread(self.chats.ensure, chat)
         stale = await asyncio.to_thread(self.tasks.store.open_in, chat)
@@ -234,8 +273,8 @@ class Proactive:
 
     async def _check(self, automation: dict[str, Any], run: dict[str, Any]) -> None:
         """Мониторинг или сводка: инструменты чтения через Agent.execute (права проверяются там же), без Gemini."""
-        if not await asyncio.to_thread(self.store.update_run, run["id"], (RESERVED,), status=RUNNING):
-            return  # отменили или выключили до начала
+        if not await self._claim(run):
+            return  # отменили, изменили или выключили до начала
         try:
             async with self._checks:
                 if automation["kind"] == "monitor":
@@ -259,7 +298,7 @@ class Proactive:
 
     async def _read(self, name: str, args: dict[str, Any]) -> Any:
         """Единственный путь выполнения инструментов (Agent.execute): права проверяются при каждой проверке."""
-        if self.agent is None or name not in self.agent.tools:
+        if self.agent is None or self.agent.find(name) is None:
             raise ToolError("Этот источник сейчас недоступен.")
         return await self.agent.execute(name, args, "", CHECK_TIMEOUT)
 
@@ -271,7 +310,11 @@ class Proactive:
                      "text": "", "known": [], "met": False, "flips": 0, "down": 0}
         title = automation["title"]
         try:
-            if spec["source"] == "search":
+            if spec["source"] in ("gmail", "github", "drive", "calendar"):
+                name, args = monitor.service_read(spec)
+                found = monitor.service_items(spec["source"], spec, await self._read(name, args))
+                outcome = self._compare_items(state, spec, found, title, automation["id"])
+            elif spec["source"] == "search":
                 found = monitor.publications(await self._read("web_search", {"query": spec["query"],
                                                                               "news": spec.get("news", True)}))
                 if not found and not state["checked"]:
@@ -306,10 +349,14 @@ class Proactive:
             if not significant:
                 return NOCHANGE, "Изменения незначительные (время, счётчики, мелкие правки).", None
             result = "Страница изменилась." + (f" Новое: {added}" if added else "")
-            return RUN_DONE, result, (f"change:{automation_id}:{mark}", "change", f"«{title}»: страница изменилась",
-                                      result)
+            # Номер изменения, а не только отпечаток: A → B → A → B — два разных события, и второе B тоже сообщается.
+            state["changes"] = state.get("changes", 0) + 1
+            return RUN_DONE, result, (f"change:{automation_id}:{state['changes']}:{mark}", "change",
+                                      f"«{title}»: страница изменилась", result)
         value, unit = monitor.number(text, spec["anchor"])  # ToolError — неоднозначно: условие не оценивается
         first = not state["checked"]
+        monitor.same_unit(spec.get("unit", ""), None if first else state.get("unit"), unit)
+        state["unit"] = unit
         met, alert = monitor.crossed(spec["mode"], spec["value"], value, bool(state.get("met")))
         if first:
             alert = met and spec.get("initial", True)
@@ -320,7 +367,7 @@ class Proactive:
                                                        "условие не выполнено."), None
         state["flips"] = state.get("flips", 0) + 1
         sign = "ниже" if spec["mode"] == "below" else "выше"
-        result = f"Значение {shown} — {sign} порога {spec['value']:g}."
+        result = f"Значение {shown} — {sign} порога {spec['value']:g}{(' ' + unit) if unit else ''}."
         return RUN_DONE, result, (f"threshold:{automation_id}:{state['flips']}", "change", f"«{title}»: условие "
                                                                                            "выполнено", result)
 
@@ -339,6 +386,35 @@ class Proactive:
         result = f"Новых публикаций: {len(fresh)}.\n{lines}"
         mark = hashlib.sha256("".join(item["url"] for item in fresh).encode()).hexdigest()[:12]
         return RUN_DONE, result, (f"news:{automation_id}:{mark}", "change", f"«{title}»: новые публикации", result)
+
+    @staticmethod
+    def _compare_items(state: dict[str, Any], spec: dict[str, Any], found: list[dict[str, str]], title: str,
+                       automation_id: str) -> tuple[str, str, tuple | None]:
+        """Источники интеграций: сравнение ключей объектов (id, sha, время изменения) с прошлой проверкой. Первая
+        проверка только запоминает. Календарь сравнивается целиком (появилось и пропало), остальное — «новое»."""
+        keys = [item["key"] for item in found]
+        first = not state["checked"]
+        if spec["source"] == "calendar":
+            before = list(state.get("current", []))
+            fresh = [item for item in found if item["key"] not in before]
+            gone = len([key for key in before if key not in keys])
+            state["current"] = keys[:monitor.MAX_KNOWN]
+        else:
+            known = list(state.get("known", []))
+            fresh, gone = [item for item in found if item["key"] not in known], 0
+            state["known"] = ([item["key"] for item in fresh] + known)[:monitor.MAX_KNOWN]
+        if first:
+            return NOCHANGE, f"Первая проверка: исходное состояние сохранено (объектов: {len(found)}).", None
+        if not fresh and not gone:
+            return NOCHANGE, "Без изменений.", None
+        lines = "\n".join(f"• {item['label']}" for item in fresh[:5])
+        result = (f"Новое или изменённое: {len(fresh)}." if fresh else "") + \
+            (f" Пропало: {gone}." if gone else "") + (f"\n{lines}" if lines else "")
+        state["changes"] = state.get("changes", 0) + 1  # A → B → A → B — каждое изменение своё событие
+        mark = hashlib.sha256("".join(keys).encode()).hexdigest()[:12]
+        return RUN_DONE, result.strip(), (f"items:{automation_id}:{state['changes']}:{mark}", "change",
+                                          f"«{title}»: {monitor.SOURCES[spec['source']]} — есть изменения",
+                                          result.strip())
 
     def _failed(self, automation: dict[str, Any], state: dict[str, Any], why: str,
                 now: float) -> tuple[str, str, tuple | None]:
@@ -368,6 +444,10 @@ class Proactive:
                     parts.append(_pc(await self._read("get_pc_status", {})))
                 elif part == "weather":
                     parts.append(_weather(await self._read("get_weather", {"city": spec.get("city", "")})))
+                elif part == "calendar":
+                    parts.append(_calendar(await self._read("calendar_list_events", {"day": "today"})))
+                elif part == "gmail":
+                    parts.append(_unread(await self._read("gmail_list_unread", {"max_results": 5})))
             except (ToolError, TimeoutError) as exc:
                 parts.append(f"{config_module.DIGEST_PARTS[part].capitalize()}: не удалось получить "
                              f"({exc if isinstance(exc, ToolError) else 'нет ответа'}).")
@@ -496,6 +576,20 @@ class Proactive:
             except Exception:
                 log.exception("Сигнал уведомления не подан")
         return number
+
+    def mark_stale(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Для клиентов: «нужно подтверждение», кнопка которого уже не действует (срок вышел, задача ушла дальше),
+        помечается stale. Телефон забирает уведомления поздно — старое не должно выглядеть доступным. Согласие не
+        продлевается: открыв задачу и попросив продолжить, пользователь получит новую кнопку после новой проверки."""
+        for item in items:
+            if item["category"] != "confirm":
+                continue
+            task = self.tasks.store.get(item["task_id"]) if item["task_id"] else None
+            pending = self.agent.pending if self.agent else None
+            live = bool(task and pending and task["status"] == "waiting_confirmation" and
+                        any(pending.active(p["id"]) for p in task["state"].get("pending", [])))
+            item["stale"] = not live
+        return items
 
     @staticmethod
     def _audible(settings: dict[str, Any], now: float) -> bool:
@@ -823,3 +917,21 @@ def _weather(weather: Any) -> str:
     top = days[0].get("max") if days else None
     return (f"Погода{', ' + place if place else ''}: сейчас {shown}, {now.get('sky') or 'без описания'}"
             + (f"; днём до {round(top)}°" if isinstance(top, (int, float)) else "") + ".")
+
+
+def _calendar(found: Any) -> str:
+    events = (found or {}).get("events", []) if isinstance(found, dict) else []
+    if not events:
+        return "Календарь: событий на сегодня нет."
+    shown = "; ".join(f"{monitor.clean(e.get('start', ''), 20)[-5:] if not e.get('all_day') else 'весь день'} "
+                      f"{monitor.clean(e.get('title', ''), 80)}" for e in events[:8])
+    return f"Календарь ({len(events)}): {shown}."
+
+
+def _unread(found: Any) -> str:
+    messages = (found or {}).get("messages", []) if isinstance(found, dict) else []
+    if not messages:
+        return "Почта: непрочитанных во входящих нет."
+    shown = "; ".join(f"{monitor.clean(m.get('from', ''), 60)} — {monitor.clean(m.get('subject', ''), 80)}"
+                      for m in messages[:5])
+    return f"Почта: непрочитанных — {len(messages)}{'+' if len(messages) >= 5 else ''}: {shown}."

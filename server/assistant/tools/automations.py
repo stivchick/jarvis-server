@@ -13,7 +13,8 @@ from assistant.errors import ToolError
 from assistant.tools import monitor
 
 KINDS = {"task": "сложная задача (Gemini)", "monitor": "мониторинг без модели", "digest": "сводка без модели"}
-DIGEST_PARTS = {"reminders": "напоминания на сегодня и завтра", "pc": "состояние компьютера", "weather": "погода"}
+DIGEST_PARTS = {"reminders": "напоминания на сегодня и завтра", "pc": "состояние компьютера", "weather": "погода",
+                "calendar": "события Google Календаря на сегодня", "gmail": "непрочитанные письма Gmail"}
 MIN_HOURS = {"task": 1.0, "monitor": 0.5, "digest": 1.0}  # самый частый повтор: мониторинг сайта — раз в 30 минут
 GRACE = {"once": 3600, "schedule": 6 * 3600, "event": 0}  # насколько опоздавший запуск ещё выполняется
 TITLE_CHARS, GOAL_CHARS = 80, 500
@@ -85,7 +86,9 @@ def _title(kind: str, spec: dict[str, Any]) -> str:
     if kind == "task":
         return _line(spec["goal"], 40)
     if kind == "monitor":
-        return _line("Мониторинг: " + (spec.get("query") or spec.get("url", "")), 60)
+        if spec["source"] in ("page", "search"):
+            return _line("Мониторинг: " + (spec.get("query") or spec.get("url", "")), 60)
+        return _line("Мониторинг: " + monitor.describe(spec), 60)
     return "Сводка"
 
 

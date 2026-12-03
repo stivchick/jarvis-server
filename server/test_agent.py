@@ -516,8 +516,13 @@ class PermissionTests(unittest.TestCase):
         PERMISSIONS.path.unlink(missing_ok=True)
 
     def test_defaults_and_broken_file(self):
-        self.assertEqual(PERMISSIONS.get_all(), {"browser": True, "apps": True, "files": True, "mic": False,
-                                                 "power": True, "screen": False})
+        from assistant.storage.permissions import INTEGRATION_PERMISSIONS
+        values = PERMISSIONS.get_all()
+        self.assertEqual({k: v for k, v in values.items() if k not in INTEGRATION_PERMISSIONS},
+                         {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False})
+        # Внешние сервисы (JARVIS Connect) по умолчанию выключены все до одного.
+        self.assertTrue(INTEGRATION_PERMISSIONS)
+        self.assertFalse(any(values[name] for name in INTEGRATION_PERMISSIONS))
         PERMISSIONS.path.write_text("{мусор", encoding="utf-8")
         self.assertFalse(any(PERMISSIONS.get_all().values()))
 

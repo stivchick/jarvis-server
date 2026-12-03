@@ -14,6 +14,17 @@ from assistant.core.policy import Policy
 from assistant.core.proactive import Proactive
 from assistant.core.tasks import TaskRuntime
 from assistant.core.tool import current_chat
+from assistant.integrations.credentials import SecretStore, WindowsCredentials
+from assistant.integrations.github import GitHub
+from assistant.integrations.google.calendar import Calendar
+from assistant.integrations.google.client import GoogleApi
+from assistant.integrations.google.docs import Docs
+from assistant.integrations.google.drive import Drive
+from assistant.integrations.google.gmail import Gmail
+from assistant.integrations.http import Http
+from assistant.integrations.mcp_servers import McpHub
+from assistant.integrations.oauth import GoogleAuth
+from assistant.integrations.registry import IntegrationRegistry
 from assistant.services import scheduler
 from assistant.services.endpoint import Endpoint
 from assistant.services.gemini import GeminiClient
@@ -43,6 +54,7 @@ from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
 from assistant.tools.hardware import HardwareTool
+from assistant.tools.integrations import Integrations
 from assistant.tools.info import WeatherTool
 from assistant.tools.memory import Memory, SavedResults
 from assistant.tools.scenarios import ScenarioTools
@@ -94,6 +106,10 @@ class Container:
     tasks: TaskRuntime
     proactive: Proactive
     pc: PcControl | None
+    integrations: Integrations | None = None
+    google_auth: GoogleAuth | None = None
+    secrets: SecretStore | None = None
+    http: Http | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
     _commands: set = field(default_factory=set, repr=False)
@@ -117,6 +133,8 @@ class Container:
             self.wake.start(handle)
         self.tunnel.start()
         await self.tasks.start()
+        if self.integrations and self.integrations.mcp:
+            await self.integrations.mcp.start()  # серверы подключаются по требованию, не при запуске
         await self.proactive.start()  # после задач: их состояние после перезапуска уже восстановлено
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
                  "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")
@@ -129,6 +147,10 @@ class Container:
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.proactive.stop()  # раньше задач: новых запусков больше не будет
         await self.tasks.stop()  # выполняемая задача становится «прерванной»: её состояние уже в базе
+        if self.integrations and self.integrations.mcp:
+            await self.integrations.mcp.stop()  # процессы MCP-серверов завершаются вместе с ассистентом
+        if self.google_auth:
+            self.google_auth.cancel()  # приёмник входа Google закрывается
         self.wake.request_stop()  # раньше отмены: прерванная команда не должна озвучить ошибку
         for command in list(self._commands):
             command.cancel()
@@ -140,10 +162,13 @@ class Container:
             if isinstance(result, Exception):
                 log.error("Ошибка при остановке", exc_info=result)
         await self.gemini.close()
+        if self.http:
+            self.http.close()
         log.info("Ассистент остановлен")
 
 
-def build(settings: Settings) -> Container:
+def build(settings: Settings, secrets: SecretStore | None = None, http: Http | None = None) -> Container:
+    """secrets и http подменяют тесты: поддельное хранилище и ответы сервисов без сети."""
     pc_config = load_pc_config(settings.pc_config_path)
     check_access_key(settings, pc_enabled=pc_config is not None)
 
@@ -195,8 +220,22 @@ def build(settings: Settings) -> Container:
                           pc.semantic)
         tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
 
+    integrations = google_auth = None
+    secrets = secrets if secrets is not None else WindowsCredentials()
+    http = http or Http()
+    if settings.integrations_enabled:
+        registry = IntegrationRegistry(db, permissions)
+        google_auth = GoogleAuth(settings.google_client_id, settings.google_client_secret, http, secrets, registry)
+        api = GoogleApi(google_auth, http, registry)
+        static = {tool.name for tool in tools}
+        mcp = McpHub(db, registry, settings.mcp_config_path, lambda: static | set(integrations._tools if integrations
+                                                                                  else ()))
+        integrations = Integrations(registry, permissions, Gmail(api), Calendar(api), Drive(api), Docs(api),
+                                    GitHub(http, secrets, registry), mcp, pc.downloader if pc else None,
+                                    pc.files if pc else None)
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
-                  pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None)
+                  pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None,
+                  extra=integrations)
     context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
                              settings.history_summary)
     conversation = Conversation(agent, gemini, chats, context, settings.system_prompt, settings.history_max_messages,
@@ -208,7 +247,7 @@ def build(settings: Settings) -> Container:
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
-        tunnel=Tunnel(settings), pc=pc)
+        tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http)
 
 
 def _short(folder: Path) -> str:

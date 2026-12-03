@@ -315,8 +315,10 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 Без `PROACTIVE=0`. Клиент шлёт только поля конфигурации — те же, что у инструмента модели `create_automation` — и
 выбор действия; статусы, бюджеты, согласие и ключи запусков решает сервер. Лишние поля — 400.
 
-Поля: `kind` (`task`|`monitor`|`digest`), `title`, `goal` (task); `source` (`page`|`search`), `url`, `query`, `mode`
-(`change`|`below`|`above`), `anchor`, `value`, `initial` (monitor); `parts` (`reminders`, `pc`, `weather`), `city`
+Поля: `kind` (`task`|`monitor`|`digest`), `title`, `goal` (task); `source` (`page`|`search`|`gmail`|`github`|`drive`|
+`calendar`), `url`, `query`, `mode` (`change`|`below`|`above`), `anchor`, `value`, `unit` (`₽`, `$`, `€`, `%`…),
+`initial`, `repo` (`владелец/имя`), `watch` (`commits`|`issues`|`pulls`|`runs`), `ref`, `file` (id файла Диска),
+`span` (`today`|`tomorrow`|`week`) (monitor); `parts` (`reminders`, `pc`, `weather`, `calendar`, `gmail`), `city`
 (digest); запуск — `when` (ГГГГ-ММ-ДДTЧЧ:ММ) или `in_minutes` (один раз), `every` (`daily`|`weekdays`|`weekends`|`days`|
 `weekly`|`monthly`|`interval`) с `at` (ЧЧ:ММ), `days` (`mon`…`sun`), `day`, `hours`, или `event` (`download`|`reminder`|
 `task`) с `target`; `until` (ГГГГ-ММ-ДД), `tz` (`local` или `UTC+03:00`), `misfire` (`grace`|`latest`|`skip`),
@@ -349,7 +351,9 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 - `GET /api/notifications?after=N&limit=50` → новые после курсора по возрастанию; `?before=N` — старые по убыванию; без
   них — последние. Ответ: `{"items": [{"id", "category", "category_title", "at", "title", "text", "level", "automation_id",
   "run_id", "task_id", "chat_id", "action", "read", "private"}], "unread", "latest", "categories", "quiet"}`.
-  `category`: `result`, `change`, `confirm`, `input`, `error`, `missed`, `suggestion`. `private` — в тексте может быть
+  `category`: `result`, `change`, `confirm`, `input`, `error`, `missed`, `suggestion`. У `confirm` ещё `stale`:
+  `true` — кнопка уже не действует (срок вышел, задача ушла дальше). Такое уведомление не показывать как
+  требующее ответа: только «Открыть ход». Прежние серверы поля не шлют. `private` — в тексте может быть
   чужое или личное: в системном уведомлении показывать нейтрально. `quiet` — сейчас тихие часы (по часам ПК).
 - `POST /api/notifications/{id}/read` → `{"ok": true, "unread", "latest"}`; нет такого — 404.
 - `POST /api/notifications/read-all`, JSON `{"upto": N}` (необязательно) → `{"ok": true, "changed", "unread", "latest"}`.
@@ -362,3 +366,37 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
   пользователь (у модели — только выключить).
 - В `/api/state` поле `proactive`: `{"available", "enabled", "quiet", "active", "attention", "unread", "latest", "next_at",
   "waiting"}` — только счётчики. Прежние клиенты его не читают.
+
+## Интеграции: `/api/integrations` (server/INTEGRATIONS.md, server/MCP.md)
+Без `INTEGRATIONS=0` (иначе 404 с `detail`). Токены, секрет OAuth-клиента и данные входа MCP не возвращаются никогда.
+Маршруты с пометкой **ПК** — только из окна на самом компьютере (`require_local`): с телефона и через туннель 403.
+Универсального «вызвать что угодно у сервиса» нет.
+
+- `GET /api/integrations` → `{"available": true, "items": [...], "local", "google_configured", "secure_store",
+  "usage": [{"day", "provider", "calls", "errors", "ms"}], "google_flow": {"state", "message", "expires"}}`; `state` —
+  `idle`|`waiting`|`connected`|`failed`|`expired`.
+  Элемент `items`: `id` (`google`|`github`|`mcp`), `title`, `status` (`not_connected`|`pending`|`connected`|`disabled`|
+  `reauth`|`error`), `status_title`, `account` (маской: `iv***@gmail.com`), `last_error`, `cached` (сохранённых
+  результатов), `capabilities: [{"permission", "title", "service", "changes", "granted", "allowed", "note"}]`; у GitHub —
+  `repos`, у MCP — `servers`. `granted` — сервис выдал доступ, `allowed` — переключатель Джарвиса.
+- `GET /api/integrations/{provider}` → один элемент.
+- `PATCH /api/integrations/{provider}/permissions`, JSON `{"gmail_read": true, ...}` → состояние целиком. Чужая
+  возможность — 400; включить без выданного доступа — 409.
+- `POST /api/integrations/{provider}/disconnect`, JSON `{"purge_cache": false}` (необязательно) → состояние и
+  `outcome {revoked, had_token, purged, note}`. Все возможности сервиса выключаются; старые кнопки не выполнятся. Для
+  `mcp` — 400 (серверы выключаются по одному).
+- `POST /api/integrations/{provider}/cache/clear` → состояние и `outcome {purged}`.
+- **ПК** `POST /api/integrations/google/connect`, JSON `{"permissions": ["gmail_read", ...]}` → `{"url", "expires"}`:
+  страница входа Google (сервер сам открывает её в системном браузере). Нет OAuth-клиента — 409.
+- `GET /api/integrations/google/status` → `{"flow", "item"}` — для ожидания входа. **ПК** `POST .../google/cancel`.
+- **ПК** `POST /api/integrations/github/connect`, JSON `{"token", "repos": ["владелец/имя"]}` → состояние и `outcome`.
+  Токен проверяется у GitHub и уходит в Диспетчер учётных данных; неверный — 409.
+- **ПК** `PATCH /api/integrations/github/repos`, JSON `{"repos": [...]}` (до 30) → состояние.
+- `GET /api/integrations/mcp/servers` → `{"servers": [{"id", "title", "transport", "target", "enabled", "connected",
+  "error", "problem", "tools_total", "tools_enabled", "tools": [{"name", "about", "enabled", "read", "read_config",
+  "changed", "problem", "visible"}]}]}`. `about` — со слов сервера (не полномочия),
+  `changed` — инструмент изменился после согласия и скрыт.
+- `POST /api/integrations/mcp/{server}/enable` | `/disable` | `/refresh` → сервер. Выключение останавливает процесс.
+- `GET /api/integrations/mcp/{server}/tools` → сервер с инструментами.
+- `PATCH /api/integrations/mcp/{server}/tools`, JSON `{"name", "enabled"?, "read"?}` → сервер. `enabled: true` —
+  согласие на текущую версию инструмента; `read` (без кнопки) — только **ПК**.

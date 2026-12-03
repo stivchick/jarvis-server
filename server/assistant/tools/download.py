@@ -247,6 +247,31 @@ class DownloadTool:
             return {"message": f"Проверка пройдена: {remote.name}, {human(remote.size)}. Файл скачивается, "
                                "о результате сообщу отдельно в этом чате."}
 
+    def save_bytes(self, name: str, data: bytes, kind: str, folder: str = "") -> dict[str, Any]:
+        """Файл из подключённого сервиса (Google Диск, вложение письма): те же папка, типы, размер, проверка начала
+        файла, имя без затирания и метка «из интернета», что и у скачивания по ссылке. Белый список адресов не нужен:
+        источник — сервис, который пользователь подключил сам."""
+        if not self._allowed():
+            raise ToolError("Сохранение файлов выключено (разрешения «Файлы» и «Браузер»).")
+        name = _clean_name(name)
+        self._check_type(name, kind)
+        self._check_size(len(data))
+        _check_start(Path(name).suffix.lower(), data[:START_BYTES])
+        place = self._place(folder)
+        self._check_space(place, len(data))
+        handle, part = tempfile.mkstemp(dir=place, prefix="~jarvis-", suffix=".part")
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            file = self._publish(part, place, name)
+        except OSError as exc:
+            raise ToolError(f"Не удалось сохранить файл: {exc.strerror or exc}") from exc
+        finally:
+            if os.path.exists(part):
+                os.unlink(part)
+        self._saved(file)
+        return self._done(file, len(data), kind)
+
     @staticmethod
     def _done(file: Path, size: int, kind: str) -> dict[str, Any]:
         return {"message": f"Скачано: {file} ({human(size)})", "path": str(file), "type": kind}

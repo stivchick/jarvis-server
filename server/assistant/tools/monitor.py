@@ -11,7 +11,14 @@ from typing import Any
 
 from assistant.errors import ToolError
 
-SOURCES = {"page": "страница", "search": "новые публикации по запросу"}
+SOURCES = {"page": "страница", "search": "новые публикации по запросу", "gmail": "новые письма Gmail",
+           "github": "репозиторий GitHub", "drive": "файл Google Диска", "calendar": "события Google Календаря"}
+WATCHES = {"commits": "новые коммиты", "issues": "новые и обновлённые issues", "pulls": "новые и обновлённые pull "
+           "requests", "runs": "запуски CI"}
+SPANS = {"today": "сегодня", "tomorrow": "завтра", "week": "ближайшая неделя"}
+REPO = re.compile(r"^[A-Za-z0-9_.\-]{1,100}/[A-Za-z0-9_.\-]{1,100}$")
+REF = re.compile(r"^[A-Za-z0-9_.\-/]{1,200}$")
+DRIVE_ID = re.compile(r"^[A-Za-z0-9_\-]{5,200}$")
 MODES = {"change": "любое заметное изменение", "below": "число стало ниже порога", "above": "число стало выше порога"}
 KEEP_CHARS = 20_000      # сколько текста страницы хранится для сравнения
 MIN_CHANGED = 40         # меньше изменённых знаков — незначительно (счётчики, время)
@@ -82,8 +89,31 @@ def number(text: str, anchor: str) -> tuple[float, str]:
         raise ToolError(f"На странице нет числа рядом с «{clean(anchor, 60)}».")
     if len({value for value, _ in found}) > 1:
         raise ToolError(f"Рядом с «{clean(anchor, 60)}» несколько разных чисел: какое из них нужно, неясно.")
-    value, unit = sorted(found, key=lambda item: item[1], reverse=True)[0]
-    return value, unit
+    if len({unit for _, unit in found}) > 1:  # «100 $» и «100 сом» — не одно значение
+        raise ToolError(f"Рядом с «{clean(anchor, 60)}» одно число с разными единицами: какое нужно, неясно.")
+    return next(iter(found))
+
+
+def unit_of(raw: Any) -> str:
+    """Единица порога, как её распознаёт number(): «руб» и «₽» — одно, «$» и «usd» — одно. Пусто — без единицы."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    match = NUMBER.fullmatch("1 " + text)
+    if not match or not match[3]:
+        raise ToolError("Единица порога — ₽, $, €, %, °, сом или ₸.")
+    return UNITS.get(match[3].lower(), match[3].lower())
+
+
+def same_unit(expected: str, previous: str | None, unit: str) -> None:
+    """Сравнивать можно только в одной единице: валюты и единицы не пересчитываются. Порог с единицей — только она;
+    без неё — та, что была при прошлой проверке. Иначе условие не оценивается (отказ, а не догадка)."""
+    if expected and unit != expected:
+        raise ToolError(f"На странице значение в «{unit or 'без единицы'}», а порог задан в «{expected}»: "
+                        "единицы не пересчитываются, условие не оценено.")
+    if previous is not None and not expected and unit != previous:
+        raise ToolError(f"Единица значения сменилась («{previous or 'без единицы'}» → «{unit or 'без единицы'}»): "
+                        "сравнивать нельзя, условие не оценено. Измените автоматизацию, указав единицу порога.")
 
 
 def crossed(mode: str, limit: float, value: float, met: bool) -> tuple[bool, bool]:
@@ -105,13 +135,97 @@ def publications(results: Any) -> list[dict[str, str]]:
     return items
 
 
+def service_items(source: str, spec: dict[str, Any], found: Any) -> list[dict[str, str]]:
+    """Ответ инструмента интеграции -> список {key, label}. Ключ меняется только при настоящем изменении объекта:
+    письмо — id, коммит — sha, issue и pull request — номер и время обновления, запуск CI — id и состояние, файл Диска —
+    время изменения и версия, событие — id, время и название. Подписи — чужой текст: только для уведомления."""
+    found = found if isinstance(found, dict) else {}
+    items: list[dict[str, str]] = []
+    if source == "gmail":
+        for item in found.get("messages", []) or []:
+            items.append({"key": str(item.get("id", "")), "label": clean(f"{item.get('from', '')}: "
+                                                                          f"{item.get('subject', '')}", 150)})
+    elif source == "github":
+        watch = spec["watch"]
+        for item in found.get(watch, []) or []:
+            if watch == "commits":
+                key, label = item.get("sha", ""), f"{item.get('sha', '')[:7]} {item.get('message', '')}"
+            elif watch == "runs":
+                key = f"{item.get('id', '')}:{item.get('status', '')}:{item.get('result', '')}"
+                label = f"{item.get('name', '')} ({item.get('branch', '')}): {item.get('result') or item.get('status')}"
+            else:
+                key, label = f"{item.get('number', '')}:{item.get('updated', '')}", \
+                    f"#{item.get('number', '')} {item.get('title', '')}"
+            items.append({"key": str(key), "label": clean(label, 150)})
+    elif source == "drive":
+        if found.get("id"):
+            items.append({"key": f"{found.get('modified', '')}:{found.get('version', '')}",
+                          "label": clean(found.get("name"), 150)})
+    elif source == "calendar":
+        for item in found.get("events", []) or []:
+            items.append({"key": f"{item.get('id', '')}:{item.get('start', '')}:{item.get('end', '')}:"
+                                 f"{item.get('title', '')}",
+                          "label": clean(f"{item.get('start', '')} {item.get('title', '')}", 150)})
+    return [item for item in items if item["key"].strip(":")]
+
+
+def service_read(spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Какой инструмент чтения и с какими аргументами проверяет источник интеграции."""
+    source = spec["source"]
+    if source == "gmail":
+        return "gmail_search", {"query": spec["query"], "max_results": 10}
+    if source == "drive":
+        return "drive_get_metadata", {"file_id": spec["file"]}
+    if source == "calendar":
+        return "calendar_list_events", {"day": spec["span"], "max_results": 20}
+    tool = {"commits": "github_list_commits", "issues": "github_list_issues", "pulls": "github_list_pull_requests",
+            "runs": "github_get_workflow_runs"}[spec["watch"]]
+    args: dict[str, Any] = {"repo": spec["repo"], "count": 10}
+    if spec.get("ref"):
+        args["branch" if spec["watch"] == "runs" else "ref"] = spec["ref"]
+    if spec["watch"] in ("issues", "pulls"):
+        args["state"] = "all"
+    return tool, args
+
+
+def _service_spec(source: str, raw: dict[str, Any]) -> dict[str, Any]:
+    if source == "gmail":
+        return {"source": "gmail", "query": clean(raw.get("query"), 200) or "in:inbox"}
+    if source == "drive":
+        file = str(raw.get("file") or "").strip()
+        if match := re.search(r"/d/([A-Za-z0-9_\-]{5,200})", file):
+            file = match.group(1)
+        if not DRIVE_ID.match(file):
+            raise ToolError("Для слежения за файлом Диска нужен его id или ссылка (file).")
+        return {"source": "drive", "file": file}
+    if source == "calendar":
+        span = str(raw.get("span") or "week").strip()
+        if span not in SPANS:
+            raise ToolError("Период календаря (span) — today, tomorrow или week.")
+        return {"source": "calendar", "span": span}
+    repo = str(raw.get("repo") or "").strip().removeprefix("https://github.com/").strip("/").removesuffix(".git")
+    if not REPO.match(repo) or ".." in repo:
+        raise ToolError("Репозиторий (repo) — в виде владелец/имя.")
+    watch = str(raw.get("watch") or "commits").strip()
+    if watch not in WATCHES:
+        raise ToolError("За чем следить в репозитории (watch) — commits, issues, pulls или runs.")
+    ref = str(raw.get("ref") or "").strip()
+    if ref and (not REF.match(ref) or ".." in ref):
+        raise ToolError("Неверная ветка (ref).")
+    return {"source": "github", "repo": repo, "watch": watch, **({"ref": ref} if ref else {})}
+
+
 def check_spec(raw: dict[str, Any]) -> dict[str, Any]:
-    """Проверенный источник мониторинга. Адрес — только http(s) с публичным именем (саму сеть проверяет read_page)."""
+    """Проверенный источник мониторинга. Адрес — только http(s) с публичным именем (саму сеть проверяет read_page).
+    Источники интеграций проверяются тем же инструментом чтения через Agent.execute: выключено право — проверка
+    не выполнится (и источник будет «недоступен»), а не обойдёт его."""
     from assistant.tools.web import check_public_name  # без сети: только вид адреса
 
     source = str(raw.get("source") or "page").strip()
     if source not in SOURCES:
-        raise ToolError("Источник мониторинга — page (страница) или search (поиск публикаций).")
+        raise ToolError("Источник мониторинга — " + ", ".join(SOURCES) + ".")
+    if source in ("gmail", "github", "drive", "calendar"):
+        return _service_spec(source, raw)
     if source == "search":
         query = clean(raw.get("query"), 200)
         if not query:
@@ -136,13 +250,24 @@ def check_spec(raw: dict[str, Any]) -> dict[str, Any]:
         if not anchor:
             raise ToolError("Для числового условия нужен ориентир (anchor) — слова рядом с числом, например «Цена».")
         spec.update(value=limit, anchor=anchor, initial=raw.get("initial") is not False)
+        if unit := unit_of(raw.get("unit")):
+            spec["unit"] = unit
     return spec
 
 
 def describe(spec: dict[str, Any]) -> str:
+    if spec["source"] == "gmail":
+        return f"новые письма Gmail по запросу «{spec['query']}»"
+    if spec["source"] == "github":
+        return f"{WATCHES[spec['watch']]} в {spec['repo']}" + (f" (ветка {spec['ref']})" if spec.get("ref") else "")
+    if spec["source"] == "drive":
+        return f"изменения файла Google Диска {spec['file']}"
+    if spec["source"] == "calendar":
+        return f"изменения в Google Календаре: {SPANS[spec['span']]}"
     if spec["source"] == "search":
         return f"новые публикации по запросу «{spec['query']}»" + (" (новости)" if spec.get("news") else "")
     if spec["mode"] == "change":
         return f"изменения страницы {spec['url']}"
     sign = "ниже" if spec["mode"] == "below" else "выше"
-    return f"число после «{spec['anchor']}» на {spec['url']} станет {sign} {spec['value']:g}"
+    unit = f" {spec['unit']}" if spec.get("unit") else ""
+    return f"число после «{spec['anchor']}» на {spec['url']} станет {sign} {spec['value']:g}{unit}"

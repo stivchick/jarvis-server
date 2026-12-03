@@ -9,7 +9,7 @@ from assistant.api.deps import Services
 from assistant.api.local import is_local
 from assistant.errors import ToolError
 from assistant.storage.chats import AUTO_CHAT, MAX_CHATS
-from assistant.storage.permissions import TITLES
+from assistant.storage.permissions import INTEGRATION_PERMISSIONS, TITLES
 from assistant.tools import hardware
 
 router = APIRouter()
@@ -59,7 +59,9 @@ def state(request: Request, services: Services, chat: str = ""):
         "chats": chats, "chat": chat, "max_chats": MAX_CHATS, "messages": messages, "shelf": listed,
         "reminders": {"due": [r for r in reminders if r["at"] <= now],
                       "upcoming": _upcoming([r for r in reminders if r["at"] > now])},
-        "permissions": services.permissions.get_all(), "permission_titles": TITLES,
+        # Переключатели сервисов — в разделе «Интеграции» (/api/integrations): старые клиенты их не показывают.
+        "permissions": {k: v for k, v in services.permissions.get_all().items() if k not in INTEGRATION_PERMISSIONS},
+        "permission_titles": {k: v for k, v in TITLES.items() if k not in INTEGRATION_PERMISSIONS},
         "local": is_local(request), "pc_control": services.pc is not None, "jarvis": services.wake.status,
         "tunnel": services.tunnel.state(), "speech": services.speaker.state(),
         "voice": {"follow_up": services.settings.follow_up_seconds},
@@ -69,6 +71,8 @@ def state(request: Request, services: Services, chat: str = ""):
         if services.tasks.enabled and chat else [],
         # Автоматизации и уведомления — только счётчики; сами списки — /api/automations и /api/notifications.
         "proactive": services.proactive.summary(),
+        # Внешние сервисы — только счётчики (подключено, нужен вход); сами карточки — /api/integrations.
+        "integrations": services.integrations.summary() if services.integrations else None,
     }
 
 

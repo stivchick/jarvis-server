@@ -63,6 +63,8 @@ notepad .env
 .venv\Scripts\python test_memory.py
 .venv\Scripts\python test_tasks.py
 .venv\Scripts\python test_proactive.py
+.venv\Scripts\python test_integrations.py
+.venv\Scripts\python test_mcp.py
 ```
 
 ## Структура папок
@@ -78,11 +80,13 @@ server/                 сервер и окно для ПК
     core/                 цикл «модель → инструмент», права, подтверждения, разговор
     tools/                инструменты: программы, окна, файлы, корзина, скачивание, веб, защита
     services/             Gemini, туннель, слово «Джарвис», озвучка, планировщик, питание
+    integrations/         Google (OAuth, Gmail, Календарь, Диск, Документы), GitHub, MCP-клиент
     storage/              база SQLite: чаты, заметки, напоминания; разрешения
     api/                  HTTP-эндпоинты
   test_*.py               тесты
   .env.example            образец переменных окружения
   config.example.json     образец списка папок и программ
+  mcp.example.json        образец списка MCP-серверов
 fronted/                веб-клиент: HTML, CSS и JavaScript без сборки
 android/                приложение для Android (Java, сборка без Gradle)
 CLAUDE.md               правила проекта и безопасности для разработки с Claude Code
@@ -94,6 +98,8 @@ CLAUDE.md               правила проекта и безопасност�
 - [`server/API_CONTRACT.md`](server/API_CONTRACT.md) — контракт API.
 - [`server/TASKS.md`](server/TASKS.md) — сложные задачи: план, шаги, кнопки, бюджет, перезапуск.
 - [`server/PROACTIVE.md`](server/PROACTIVE.md) — автоматизации, мониторинг, уведомления, фоновая доставка на телефон.
+- [`server/INTEGRATIONS.md`](server/INTEGRATIONS.md) — Google и GitHub: настройка, права, безопасность.
+- [`server/MCP.md`](server/MCP.md) — MCP-серверы: `mcp.json`, граница доверия, лимиты.
 - [`fronted/README.md`](fronted/README.md) — веб-клиент.
 - [`android/README.md`](android/README.md) — приложение для Android и сборка APK.
 

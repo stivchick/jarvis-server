@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.jarvis.remote" android:versionCode="13" android:versionName="3.4">
+    package="app.jarvis.remote" android:versionCode="14" android:versionName="3.5">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 14+: без него JobScheduler с условием «есть сеть» (Inbox.schedule) бросает SecurityException. -->
@@ -38,6 +38,8 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".SettingsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+        <!-- Интеграции: только просмотр, переключатели и отключение; подключение — в окне на самом ПК. -->
+        <activity android:name=".IntegrationsActivity" android:exported="false" />
         <!-- Фоновая проверка уведомлений автоматизаций: JobScheduler, раз в ~15 минут при сети (Inbox, SyncJob). -->
         <service android:name=".SyncJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

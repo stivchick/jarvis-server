@@ -24,3 +24,5 @@ pydantic==2.14.4
 httpx2==2.16.2
 # httpx нужен только тестам (fastapi.testclient)
 httpx==0.29.0
+# MCP-клиент (официальный SDK): серверы из mcp.json, только одобренные инструменты
+mcp==2.3.0

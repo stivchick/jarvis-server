@@ -43,14 +43,20 @@ class AutomationBody(BaseModel):
     day: int | None = None
     event: str = Field("", max_length=20)
     target: str = Field("", max_length=40)
-    source: Literal["page", "search"] = "page"
+    source: Literal["page", "search", "gmail", "github", "drive", "calendar"] = "page"
     url: str = Field("", max_length=600)
     query: str = Field("", max_length=300)
     news: bool = True
     mode: str = Field("change", max_length=10)
     anchor: str = Field("", max_length=100)
     value: float | None = None
+    unit: str = Field("", max_length=10)
     initial: bool = True
+    repo: str = Field("", max_length=200)
+    watch: str = Field("", max_length=10)
+    ref: str = Field("", max_length=200)
+    file: str = Field("", max_length=300)
+    span: str = Field("", max_length=10)
     parts: list[str] = Field(default_factory=list, max_length=5)
     city: str = Field("", max_length=100)
     until: str = Field("", max_length=20)
@@ -205,6 +211,7 @@ async def notifications(services: Services, after: int = 0, before: int = 0, lim
     """after — догнать пропущенное после курсора (по возрастанию); before — листать старые; без них — последние."""
     store = services.proactive.notifications
     items = await asyncio.to_thread(store.page, max(0, after), max(0, before), limit)
+    items = await asyncio.to_thread(services.proactive.mark_stale, items)
     unread, latest = await asyncio.to_thread(store.counts)
     settings = await asyncio.to_thread(services.proactive.store.settings)
     # quiet — сейчас тихие часы (по часам ПК): телефон показывает новое без звука.

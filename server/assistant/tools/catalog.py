@@ -155,21 +155,25 @@ def automation_tools(proactive: Any) -> list[Tool]:
     включение и удаление — тоже кнопкой; пауза и «выключить все» — только если пользователь сам это сказал."""
     from assistant.core.schedule import EVENTS, EVERY
     from assistant.tools.automations import DIGEST_PARTS, KINDS
+    from assistant.tools import monitor
     from assistant.tools.monitor import MODES
 
     texts = {"type": "array", "items": TEXT}
     fields = {
         "title": TEXT, "kind": choice(*KINDS), "goal": TEXT, "when": TEXT, "in_minutes": NUMBER,
         "every": choice(*EVERY), "at": TEXT, "days": texts, "hours": NUMBER, "day": ID, "event": choice(*EVENTS),
-        "target": TEXT, "url": TEXT, "query": TEXT, "mode": choice(*MODES), "anchor": TEXT, "value": NUMBER,
+        "target": TEXT, "source": choice(*monitor.SOURCES), "url": TEXT, "query": TEXT, "mode": choice(*MODES),
+        "anchor": TEXT, "value": NUMBER, "unit": TEXT, "repo": TEXT, "watch": choice(*monitor.WATCHES), "ref": TEXT,
+        "file": TEXT, "span": choice(*monitor.SPANS),
         "parts": {"type": "array", "items": choice(*DIGEST_PARTS)}, "city": TEXT, "until": TEXT, "only_changes": FLAG,
     }
     return [
         Tool("create_automation", "Сохранить поручение на будущее: только если пользователь сам просит делать что-то "
              "по расписанию, позже или при событии. kind: task — сложная работа Gemini (goal — что сделать, словами "
              "пользователя), monitor — следить за страницей url (mode change, или below/above с value и anchor — "
-             "слова рядом с числом) или за новыми публикациями по query, digest — только напоминания, состояние ПК или "
-             "погода (parts) без модели; новости, подборки и сводки по теме — всегда task. Когда: "
+             "слова рядом с числом, unit — ₽, $, %…) или source=search — за новыми публикациями по query; source gmail "
+             "(query), github (repo, watch commits/issues/pulls/runs, ref), drive (file) или calendar (span) — за "
+             "подключённым сервисом; digest — только напоминания, состояние ПК, погода, calendar, gmail (parts) без модели; новости, подборки и сводки по теме — всегда task. Когда: "
              "when (ГГГГ-ММ-ДДTЧЧ:ММ) или in_minutes — один раз; every daily/weekdays/weekends/days/weekly/monthly "
              "с at (ЧЧ:ММ), days (mon…sun), day (число месяца) или every=interval с hours; event — по событию. "
              "until — до какой даты. Простое напоминание — add_reminder, а не это",

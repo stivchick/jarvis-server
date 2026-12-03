@@ -17,8 +17,25 @@ TITLES = {
     "mic": "Микрофон ПК: «Джарвис»",
     "power": "Выключение ПК с телефона",
     "screen": "Показ экрана ПК на телефоне",
+    # Внешние сервисы (server/INTEGRATIONS.md). Доступ, выданный сервисом при подключении, ещё не разрешает Джарвису
+    # пользоваться им: нужен и этот переключатель. Все выключены, пока пользователь не включит сам.
+    "gmail_read": "Gmail: чтение писем",
+    "gmail_draft": "Gmail: черновики",
+    "gmail_send": "Gmail: отправка писем (всегда кнопкой)",
+    "gmail_modify": "Gmail: отметки прочтения и архив",
+    "calendar_read": "Календарь: просмотр",
+    "calendar_write": "Календарь: создание и изменение событий",
+    "drive_read": "Google Диск: поиск и чтение",
+    "drive_write": "Google Диск: создание и загрузка",
+    "docs_read": "Google Документы: чтение",
+    "docs_write": "Google Документы: создание и изменение",
+    "github_read": "GitHub: чтение репозиториев",
+    "github_write": "GitHub: issues и комментарии",
+    "mcp": "MCP: инструменты подключённых серверов",
 }
-DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False}
+DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
+            **{name: False for name in TITLES if "_" in name or name == "mcp"}}
+INTEGRATION_PERMISSIONS = tuple(name for name in TITLES if "_" in name or name == "mcp")
 
 
 class Permissions:

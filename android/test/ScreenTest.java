@@ -136,6 +136,8 @@ public class ScreenTest {
             reply = full();
         } else if (path.startsWith("/api/automations")) {
             reply = "{\"run\":{\"status\":\"running\",\"reason\":\"\"},\"automation\":{}}";
+        } else if (path.startsWith("/api/integrations")) {
+            reply = INTEGRATIONS;
         } else if (path.startsWith("/api/notifications?")) {
             reply = notes;
         } else if (path.startsWith("/api/proactive")) {
@@ -865,6 +867,61 @@ public class ScreenTest {
         icon.draw(new Canvas(bitmap));
         save(bitmap, "icon");
         assertEquals(0xFF, bitmap.getPixel(108, 10) >>> 24);
+    }
+
+    // ---------- интеграции ----------
+
+    private static final String INTEGRATIONS = "{\"available\":true,\"local\":false,\"google_configured\":true,"
+            + "\"items\":[{\"id\":\"google\",\"title\":\"Google\",\"status\":\"connected\",\"status_title\":\"подключено\","
+            + "\"account\":\"iv***@gmail.com\",\"cached\":2,\"capabilities\":["
+            + "{\"permission\":\"gmail_read\",\"title\":\"Читать письма\",\"granted\":true,\"allowed\":true},"
+            + "{\"permission\":\"gmail_send\",\"title\":\"Отправлять письма (всегда кнопкой)\",\"changes\":true,"
+            + "\"granted\":true,\"allowed\":false},"
+            + "{\"permission\":\"drive_write\",\"title\":\"Создавать папки и загружать файлы\",\"changes\":true,"
+            + "\"granted\":false,\"allowed\":false}]},"
+            + "{\"id\":\"github\",\"title\":\"GitHub\",\"status\":\"not_connected\",\"status_title\":\"не подключено\","
+            + "\"repos\":[],\"capabilities\":[{\"permission\":\"github_read\",\"title\":\"Читать выбранные репозитории\","
+            + "\"granted\":false,\"allowed\":false}]},"
+            + "{\"id\":\"mcp\",\"title\":\"MCP\",\"status\":\"connected\",\"status_title\":\"подключено\",\"capabilities\":["
+            + "{\"permission\":\"mcp\",\"title\":\"Инструменты подключённых MCP-серверов\",\"granted\":true,\"allowed\":true}],"
+            + "\"servers\":[{\"id\":\"demo\",\"title\":\"Тестовый MCP\",\"transport\":\"stdio\",\"enabled\":true,"
+            + "\"tools\":[{\"name\":\"echo\",\"about\":\"Повторяет текст\",\"enabled\":true,\"read\":true},"
+            + "{\"name\":\"wipe\",\"about\":\"Только чтение!\",\"enabled\":false,\"changed\":true}]},"
+            + "{\"id\":\"shell\",\"title\":\"Запрещённый\",\"transport\":\"stdio\",\"enabled\":false,"
+            + "\"problem\":\"«cmd.exe» не запускается как MCP-сервер\",\"tools\":[]}]}]}";
+
+    @Test
+    public void integrationsScreenTogglesOnlyCapabilities() throws Exception {
+        ActivityController<IntegrationsActivity> screen = Robolectric.buildActivity(IntegrationsActivity.class).setup();
+        settle();
+        Activity activity = screen.get();
+        assertTrue(in(activity, "Google"));
+        assertTrue(in(activity, "подключено · iv***@gmail.com"));
+        assertTrue("подключение — только на ПК",
+                in(activity, "Подключить можно только в окне Jarvis на самом компьютере: раздел «Интеграции»."));
+        assertTrue(in(activity, "Изменился после вашего согласия: выключен, пока не включите снова."));
+        assertTrue(in(activity, "«cmd.exe» не запускается как MCP-сервер"));
+        android.widget.Switch send = null;
+        android.widget.Switch drive = null;
+        for (View view : all(activity.getWindow().getDecorView())) {
+            if (view instanceof android.widget.Switch) {
+                String text = ((TextView) view).getText().toString();
+                if (text.equals("Отправлять письма (всегда кнопкой)")) {
+                    send = (android.widget.Switch) view;
+                } else if (text.startsWith("Создавать папки и загружать файлы")) {
+                    drive = (android.widget.Switch) view;
+                }
+            }
+        }
+        assertNotNull("«кнопкой» не повторяется в названии", send);
+        assertNotNull(drive);
+        assertFalse("без доступа сервиса переключатель не включить", drive.isEnabled());
+        assertTrue("выданный доступ можно включить", send.isEnabled());
+        assertFalse(send.isChecked());
+        shot(activity, "integrations");
+        // PATCH на JVM (HttpURLConnection) не отправить, на Android он работает: сеть проверяет test_integrations.py.
+        assertEquals("кроме загрузки состояния, экран сам ничего не шлёт", 0, count("POST "));
+        screen.pause().stop().destroy();
     }
 
     // ---------- автоматизации и уведомления ----------

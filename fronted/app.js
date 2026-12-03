@@ -92,7 +92,7 @@
   }
 
   // Разделы
-  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память' };
+  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память', integrations: 'Интеграции' };
   const TAB_TITLES = { reminders: 'Задачи', automations: 'Автоматизации', inbox: 'Уведомления' };
   const wide = matchMedia('(min-width: 721px)');
   // В рельсе у «Задач» три пункта (вкладки раздела), в нижнем меню — один.
@@ -113,6 +113,8 @@
     markNav();
     if (view === 'files' && state) files.open();
     if (view === 'memory') memory.open();
+    if (view === 'integrations') integrations.open();
+    else integrations.close();
     if (view === 'tasks') auto.open();
     if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
@@ -853,6 +855,8 @@
 
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
   const memory = MemoryView({ api, explain, button, card, toast });
+  const integrations = IntegrationsView({ api, explain, button, toast });
+  $('openInteg').onclick = () => { $('dlg').close(); show('integrations'); };
   const jobs = TaskCard({ api, button, explain, err, sync });
   // Служебный чат автоматизации: в списке чатов его нет, но открыть его можно из карточки или уведомления.
   const showChat = (id) => { if (occupied()) return; show('chat'); openChat(id); };

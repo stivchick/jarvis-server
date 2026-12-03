@@ -834,10 +834,17 @@ final class Automations {
         if (!n.optString("text").isEmpty()) {
             card.addView(Ui.text(owner, n.optString("text"), 14, Palette.TEXT, false), Ui.spaced(owner, -1, 6));
         }
+        // Кнопка старого подтверждения уже не действует (срок вышел, задача ушла дальше): не выглядит доступной.
+        boolean stale = n.optBoolean("stale");
+        if (stale) {
+            card.addView(Ui.text(owner, "Это подтверждение уже не действует. Откройте ход задачи: новая кнопка "
+                    + "появится после новой проверки.", 13, Palette.WARNING, false), Ui.spaced(owner, -1, 6));
+            card.setAlpha(0.8f);
+        }
         LinearLayout row = Ui.row(owner);
         final String id = String.valueOf(n.optLong("id"));
         if (!n.optString("chat_id").isEmpty()) {
-            boolean answer = n.optString("category").equals("confirm") || n.optString("category").equals("input");
+            boolean answer = n.optString("category").equals("confirm") && !stale || n.optString("category").equals("input");
             button(row, answer ? "Ответить" : "Открыть ход", new Runnable() {
                 public void run() {
                     call("POST", "/api/notifications/" + id + "/read", new JSONObject(), ignore());

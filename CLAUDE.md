@@ -5,45 +5,42 @@
 `server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_server.py`, `test_agent.py`, `test_features.py`, `test_memory.py`, `test_tasks.py`, `test_proactive.py` — **отдельными
-  процессами**, квоту и данные не трогают. `smoke_tasks.py`, `smoke_proactive.py` — настоящий Gemini: только с согласия пользователя.
+- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp}.py` — **отдельными процессами**, квоту, данные
+  и настоящие сервисы не трогают. `smoke_tasks.py`, `smoke_proactive.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
 ## Структура `server/`
 ```
 main.py, app.pyw     тонкие входы: сервер и окно; всё остальное — в assistant/:
-  config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json)
-  container.py       build(): сборка и связи; Container.start/stop: жизненный цикл
+  config.py          все настройки: Settings (.env), PcConfig/AppSpec/DownloadConfig (config.json); container.py — сборка, start/stop
   desktop.py         сервер в потоке + окно Edge; закрытие окна не выключает, выключает «Выход» в трее
   tray.py, instance.py  значок, один экземпляр; errors.py, logs.py  ToolError (текст пользователю), ApiError (HTTP), журнал
-  core/
-    tool.py          Tool: описание и правила одного инструмента; current_chat. style.py — вид ответов, числа цифрами
+  core/tool.py       Tool: описание и правила одного инструмента; current_chat. style.py — вид ответов, числа цифрами; journal.py — журнал; resources.py — общие ресурсы ПК
     policy.py        Trust и Policy: права, когда нужна кнопка; command.py — что пользователь велел сам (глагол и цель)
-    agent.py         цикл модель -> инструмент, выполнение по кнопке, инструкция модели
-    pending.py       кнопки; share.py — пересказ присланного; journal.py — журнал; resources.py — общие ресурсы ПК
+    agent.py         цикл модель -> инструмент, выполнение по кнопке; pending.py — кнопки; share.py — пересказ присланного
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
     proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
-  tools/             catalog.py (список), guard.py (системные пути и запрещённые программы), apps, windows
-                     (+клавиатура), win32, files (папки, чтение), fileops (изменение), recycle (корзина),
-                     download (белый список), shelf и browse («Файлы»), info, web, youtube, hardware, volume,
-                     semantic (по смыслу), triggers, scenarios, memory, automations (предпросмотр), monitor
-  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint (конец фразы), speech (голос ПК, «стоп»),
-                     scheduler, triggers, ollama, power, child_process, screen (снимок экрана по кнопке)
+  tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
+                     files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), info,
+                     web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations
+  integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
+  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
   storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, deps
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
   прозвучать после чужого текста; `journal` — пути, имена, параметры; `resource` — если меняет рабочий стол или файлы.
-- **Настройку:** `Settings`, `get_settings()`, `.env.example`. **Эндпоинт:** `api/`, `API_CONTRACT.md`, тест. **Таблицу:** `db.py: SCHEMA`.
+- **Настройку:** `Settings`, `.env.example`. **Эндпоинт:** `api/`, `API_CONTRACT.md`, тест. **Таблицу:** `db.py: SCHEMA`.
+  **Сервис:** `Capability` в `integrations/models.py`, адаптер (`http.py`, токен — из `credentials`), `Tool` в `tools/integrations.py`.
 ## Правила
-- Окружение читает только `config.py` (кроме системных путей Windows), потом ключи удаляются из `os.environ`.
+- Окружение читает только `config.py` (кроме путей Windows), потом ключи удаляются из `os.environ`. COM-объекты отпускать
+  до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
 - Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`. У каждого
   внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
 - Фоновое останавливается в `Container.stop()` (у окна — `desktop.py`); процесс — `bind_to_parent`, но не программы пользователя.
   Имена полей API, таблиц, файлов, переменных `.env` не менять; клиенты работают и со старым сервером. Без `--workers`.
-- COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
 - Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять. Разметка — `core/style.py`
   (и `markup.js`, `Markup.java`, `plain_speech`): без HTML и ссылок; слова пользователя и текст кнопок — без разметки.
 ## Безопасность (не ослаблять)
@@ -75,6 +72,9 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
   `model`. `start_task` — первым вызовом, после чужого текста — кнопка; переходы — `TRANSITIONS`, итог решает код. Намерение
   `Tool.changes` — до действия, `started` — в потоке; сделанное и отклонённое не повторяется, неизвестное — кнопкой. Кнопка
   задачи — через `gate` (статус, намерение) и `Agent.execute`. Ответ задаче — только явно. `set_trust` сливает.
+- Интеграции: всё выключено; `registry.require` (подключено, scope, право) — при вызове и кнопке. Токены — только `credentials`,
+  не модели и клиентам; вход — `require_local`. Изменение — `confirm=always`, заморозка с `_bind` и отпечатком; чтение — `untrusted`,
+  `private`. MCP — только `mcp.json`, абсолютный путь, без оболочек и установщиков; без кнопки лишь отмеченное `read`.
 - Инструмент выполняет только `Agent.execute`: ресурс (`resources.py`) держит поток до конца функции, таймаут его не отпускает.
 - Автоматизация — только согласием (кнопка `create_automation` с конфигурацией или форма после предпросмотра), правка — новое. В запуске
   `Command` пустой, `Tool.changes` — свежей кнопкой; без `start_task` и автоматизаций; событие — данные; `fire_key` в транзакции; бюджет Gemini.

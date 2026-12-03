@@ -82,6 +82,24 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS proactive_usage (day TEXT NOT NULL, kind TEXT NOT NULL, used INTEGER NOT NULL, "
     "PRIMARY KEY (day, kind))",
     "CREATE TABLE IF NOT EXISTS proactive_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # Подключения внешних сервисов (server/INTEGRATIONS.md): только сведения, без токенов — те в хранилище Windows.
+    # epoch меняется при каждом подключении: кнопка, показанная до переподключения, после него не выполнится.
+    "CREATE TABLE IF NOT EXISTS integrations (id TEXT PRIMARY KEY, provider TEXT NOT NULL, status TEXT NOT NULL, "
+    "account_id TEXT NOT NULL DEFAULT '', account_name TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT '[]', "
+    "settings TEXT NOT NULL DEFAULT '{}', epoch TEXT NOT NULL DEFAULT '', connected_at REAL NOT NULL DEFAULT 0, "
+    "last_ok REAL NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', error_at REAL NOT NULL DEFAULT 0, "
+    "version INTEGER NOT NULL DEFAULT 1, updated REAL NOT NULL DEFAULT 0)",
+    # Счётчики обращений к сервисам по дням: число, ошибки, время. Без содержимого писем и аргументов.
+    "CREATE TABLE IF NOT EXISTS integration_usage (day TEXT NOT NULL, provider TEXT NOT NULL, calls INTEGER NOT NULL, "
+    "errors INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (day, provider))",
+    # Инструменты MCP-серверов: отпечаток схемы и описания; approved — отпечаток, который пользователь разрешил.
+    # Изменившийся инструмент скрыт, пока его не разрешат снова.
+    "CREATE TABLE IF NOT EXISTS mcp_tools (server TEXT NOT NULL, name TEXT NOT NULL, fingerprint TEXT NOT NULL, "
+    "approved TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0, read INTEGER NOT NULL DEFAULT 0, "
+    "about TEXT NOT NULL DEFAULT '', schema TEXT NOT NULL DEFAULT '{}', problem TEXT NOT NULL DEFAULT '', "
+    "seen REAL NOT NULL, PRIMARY KEY (server, name))",
+    "CREATE TABLE IF NOT EXISTS mcp_servers (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, "
+    "updated REAL NOT NULL DEFAULT 0)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

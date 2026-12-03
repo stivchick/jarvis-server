@@ -13,6 +13,9 @@ credentials*.json
 secrets*.json
 *.token
 gist_id.txt
+# MCP-серверы пользователя: в env могут быть ключи
+mcp.json
+client_secret*.json
 
 # Личные настройки и данные
 config.json

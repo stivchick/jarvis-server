@@ -150,9 +150,10 @@ def _norm(name: str, value: Any) -> Any:
 
 
 def _key(tool: Tool, args: Args) -> str:
-    """Отпечаток действия: то же действие с теми же (по смыслу) аргументами."""
-    raw = json.dumps([tool.name, {k: _norm(k, v) for k, v in args.items()}], sort_keys=True, ensure_ascii=False,
-                     default=str)
+    """Отпечаток действия: то же действие с теми же (по смыслу) аргументами. Служебные «_…» (метка подключения,
+    отпечаток объекта на кнопке) — не смысл действия: с ними и без них это одно действие."""
+    raw = json.dumps([tool.name, {k: _norm(k, v) for k, v in args.items() if not k.startswith("_")}], sort_keys=True,
+                     ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
 
@@ -248,6 +249,11 @@ class _Run:
             return ""
         if not self.state["steps"]:
             return "плана ещё нет: сначала task_plan"
+        if self.automated:  # между ответом модели и действием автоматизацию могли удалить или изменить
+            alive = self.runtime.automation_alive
+            reason = await asyncio.to_thread(alive, self.state) if alive else "автоматизации выключены"
+            if reason:
+                return self._limit(reason)
         if self.state["budget"]["tools"] >= MAX_TOOL_CALLS:
             return self._limit(f"исчерпан лимит действий ({MAX_TOOL_CALLS})")
         if self.seconds() >= MAX_SECONDS:
@@ -430,6 +436,8 @@ class TaskRuntime:
         # Проверка перед каждым обращением к Gemini из задачи автоматизации (core/proactive.py): причина остановиться
         # или "". Без неё задачи автоматизаций не заводятся.
         self.automation_gate: Callable[[dict[str, Any]], str] | None = None
+        # Перед каждым действием и кнопкой задачи автоматизации: та же ли автоматизация (не удалена, не изменена).
+        self.automation_alive: Callable[[dict[str, Any]], str] | None = None
 
     def attach(self, agent: Agent, context: ContextBuilder, generate: Generate, system: str, history_limit: int,
                history_chars: int, hold: Hold) -> None:
@@ -830,7 +838,7 @@ class TaskRuntime:
         if not task_id or not self.agent or outcome.get("handled") or \
                 outcome.get("status") not in (journal.CANCELLED, journal.EXPIRED):
             return
-        tool = self.agent.tools.get(outcome["tool"])
+        tool = self.agent.find(outcome["tool"])
         if tool is None:
             return
         outcome = {**outcome, "id": outcome["key_id"], "title": _label(tool), "key": _key(tool, outcome["args"])}
@@ -862,7 +870,7 @@ class TaskRuntime:
         """Перед действием по кнопке задачи, под тем же замком, что пауза и отмена: задача та же, в том же чате, ждёт
         именно этой кнопки и ничего другого по кнопке сейчас не выполняет. Намерение записывается до действия."""
         assert self.agent
-        tool = self.agent.tools.get(action.tool)
+        tool = self.agent.find(action.tool)
         if tool is None:
             raise ToolError("Такого инструмента нет: действие не выполнено.")
         async with self._lock:
@@ -878,6 +886,11 @@ class TaskRuntime:
                 raise GateBusy("Сначала закончится другое подтверждённое действие этой задачи.")
             if key not in [p["id"] for p in state["pending"]]:
                 raise ToolError("Кнопка больше не относится к задаче: действие не выполнено.")
+            if state.get("automation"):  # кнопка запуска автоматизации: автоматизация та же, что при показе кнопки
+                alive = self.automation_alive
+                why = await asyncio.to_thread(alive, state) if alive else "автоматизации выключены"
+                if why:
+                    raise ToolError(f"Действие не выполнено: {why}.")
             state["pending"] = [p for p in state["pending"] if p["id"] != key]
             state["inflight"] = {"key": _key(tool, action.args), "tool": _label(tool), "started": False,
                                  "confirm": key}

@@ -96,6 +96,16 @@ public class SettingsActivity extends Activity {
         info.setPadding(0, dp(8), 0, 0);
         access.addView(info);
 
+        LinearLayout services = section(page, "Интеграции");
+        services.addView(Ui.text(this, "Gmail, Календарь, Диск, Документы, GitHub и MCP: состояние, возможности, "
+                + "отключение. Подключают их только в окне на самом компьютере.", 14, Palette.MUTED, false),
+                Ui.spaced(this, -1, 6));
+        services.addView(Ui.pill(this, "Открыть интеграции", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                startActivity(new android.content.Intent(SettingsActivity.this, IntegrationsActivity.class));
+            }
+        }), Ui.spaced(this, -1, 12));
+
         ScrollView scroll = new ScrollView(this);
         Backdrop.apply(this);
         scroll.addView(page);

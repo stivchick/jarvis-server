@@ -15,7 +15,8 @@ SEND_TYPES = TEXT_TYPES | {".xlsx", ".pptx", ".jpg", ".jpeg", ".png", ".mp3", ".
 # Открываются программой по умолчанию. Ничего исполняемого и никаких документов с макросами.
 OPEN_TYPES = SEND_TYPES | {".rtf", ".odt", ".ods", ".odp", ".epub", ".fb2", ".djvu", ".gif", ".webp", ".bmp", ".wav",
                            ".flac", ".ogg", ".m4a", ".mkv", ".avi", ".mov", ".webm", ".7z", ".rar"}
-SECRET_WORDS = ("password", "passwd", "парол", "secret", "token", "id_rsa", "wallet", "config.json")
+SECRET_WORDS = ("password", "passwd", "парол", "secret", "token", "id_rsa", "wallet", "config.json", "credential",
+                "mcp.json")
 SKIPPED_DIRS = ("appdata", "node_modules")
 HIDDEN_OR_SYSTEM = 0x2 | 0x4  # атрибуты Windows «скрытый» и «системный»
 MAX_READ_CHARS = 15000

@@ -326,8 +326,11 @@ const Automations = (app) => {
       top.append(el('b', '', n.title), el('span', 'when', when(n.at)));
       box.append(top, el('small', 'muted', n.category_title));
       if (n.text) box.append(el('p', 'notice-text', n.text));
+      // Кнопка из старого уведомления уже не действует (срок вышел, задача ушла дальше): не выглядит доступной.
+      if (n.stale) { box.classList.add('stale'); box.append(el('small', 'warn', 'Это подтверждение уже не действует. Откройте ход задачи: новая кнопка появится после новой проверки.')); }
       const acts = el('div', 'bar');
-      if (n.chat_id) acts.append(app.button(n.category === 'confirm' || n.category === 'input' ? 'Ответить' : 'Открыть ход', () => { read(n); app.openChat(n.chat_id); }));
+      const answer = (n.category === 'confirm' && !n.stale) || n.category === 'input';
+      if (n.chat_id) acts.append(app.button(answer ? 'Ответить' : 'Открыть ход', () => { read(n); app.openChat(n.chat_id); }));
       if (n.automation_id && !n.chat_id) acts.append(app.button('К автоматизации', () => { read(n); A.open = n.automation_id; tab('automations'); }));
       if (n.action.startsWith('pause:')) acts.append(app.button('Приостановить', () => decide(n, 'accept')));
       if (n.action) acts.append(app.button('Не сейчас', () => decide(n, 'dismiss')));

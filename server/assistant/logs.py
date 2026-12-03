@@ -10,6 +10,9 @@ MAX_LOG_BYTES = 5 * 1024 * 1024
 
 def setup() -> None:
     logging.basicConfig(level=logging.INFO, format=FORMAT)
+    # HTTP-клиенты пишут каждый адрес с параметрами (поиск в почте, id писем, запросы пользователя): в журнал — нет.
+    for name in ("httpx", "httpx2", "httpcore", "mcp"):
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def open_log_file(path: Path) -> TextIO:

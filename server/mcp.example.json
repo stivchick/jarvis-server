@@ -1,0 +1,11 @@
+{
+  "servers": {
+    "example": {
+      "title": "Пример: локальный MCP-сервер",
+      "command": "C:\\Program Files\\Example\\example-mcp.exe",
+      "args": [],
+      "env": {},
+      "read_only": ["search", "get_item"]
+    }
+  }
+}

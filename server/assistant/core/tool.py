@@ -21,6 +21,11 @@ current_chat: ContextVar[str] = ContextVar("current_chat", default="")
 by_button: ContextVar[bool] = ContextVar("by_button", default=False)
 
 
+# Смысл внешнего действия. Всё, кроме read, — изменение: свежая кнопка, защита от повтора в задаче, журнал.
+EFFECTS = {"read": "чтение", "draft": "черновик", "create": "создание", "change": "изменение", "send": "отправка",
+           "publish": "публикация", "delete": "удаление", "share": "изменение доступа", "unknown": "неизвестное действие"}
+
+
 def choice(*values: str) -> Schema:
     return {"type": "string", "enum": list(values)}
 
@@ -100,11 +105,16 @@ class Tool:
     # Общий изменяемый ресурс (core/resources.py): "desktop" — окна, программы, клавиатура, звук, браузер; "files" —
     # изменение файлов. Действия над одним ресурсом не идут одновременно ни из чата, ни из задачи, ни по кнопке.
     resource: str = ""
+    # Что инструмент делает во внешнем сервисе (интеграции, MCP): одно из EFFECTS. Пусто — как раньше, по safe и
+    # keep_result. Явное значение решает само: чтение не меняет ничего, всё остальное (и unknown) — меняет.
+    effect: str = ""
 
     @property
     def changes(self) -> bool:
-        """Меняет что-то вне разговора (файл, программу, напоминание, память): повтор не безвреден. Безопасные и
+        """Меняет что-то вне разговора (файл, программу, напоминание, память, письмо): повтор не безвреден. Безопасные и
         читающие (их результат сохраняется для следующих сообщений) — не меняют."""
+        if self.effect:
+            return self.effect != "read"
         return not (self.safe or self.keep_result)
 
     def declaration(self) -> types.FunctionDeclaration:

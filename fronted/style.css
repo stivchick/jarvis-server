@@ -539,3 +539,4 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 #liveMeter{font-size:13px;text-align:center}#liveVideo{color:var(--danger);font-size:14px;text-align:center}
 #voiceTop #voiceMode{width:auto;padding:0 12px}
 #liveMonitor{min-height:54px;border-radius:999px;padding:0 14px;background:var(--glass);color:var(--text);border:1px solid var(--line);font:inherit}
+#liveAsk{display:flex;flex-direction:column;gap:10px}#liveAsk>.btn{align-self:center;min-height:48px;padding:0 22px;border-radius:999px}

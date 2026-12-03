@@ -164,16 +164,23 @@ final class Inbox {
         if (jobs == null) {
             return;
         }
-        if (!background(prefs) || !enabled(prefs) || prefs.getString("key", "").isEmpty()) {
-            jobs.cancel(JOB);
-            return;
-        }
-        for (JobInfo job : jobs.getAllPendingJobs()) {
-            if (job.getId() == JOB) {
-                return; // уже стоит
+        // Вызывается из onCreate: отказ системы (права, лимит заданий) не должен ронять запуск приложения —
+        // без фоновой проверки уведомления всё равно приходят, пока приложение открыто.
+        try {
+            if (!background(prefs) || !enabled(prefs) || prefs.getString("key", "").isEmpty()) {
+                jobs.cancel(JOB);
+                return;
             }
+            for (JobInfo job : jobs.getAllPendingJobs()) {
+                if (job.getId() == JOB) {
+                    return; // уже стоит
+                }
+            }
+            jobs.schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
+                    .setPeriodic(PERIOD_MS).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+                    .build());
+        } catch (RuntimeException e) {
+            android.util.Log.w("Inbox", "фоновая проверка не поставлена", e);
         }
-        jobs.schedule(new JobInfo.Builder(JOB, new ComponentName(context, SyncJob.class))
-                .setPeriodic(PERIOD_MS).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build());
     }
 }

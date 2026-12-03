@@ -1015,6 +1015,11 @@ public class ScreenTest {
         assertEquals("фоновая проверка одна", 1, jobs.getAllPendingJobs().size());
         assertTrue(jobs.getAllPendingJobs().get(0).isPeriodic());
         assertTrue(jobs.getAllPendingJobs().get(0).getIntervalMillis() >= 15 * 60 * 1000L);
+        // Android 14+: задание с условием сети без этого права роняет onCreate при каждом запуске (Robolectric не ловит).
+        String[] asked = main.getPackageManager().getPackageInfo(main.getPackageName(),
+                PackageManager.GET_PERMISSIONS).requestedPermissions;
+        assertTrue("ACCESS_NETWORK_STATE в манифесте",
+                java.util.Arrays.asList(asked).contains("android.permission.ACCESS_NETWORK_STATE"));
     }
 
     // ---------- память ----------

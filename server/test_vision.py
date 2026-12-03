@@ -507,9 +507,25 @@ class ScreenTests(Base):
 
     def test_vision_screen_enabled_only_from_this_pc(self):
         S.permissions.update({"vision_screen": False})
-        far = self.client.post("/api/permissions", headers=KEY, json={"vision_screen": True})
-        self.assertNotEqual(far.status_code, 200)
+        far = self.client.put("/api/permissions", headers=KEY, json={"vision_screen": True})
+        self.assertEqual(far.status_code, 400)
+        self.assertIn("на самом компьютере", far.json()["detail"])
         self.assertFalse(S.permissions.allowed("vision_screen"))
+        self.assertTrue(self.local.put("/api/permissions", headers=KEY, json={"vision_screen": True}).json()["vision_screen"])
+        self.assertFalse(self.client.put("/api/permissions", headers=KEY,
+                                         json={"vision_screen": False}).json()["vision_screen"])  # выключить — откуда угодно
+
+    def test_image_permissions_switch_from_phone(self):
+        """Тумблеры «Анализ изображений» и «Хранить» с телефона: сервер сохраняет и возвращает новое значение."""
+        S.permissions.update({"vision": False, "vision_keep": False})
+        for name in ("vision", "vision_keep"):
+            for on in (True, False, True):
+                answer = self.client.put("/api/permissions", headers=KEY, json={name: on})
+                self.assertEqual(answer.status_code, 200)
+                self.assertIs(answer.json()[name], on, name)
+                self.assertIs(S.permissions.allowed(name), on, name)
+                state = self.client.get("/api/state", headers=KEY).json()["permissions"]
+                self.assertIs(state[name], on, name)  # и после обновления экрана тумблер остаётся
 
     def test_named_screen_request_captures_once_and_model_sees_it(self):
         data, model = self.ask("Посмотри на экран второго монитора и объясни ошибку", [],

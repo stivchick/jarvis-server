@@ -30,6 +30,9 @@ class PermissionChange(BaseModel):
     mic: bool | None = None
     power: bool | None = None
     screen: bool | None = None
+    vision: bool | None = None
+    vision_screen: bool | None = None
+    vision_keep: bool | None = None
 
 
 class PowerAction(BaseModel):
@@ -57,7 +60,7 @@ def set_permissions(change: PermissionChange, request: Request, services: Servic
     # Показ экрана и микрофон ПК включает только тот, кто сидит за компьютером: ключа доступа для этого мало.
     # Выключить их можно откуда угодно.
     if any(wanted.get(name) for name in LOCAL_ONLY) and not is_local(request):
-        raise ApiError(400, "Показ экрана и микрофон ПК включаются только в окне на самом компьютере.")
+        raise ApiError(400, "Показ экрана, микрофон ПК и анализ экрана включаются только в окне на самом компьютере.")
     values = services.permissions.update(wanted)
     log.info("Права изменены: %s", values)
     return values

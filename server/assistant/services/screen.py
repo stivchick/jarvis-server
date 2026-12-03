@@ -1,5 +1,6 @@
-"""Снимок экрана ПК по кнопке в приложении. Только в память: ни на диск, ни в чат, ни в Gemini.
-Это не инструмент: модель не может ни вызвать снимок, ни увидеть его."""
+"""Снимок экрана ПК. Два разных назначения с разными правами:
+- capture — «Показать экран» на телефоне (право screen): только в память, ни на диск, ни в чат, ни в Gemini;
+- png — анализ экрана JARVIS Vision (право vision_screen): только по явной просьбе, дальше — vision/."""
 
 import ctypes
 import io
@@ -7,8 +8,12 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from assistant.errors import ToolError
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 log = logging.getLogger(__name__)
 
@@ -72,19 +77,33 @@ def monitors() -> list[Monitor]:
     return sorted(found, key=lambda m: (not m.primary, m.left, m.top))
 
 
-def capture(number: int) -> bytes:
-    """JPEG одного монитора."""
+def grab(number: int) -> "Image.Image":
+    """Пиксели одного монитора без сжатия (для анализа нужен чёткий текст). Только выбранный монитор, не все."""
     found = monitors()
     if not 1 <= number <= len(found):
-        raise ToolError("Такого монитора нет: возможно, его отключили. Нажмите кнопку ещё раз.")
+        raise ToolError("Такого монитора нет: возможно, его отключили. Выберите монитор ещё раз.")
     from PIL import ImageGrab
 
     with _lock:
         try:
-            image = ImageGrab.grab(bbox=found[number - 1].box, all_screens=True)
-            out = io.BytesIO()
-            image.save(out, "JPEG", quality=JPEG_QUALITY)
+            return ImageGrab.grab(bbox=found[number - 1].box, all_screens=True)
         except OSError as exc:
             log.warning("Снимок экрана не сделан: %s", exc)
-            raise ToolError("Не удалось снять экран. Возможно, компьютер заблокирован.") from exc
+            raise ToolError("Не удалось снять экран: компьютер заблокирован, экран выключен или Windows не дала "
+                            "доступ. Защищённые окна (DRM, ввод пароля) на снимке бывают чёрными.") from exc
+
+
+def capture(number: int) -> bytes:
+    """JPEG одного монитора — для показа на телефоне (в Gemini не уходит)."""
+    image = grab(number)
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=JPEG_QUALITY)
+    return out.getvalue()
+
+
+def png(number: int) -> bytes:
+    """PNG одного монитора — для анализа (без потерь: дальше его готовит vision/images.py)."""
+    image = grab(number)
+    out = io.BytesIO()
+    image.save(out, "PNG", compress_level=1)
     return out.getvalue()

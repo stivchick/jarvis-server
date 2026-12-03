@@ -100,6 +100,18 @@ SCHEMA = (
     "seen REAL NOT NULL, PRIMARY KEY (server, name))",
     "CREATE TABLE IF NOT EXISTS mcp_servers (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, "
     "updated REAL NOT NULL DEFAULT 0)",
+    # Визуальные вложения (server/VISION.md): только метаданные — сами изображения в папке vision (DPAPI), не здесь.
+    # number — «Изображение N» в чате (с отправки); message_id — сообщение пользователя; удаляются вместе с чатом.
+    "CREATE TABLE IF NOT EXISTS vision_attachments (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, "
+    "message_id INTEGER NOT NULL DEFAULT 0, number INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, "
+    "mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, size INTEGER NOT NULL, created REAL NOT NULL, "
+    "expires REAL NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '', "
+    "encrypted INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '')",
+    "CREATE INDEX IF NOT EXISTS vision_attachments_chat ON vision_attachments (chat_id, number)",
+    # Учёт Vision по дням: изображения, байты, мультимодальные запросы, токены из usage_metadata. Без содержимого.
+    "CREATE TABLE IF NOT EXISTS vision_usage (day TEXT NOT NULL, kind TEXT NOT NULL, value INTEGER NOT NULL, "
+    "PRIMARY KEY (day, kind))",
+    "CREATE TABLE IF NOT EXISTS vision_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

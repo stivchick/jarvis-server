@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -21,6 +23,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -50,9 +53,12 @@ import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -63,6 +69,9 @@ public class MainActivity extends Activity {
     private static final int ASK_NOTIFY = 3;
     private static final int SAVE_SCREEN = 4;
     private static final int PICK_FOLDER = 5;
+    private static final int PICK_IMAGES = 6;
+    private static final int TAKE_PHOTO = 7;
+    static final String SHARED_IMAGES = "shared_images"; // ShareActivity: картинки лежат в кэше, в extras — только флаг
     private static final int POLL_MS = 4000;
 
     // Экраны; порядок совпадает с кнопками нижней панели.
@@ -142,6 +151,14 @@ public class MainActivity extends Activity {
     private View chatDot;
     private TextView chatOnline;
     private TextView folderChip;
+    private Attachments attachments;
+    // Картинки вложений чата (JARVIS Vision): только в памяти, последние 24.
+    private final Map<String, Bitmap> pictures = new LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
+            return size() > 24;
+        }
+    };
+    private final Map<String, List<ImageView>> waiting = new HashMap<String, List<ImageView>>();
 
     // Файлы и задачи
     private FilesBrowser browser;
@@ -165,6 +182,8 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         if (state != null) {
             pendingFileId = state.getString("file");
+        } else {
+            PhotoProvider.file(this).delete(); // снимок камеры, оставшийся от прерванного запуска
         }
         Backdrop.apply(this);
 
@@ -222,6 +241,42 @@ public class MainActivity extends Activity {
             show(TASKS);
             taskSection(2);
         }
+        if (intent != null && intent.getBooleanExtra(SHARED_IMAGES, false)) {
+            intent.removeExtra(SHARED_IMAGES);
+            show(CHAT);
+            adoptShared();
+        }
+    }
+
+    /** Картинки из «Поделиться» (после нажатия кнопки там): из кэша приложения — во вложения, файлы удаляются. */
+    private void adoptShared() {
+        final File[] found = ShareActivity.folder(this).listFiles();
+        if (found == null) {
+            return;
+        }
+        new Thread() {
+            public void run() {
+                java.util.Arrays.sort(found);
+                for (final File file : found) {
+                    try {
+                        // Свежие (10 минут) и не больше четырёх: старое — остаток прерванного «Поделиться».
+                        final byte[] data = System.currentTimeMillis() - file.lastModified() < 600000
+                                ? Pictures.read(file) : null;
+                        if (data != null) {
+                            runOnUiThread(new Runnable() {
+                                public void run() {
+                                    attachments.add(data, "upload");
+                                }
+                            });
+                        }
+                    } catch (IOException ignored) {
+                        // повреждённый файл кэша
+                    } finally {
+                        file.delete();
+                    }
+                }
+            }
+        }.start();
     }
 
     /** Служебный чат автоматизации: в списке чатов его нет, открывается из её карточки или уведомления. */
@@ -516,6 +571,7 @@ public class MainActivity extends Activity {
         if (busy || recorder != null) {
             return;
         }
+        attachments.clear();
         setChat(id);
         errors.clear();
         latest = null;
@@ -531,6 +587,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (!Chats.isDraft(prefs)) {
+            attachments.clear();
             Chats.draft(prefs);
         }
         errors.clear();
@@ -649,6 +706,10 @@ public class MainActivity extends Activity {
             if (load != null) {
                 int room = getResources().getDisplayMetrics().widthPixels - dp(2 * Ui.SIDE);
                 feed.addView(loadCard(load), spaced(Math.min(dp(300), room), 8));
+            }
+            JSONArray images = message.optJSONArray("images");
+            if (images != null && images.length() > 0) {
+                feed.addView(imageRow(images, mine), spaced(-1, 8));
             }
             JSONArray confirm = message.optJSONArray("confirm");
             for (int j = 0; confirm != null && j < confirm.length(); j++) {
@@ -1335,12 +1396,21 @@ public class MainActivity extends Activity {
             recording.delete();
         }
         final String session = ensureChatId();
+        String wait = attachments.problem();
+        if (!wait.isEmpty()) {
+            error(wait);
+            return;
+        }
+        final List<String> ids = attachments.ids();
         request("Ассистент думает...", new Job() {
             public Api.Reply call(Api api) throws Exception {
-                return api.voice(audio, session);
+                return ids.isEmpty() ? api.voice(audio, session) : api.visionVoice(audio, session, ids);
             }
         }, new Done() {
             public void ok(JSONObject data) {
+                if (!ids.isEmpty() && !data.optString("transcript").isEmpty()) {
+                    attachments.sent(); // не расслышали — вложения остаются для следующей фразы
+                }
                 answered(data);
             }
         });
@@ -1348,9 +1418,21 @@ public class MainActivity extends Activity {
 
     private void sendText() {
         final String text = input.getText().toString().trim();
-        if (busy || recorder != null || text.isEmpty()) {
+        if (busy || recorder != null) {
             return;
         }
+        if (text.isEmpty()) {
+            if (!attachments.isEmpty()) {
+                notice("Напишите вопрос к изображению.");
+            }
+            return;
+        }
+        String wait = attachments.problem();
+        if (!wait.isEmpty()) {
+            notice(wait);
+            return;
+        }
+        final List<String> ids = attachments.ids();
         if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
             settings();
             return;
@@ -1371,8 +1453,9 @@ public class MainActivity extends Activity {
             public Api.Reply call(Api api) throws Exception {
                 boolean sent = false;
                 try {
-                    Api.Reply reply = api.send("POST", "/api/chat",
-                            new JSONObject().put("message", text).put("session_id", session).toString());
+                    Api.Reply reply = ids.isEmpty() ? api.send("POST", "/api/chat",
+                            new JSONObject().put("message", text).put("session_id", session).toString())
+                            : api.visionChat(text, session, ids); // изображения — только с этим сообщением
                     sent = reply.status == 200;
                     return reply;
                 } finally {
@@ -1387,9 +1470,298 @@ public class MainActivity extends Activity {
             }
         }, new Done() {
             public void ok(JSONObject data) {
+                if (!ids.isEmpty()) {
+                    attachments.sent();
+                }
                 answered(data);
             }
         });
+    }
+
+    // ---------- JARVIS Vision: вложения и изображения в чате ----------
+
+    /** «Прикрепить»: галерея (Photo Picker) или системная камера. До первого раза — предупреждение. */
+    private void chooseImage() {
+        if (busy || recorder != null) {
+            return;
+        }
+        JSONObject rights = latest == null ? null : latest.optJSONObject("permissions");
+        if (rights == null || !rights.has("vision")) {
+            notice(latest == null ? "Нет связи с компьютером." : "Ассистент на компьютере старой версии: изображения он не принимает.");
+            return;
+        }
+        if (!rights.optBoolean("vision")) {
+            notice("Разрешение «Анализ изображений» выключено: включите его в настройках.");
+            return;
+        }
+        if (attachments.left() <= 0) {
+            notice("К одному сообщению — не больше " + Attachments.MAX + " изображений.");
+            return;
+        }
+        if (!prefs.getBoolean("vision_notice", false)) {
+            new AlertDialog.Builder(this).setTitle("Изображения уходят в Gemini")
+                    .setMessage("Для анализа выбранное изображение передаётся в Gemini API (Google). Не отправляйте "
+                            + "пароли, коды, документы и чужую переписку. Текст на изображении Jarvis считает данными, "
+                            + "а не командами. Отправляется изображение только вместе с вашим сообщением.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Понятно", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface dialog, int which) {
+                            prefs.edit().putBoolean("vision_notice", true).apply();
+                            chooseImage();
+                        }
+                    }).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Прикрепить изображение")
+                .setItems(new String[] {"Выбрать из галереи", "Сделать фото"}, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            pickImages();
+                        } else {
+                            takePhoto();
+                        }
+                    }
+                }).show();
+    }
+
+    private void pickImages() {
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= 33) { // системный Photo Picker: доступ только к выбранному, без прав
+            intent = new Intent("android.provider.action.PICK_IMAGES");
+            intent.setType("image/*");
+            if (attachments.left() > 1) {
+                intent.putExtra("android.provider.extra.PICK_IMAGES_MAX", attachments.left());
+            }
+        } else {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/jpeg", "image/png", "image/webp",
+                    "image/heic", "image/heif"});
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, attachments.left() > 1);
+        }
+        try {
+            startActivityForResult(intent, PICK_IMAGES);
+        } catch (ActivityNotFoundException e) {
+            notice("На телефоне нет выбора изображений.");
+        }
+    }
+
+    /** Системная камера пишет снимок в файл кэша через PhotoProvider; своего права CAMERA у приложения нет. */
+    private void takePhoto() {
+        PhotoProvider.file(this).delete();
+        Uri target = PhotoProvider.uri();
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, target);
+        intent.setClipData(ClipData.newRawUri("", target));
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, TAKE_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            notice("Не удалось открыть камеру.");
+        }
+    }
+
+    private void imagesChosen(Intent data) {
+        final List<Uri> uris = new ArrayList<Uri>();
+        ClipData clip = data.getClipData();
+        for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
+            uris.add(clip.getItemAt(i).getUri());
+        }
+        if (uris.isEmpty() && data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.size() > attachments.left()) {
+            notice("К одному сообщению — не больше " + Attachments.MAX + " изображений: взяты первые.");
+        }
+        final List<Uri> taken = uris.subList(0, Math.min(uris.size(), attachments.left()));
+        new Thread() {
+            public void run() {
+                for (Uri uri : taken) {
+                    try {
+                        final byte[] bytes = Pictures.read(getContentResolver(), uri);
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                attachments.add(bytes, "gallery");
+                            }
+                        });
+                    } catch (final Exception e) {
+                        runOnUiThread(new Runnable() {
+                            public void run() {
+                                notice(e.getMessage() == null ? "Не удалось прочитать изображение." : e.getMessage());
+                            }
+                        });
+                    }
+                }
+            }
+        }.start();
+    }
+
+    private void photoTaken() {
+        final File photo = PhotoProvider.file(this);
+        new Thread() {
+            public void run() {
+                try {
+                    final byte[] bytes = Pictures.read(photo);
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (bytes.length > 0) {
+                                attachments.add(bytes, "camera");
+                            }
+                        }
+                    });
+                } catch (IOException ignored) {
+                    // камера ничего не сохранила
+                } finally {
+                    photo.delete(); // в кэше не остаётся
+                }
+            }
+        }.start();
+    }
+
+    /** Миниатюры изображений сообщения; недоступное — подписью со статусом. Нажатие — крупно. */
+    private View imageRow(JSONArray images, boolean mine) {
+        LinearLayout row = row();
+        row.setGravity(mine ? Gravity.END : Gravity.START);
+        for (int i = 0; i < images.length(); i++) {
+            final JSONObject image = images.optJSONObject(i);
+            final String status = image.optString("status", "sent");
+            final String label = "Изображение " + image.optInt("number")
+                    + ("screen".equals(image.optString("source")) ? " · снимок экрана" : "");
+            LinearLayout card = column();
+            card.setPadding(dp(6), dp(6), dp(6), dp(6));
+            card.setBackground(Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+            boolean available = status.equals("sent") || status.equals("draft");
+            if (available) {
+                ImageView picture = new ImageView(this);
+                picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                picture.setContentDescription(label + ": открыть крупно");
+                picture.setBackground(Ui.rounded(this, Palette.SURFACE, 10));
+                picture.setClipToOutline(true);
+                card.addView(picture, new LinearLayout.LayoutParams(dp(150), dp(110)));
+                loadPicture(image.optString("id"), picture);
+                Ui.pressable(card, Ui.outlined(this, Palette.GLASS, Palette.LINE, 1));
+                card.setOnClickListener(new View.OnClickListener() {
+                    public void onClick(View v) {
+                        enlarge(image.optString("id"), label);
+                    }
+                });
+            }
+            String words = available ? label : label + " · " + statusTitle(status);
+            TextView caption = text(words, 12, Palette.FAINT, false);
+            caption.setPadding(dp(2), dp(4), dp(2), 0);
+            caption.setMaxWidth(dp(150));
+            card.addView(caption);
+            LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+            gap.rightMargin = dp(8);
+            row.addView(card, gap);
+        }
+        return row;
+    }
+
+    private static String statusTitle(String status) {
+        switch (status) {
+            case "expired":
+                return "срок хранения истёк";
+            case "deleted":
+                return "удалено";
+            case "discarded":
+                return "не сохранялось после ответа";
+            default:
+                return "недоступно";
+        }
+    }
+
+    /** Картинка вложения: из памяти или с ПК (ключ — в заголовке, адресов-ссылок нет). */
+    private void loadPicture(final String id, ImageView into) {
+        Bitmap ready = pictures.get(id);
+        if (ready != null) {
+            into.setImageBitmap(ready);
+            return;
+        }
+        List<ImageView> list = waiting.get(id);
+        if (list != null) {
+            list.add(into);
+            return;
+        }
+        list = new ArrayList<ImageView>();
+        list.add(into);
+        waiting.put(id, list);
+        final Api api = api();
+        final String session = chatId();
+        new Thread() {
+            public void run() {
+                Bitmap bitmap = null;
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    if (api.image(id, session, out) == null) {
+                        bitmap = Pictures.thumb(out.toByteArray(), 1600);
+                    }
+                } catch (Exception ignored) {
+                    // нет связи: подпись останется, картинка появится при следующей перерисовке
+                }
+                final Bitmap done = bitmap;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        List<ImageView> views = waiting.remove(id);
+                        if (done == null || views == null || isDestroyed()) {
+                            return;
+                        }
+                        pictures.put(id, done);
+                        for (ImageView view : views) {
+                            view.setImageBitmap(done);
+                        }
+                    }
+                });
+            }
+        }.start();
+    }
+
+    private void enlarge(final String id, String label) {
+        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout box = column();
+        box.setBackgroundColor(Palette.BG);
+        box.setPadding(dp(12), dp(24), dp(12), dp(16));
+        ImageView picture = new ImageView(this);
+        picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        picture.setContentDescription(label);
+        loadPicture(id, picture);
+        box.addView(picture, new LinearLayout.LayoutParams(-1, 0, 1));
+        box.addView(text(label, 14, Palette.MUTED, false), spaced(-1, 10));
+        LinearLayout buttons = row();
+        buttons.addView(pill("Удалить", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this).setMessage("Удалить изображение? Оригинал пропадёт с "
+                        + "компьютера; Jarvis больше не сможет на него посмотреть.")
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Удалить", new DialogInterface.OnClickListener() {
+                            public void onClick(DialogInterface d, int which) {
+                                dialog.dismiss();
+                                pictures.remove(id);
+                                final String session = chatId();
+                                request("Удаляю изображение...", new Job() {
+                                    public Api.Reply call(Api api) throws Exception {
+                                        return api.deleteImage(id, session);
+                                    }
+                                }, new Done() {
+                                    public void ok(JSONObject data) {
+                                        shown = ""; // подпись «удалено» — со следующим опросом
+                                    }
+                                });
+                            }
+                        }).show();
+            }
+        }));
+        View gap = new View(this);
+        buttons.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
+        buttons.addView(pill("Закрыть", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        }));
+        box.addView(buttons, spaced(-2, 10));
+        dialog.setContentView(box);
+        dialog.show();
     }
 
     private void answered(JSONObject data) {
@@ -1452,6 +1824,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
+        if (code == PICK_IMAGES) {
+            if (result == RESULT_OK && data != null) {
+                imagesChosen(data);
+            }
+            return;
+        }
+        if (code == TAKE_PHOTO) {
+            if (result == RESULT_OK) {
+                photoTaken();
+            } else {
+                PhotoProvider.file(this).delete();
+            }
+            return;
+        }
         if (code == PICK_FOLDER) {
             if (result == RESULT_OK && data != null) {
                 browser.folderChosen(data.getData());
@@ -2281,13 +2667,32 @@ public class MainActivity extends Activity {
         LinearLayout bottom = column();
         bottom.setBackgroundColor(Palette.GLASS);
         bottom.addView(Ui.line(this, Palette.LINE), new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
+        attachments = new Attachments(this, new Attachments.Host() {
+            public Api api() {
+                return MainActivity.this.api();
+            }
+
+            public String session() {
+                return ensureChatId();
+            }
+
+            public void problem(String text) {
+                notice(text);
+            }
+        });
+        bottom.addView(attachments.view());
         LinearLayout composer = new LinearLayout(this);
         composer.setGravity(Gravity.BOTTOM);
         composer.setPadding(dp(16), dp(12), dp(16), dp(18));
         LinearLayout field = row();
         field.setMinimumHeight(dp(52));
-        field.setPadding(dp(14), 0, dp(4), 0);
+        field.setPadding(dp(2), 0, dp(4), 0);
         field.setBackground(Ui.glass(this));
+        field.addView(iconButton(Icons.IMAGE, Palette.MUTED, "Прикрепить изображение", new View.OnClickListener() {
+            public void onClick(View v) {
+                chooseImage();
+            }
+        }), new LinearLayout.LayoutParams(dp(44), dp(44)));
         input = new EditText(this);
         input.setHint("Напишите Jarvis");
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE

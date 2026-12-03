@@ -13,8 +13,15 @@ from assistant.core.agent import Agent
 from assistant.core.context import ContextBuilder, Window
 from assistant.core.policy import Trust
 from assistant.core.tasks import TaskRuntime
+from assistant.core.tool import current_images
+from assistant.errors import ToolError
 from assistant.services.gemini import GeminiClient
 from assistant.storage.chats import FOREIGN, ChatStore
+from assistant.storage.permissions import Permissions
+from assistant.vision import context as visual
+from assistant.vision.store import VisionStore
+
+Visual = tuple[list[types.Part], str, list[str], list[dict[str, Any]]]  # части, подпись, отправленные id, прикреплённые
 
 
 class _ChatLocks:
@@ -44,8 +51,11 @@ class _ChatLocks:
 class Conversation:
     def __init__(self, agent: Agent, gemini: GeminiClient, chats: ChatStore, context: ContextBuilder,
                  system_prompt: str, history_limit: int, history_chars: int,
-                 tasks: TaskRuntime | None = None) -> None:
+                 tasks: TaskRuntime | None = None, vision: VisionStore | None = None,
+                 permissions: Permissions | None = None) -> None:
         self.agent = agent
+        self.vision = vision
+        self._permissions = permissions
         self.tasks = tasks
         self._gemini = gemini
         self._chats = chats
@@ -63,9 +73,11 @@ class Conversation:
         """Для клиентов, которые заводят чат заранее: пустой переиспользуется, чтобы пустышки не вытесняли старые."""
         return self._chats.blank(self._locks.active()) or self._chats.ensure()
 
-    async def answer(self, text: str, session_id: str) -> dict[str, Any]:
-        """Без session_id ничего не сохраняется."""
-        info: dict[str, Any] = {}
+    async def answer(self, text: str, session_id: str, images: list[str] | None = None) -> dict[str, Any]:
+        """Без session_id ничего не сохраняется. images — id загруженных черновиков вложений этого чата (по порядку)."""
+        info: dict[str, Any] = {"images_in": list(images or [])}
+        if images and not session_id:
+            raise ToolError("Изображения отправляются только в чат.")
         if not session_id:  # память читается, но ничего не сохраняется; задачи живут только в чате
             trust = Trust()
             reply, waiting = await self._run(await self._context.build(None, text, trust), trust, "")
@@ -75,6 +87,10 @@ class Conversation:
         result: dict[str, Any] = {"transcript": text, "reply_text": reply, "reply_audio_base64": None}
         if waiting:
             result["confirm"] = waiting
+        if info.get("attached"):
+            result["images"] = info["attached"]
+        if info.get("images"):
+            result["reply_images"] = info["images"]
         if info.get("task") and self.tasks:  # необязательные поля: старые клиенты их не читают
             task = await asyncio.to_thread(self.tasks.store.get, info["task"])
             if task:
@@ -96,7 +112,7 @@ class Conversation:
 
     async def _answer_in_chat(self, text: str, chat_id: str,
                               info: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
-        if self.tasks:  # «Задача: …», «отмени задачу», ответ на вопрос задачи — без Gemini
+        if self.tasks and not info["images_in"]:  # «Задача: …», «отмени задачу», ответ на вопрос задачи — без Gemini
             routed = await self.tasks.route(text, chat_id)
             if routed:
                 reply, info["task"] = routed
@@ -110,31 +126,79 @@ class Conversation:
         results: list[dict[str, Any]] = []
         if existed:
             try:
-                contents = await self._context.build(window, text, trust)
+                visual_parts = await self._visual(chat_id, text, info, trust)
+                contents = await self._context.build(window, text, trust, images=visual_parts[0],
+                                                     image_note=visual_parts[1])
                 reply, waiting = await self._run(contents, trust, chat_id, actions, shown, results, info)
             finally:  # отметки о чужом тексте переживают перезапуск вместе с историей
                 await asyncio.to_thread(self._chats.set_trust, chat_id, trust.dump())
             # Чат, удалённый за время ответа, не воскресает: add() в него ничего не пишет.
-            await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions, shown, results)
+            await asyncio.to_thread(self._save, chat_id, text, reply, waiting, actions, shown, results, info)
             return reply, waiting
         # Новый чат появляется только с первым ответом: после ошибки пустышки не остаётся.
         with self._chats.pending(chat_id):
             answered = False
             try:
-                contents = await self._context.build(window, text, trust)
+                visual_parts = await self._visual(chat_id, text, info, trust)
+                contents = await self._context.build(window, text, trust, images=visual_parts[0],
+                                                     image_note=visual_parts[1])
                 reply, waiting = await self._run(contents, trust, chat_id, actions, shown, results, info)
                 answered = True
             finally:
                 if not answered:
                     await asyncio.to_thread(self._keep_marks, chat_id, trust)
-            await asyncio.to_thread(self._create, chat_id, trust, text, reply, waiting, actions, shown, results)
+            await asyncio.to_thread(self._create, chat_id, trust, text, reply, waiting, actions, shown, results, info)
         return reply, waiting
 
     async def _run(self, contents: list[types.Content], trust: Trust, chat_id: str,
                    actions: list[journal.Entry] | None = None, shown: list[str] | None = None,
                    results: list[dict[str, Any]] | None = None, info: dict[str, Any] | None = None):
-        return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions,
-                                    shown, results=results, info=info)
+        token = current_images.set(tuple((info or {}).get("visual_ids", ())))  # задача, заведённая этим сообщением
+        try:
+            return await self.agent.run(self._gemini.generate, contents, self._system_prompt, trust, chat_id, actions,
+                                        shown, results=results, info=info)
+        finally:
+            current_images.reset(token)
+
+    def _allowed(self, name: str) -> bool:
+        return bool(self._permissions and self._permissions.allowed(name))
+
+    async def _visual(self, chat_id: str, text: str, info: dict[str, Any], trust: Trust) -> Visual:
+        """Изображения для этого ответа (vision/context.py). Отметки Trust — ДО того, как их увидит модель:
+        изображение — недоверенные данные и, возможно, личные."""
+        if self.vision is None:
+            return [], "", [], []
+        wanted = info["images_in"]
+        if wanted and not self._allowed("vision"):
+            raise ToolError("Анализ изображений выключен в разрешениях («Анализ изображений»). Включите его, чтобы "
+                            "отправлять фото и снимки в Gemini.")
+        attached = await asyncio.to_thread(self.vision.attach, chat_id, wanted, self._allowed("vision_keep")) \
+            if wanted else []
+        info["attached"] = attached
+        items = await asyncio.to_thread(self.vision.for_chat, chat_id)
+        if not items:
+            return [], "", [], attached
+        chosen = visual.select(items, wanted, text, await asyncio.to_thread(self._recent, chat_id)) \
+            if self._allowed("vision") else []
+        if chosen:
+            trust.tainted = True
+            trust.private = True
+        parts, ids = await asyncio.to_thread(visual.load_parts, self.vision, chat_id, chosen)
+        if wanted and len(ids) != len(wanted):
+            raise ToolError("Изображение пропало до отправки: прикрепите его снова.")
+        info["visual_ids"] = ids
+        return parts, visual.note(items, [c for c in chosen if c["id"] in ids]), ids, attached
+
+    def _recent(self, chat_id: str) -> set[int]:
+        """Номера изображений из последних сообщений с изображениями (своих и снимков по просьбе)."""
+        numbers: set[int] = set()
+        users = 0
+        for message in reversed(self._chats.messages(chat_id, 30)):
+            users += message.get("role") == "user"
+            if users > visual.RECENT_TURNS:
+                break
+            numbers |= {int(i.get("number", 0)) for i in message.get("images", [])}
+        return numbers
 
     def _read(self, chat_id: str) -> tuple[bool, Window, Trust]:
         """Есть ли чат, его история, сводка и результаты, отметки. Ничего не создаёт."""
@@ -146,10 +210,11 @@ class Conversation:
         return Trust.load(self._chats.get_trust(chat_id))
 
     def _create(self, chat_id: str, trust: Trust, text: str, reply: str, waiting: list[dict[str, str]],
-                actions: list[journal.Entry], shown: list[str], results: list[dict[str, Any]]) -> None:
+                actions: list[journal.Entry], shown: list[str], results: list[dict[str, Any]],
+                info: dict[str, Any] | None = None) -> None:
         self._chats.ensure(chat_id)
         self._chats.set_trust(chat_id, trust.dump())
-        self._save(chat_id, text, reply, waiting, actions, shown, results)
+        self._save(chat_id, text, reply, waiting, actions, shown, results, info)
         self._chats.release(chat_id)
 
     def _direct(self, chat_id: str, text: str, reply: str) -> None:
@@ -165,17 +230,29 @@ class Conversation:
             self._chats.set_trust(chat_id, trust.dump())
 
     def _save(self, chat_id: str, text: str, reply: str, waiting: list[dict[str, str]],
-              actions: list[journal.Entry], shown: list[str], results: list[dict[str, Any]]) -> None:
+              actions: list[journal.Entry], shown: list[str], results: list[dict[str, Any]],
+              info: dict[str, Any] | None = None) -> None:
+        info = info or {}
         extra: dict[str, Any] = {"confirm": waiting} if waiting else {}
         if actions:
             extra["actions"] = actions
-        self._chats.add(chat_id, "user", text)
+        attached, captured = info.get("attached") or [], info.get("images") or []
+        if captured:  # снимок экрана или файл, который модель посмотрела по просьбе: пользователь видит тот же кадр
+            extra["images"] = [_brief(item) for item in captured]
+        said = self._chats.add(chat_id, "user", text, {"images": [_brief(i) for i in attached]} if attached else None)
         self._chats.add(chat_id, "assistant", reply, extra)
         for note in shown:  # обычный note: в контекст модели его текст не попадает никогда
             self._chats.add(chat_id, "note", note)
         self._context.save_results(chat_id, results)
+        if self.vision is not None:
+            if attached and said:
+                self.vision.link_message(chat_id, [i["id"] for i in attached], said)
+            sent = info.get("visual_ids") or []
+            self.vision.sent(sent)
+            if not self._allowed("vision_keep"):  # хранение выключено: оригиналы не переживают ответ
+                self.vision.discard([i["id"] for i in attached] + [i["id"] for i in captured])
 
-    async def voice_command(self, wav: bytes) -> str:
+    async def voice_command(self, wav: bytes) -> str:  # noqa: D401
         """Команда с микрофона ПК попадает в последний активный чат."""
         heard = await self._gemini.transcribe(wav, "audio/wav")
         if not heard:
@@ -200,3 +277,9 @@ class Conversation:
             await self.tasks.confirmed({**outcome, "key_id": key}, reply)
             result["task_id"] = outcome["task"]
         return result
+
+
+def _brief(item: dict[str, Any]) -> dict[str, Any]:
+    """Для сообщения чата и клиентов: без пикселей и путей; статус клиент уточняет по /api/state."""
+    return {"id": item["id"], "number": item["number"], "width": item["width"], "height": item["height"],
+            "source": item["source"]}

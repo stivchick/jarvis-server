@@ -546,6 +546,7 @@ class Integrations:
         for item in items:
             if item["id"] == "github" and self.github:
                 item["repos"] = self.github.allowed()
+                item["token_kind"] = self.registry.get("github")["settings"].get("token_kind", "")
             if item["id"] == "mcp":
                 servers = self.mcp.views() if self.mcp else []
                 item["servers"] = servers

@@ -105,7 +105,19 @@ public class ScreenTest {
         String path = exchange.getRequestURI().toString();
         String body = new String(exchange.getRequestBody().readAllBytes(), "UTF-8");
         calls.add(exchange.getRequestMethod() + " " + path + " " + body);
+        if (path.startsWith("/api/vision/attachments/img") && exchange.getRequestMethod().equals("GET")) {
+            byte[] picture = png(0xFF348BFF); // картинка вложения: байты, не JSON
+            exchange.sendResponseHeaders(200, picture.length);
+            exchange.getResponseBody().write(picture);
+            exchange.close();
+            return;
+        }
         String reply = "{}";
+        if (path.startsWith("/api/vision/attachments?")) {
+            reply = "{\"id\":\"img" + count("POST /api/vision/attachments?") + "\",\"status\":\"draft\"}";
+        } else if (path.equals("/api/vision/chat")) {
+            reply = "{\"reply_text\":\"На фото синий фон.\",\"images\":[]}";
+        }
         if (path.startsWith("/api/state?chat=auto-")) { // как настоящий сервер: служебный чат открывается по id
             reply = state.replace("\"chat\":\"c1\"", "\"chat\":\"" + path.substring(path.indexOf('=') + 1) + "\"");
         } else if (path.startsWith("/api/state")) {
@@ -867,6 +879,180 @@ public class ScreenTest {
         icon.draw(new Canvas(bitmap));
         save(bitmap, "icon");
         assertEquals(0xFF, bitmap.getPixel(108, 10) >>> 24);
+    }
+
+    // ---------- JARVIS Vision ----------
+
+    private static byte[] png(int color) {
+        Bitmap bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(color);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        return out.toByteArray();
+    }
+
+    private void vision(boolean allowed) throws Exception {
+        JSONObject data = new JSONObject(state);
+        data.getJSONObject("permissions").put("vision", allowed);
+        state = data.toString();
+    }
+
+    private Attachments attachments() throws Exception {
+        java.lang.reflect.Field field = MainActivity.class.getDeclaredField("attachments");
+        field.setAccessible(true);
+        return (Attachments) field.get(main);
+    }
+
+    @Test
+    public void imageGoesOnlyWithTypedMessage() throws Exception {
+        vision(true);
+        tab("Чат");
+        attachments().add(png(0xFF2468D8), "gallery");
+        settle();
+        assertEquals(1, count("POST /api/vision/attachments?session_id=c1&source=gallery"));
+        assertNotNull(find("Вложение 1", true));
+        assertNotNull(find("Убрать вложение 1", true));
+        shot(main, "chat-attach");
+        described("Отправить").performClick(); // без вопроса — не отправляется
+        settle();
+        assertEquals(0, count("POST /api/vision/chat"));
+        assertEquals("Напишите вопрос к изображению.", ShadowToast.getTextOfLatestToast());
+        edit("Напишите Jarvis").setText("Что на фото?");
+        described("Отправить").performClick();
+        settle();
+        assertEquals(1, count("POST /api/vision/chat"));
+        assertTrue(last("POST /api/vision/chat").contains("\"attachments\":[\"img1\"]"));
+        assertTrue(last("POST /api/vision/chat").contains("\"message\":\"Что на фото?\""));
+        assertEquals(0, count("POST /api/chat"));
+        assertNull(find("Вложение 1", true)); // ушло с сообщением
+    }
+
+    @Test
+    public void removedAttachmentIsDeletedAndTextGoesAsUsual() throws Exception {
+        vision(true);
+        tab("Чат");
+        attachments().add(png(0xFF2468D8), "camera");
+        settle();
+        described("Убрать вложение 1").performClick();
+        settle();
+        assertEquals(1, count("DELETE /api/vision/attachments/img1?session_id=c1"));
+        edit("Напишите Jarvis").setText("Привет");
+        described("Отправить").performClick();
+        settle();
+        assertEquals(1, count("POST /api/chat"));
+        assertEquals(0, count("POST /api/vision/chat"));
+    }
+
+    @Test
+    public void attachExplainsPermissionAndOldServer() throws Exception {
+        tab("Чат"); // в state прежнего сервера права vision нет
+        described("Прикрепить изображение").performClick();
+        settle();
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("старой версии"));
+        controller.pause().stop().destroy();
+        vision(false);
+        tab("Чат");
+        described("Прикрепить изображение").performClick();
+        settle();
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("выключено"));
+        assertEquals(0, count("POST /api/vision"));
+        assertNull(ShadowDialog.getLatestDialog() == null ? null
+                : ((AlertDialog) ShadowDialog.getLatestDialog()).isShowing() ? "диалог" : null);
+    }
+
+    @Test
+    public void firstAttachShowsNoticeThenChoice() throws Exception {
+        vision(true);
+        tab("Чат");
+        described("Прикрепить изображение").performClick();
+        settle();
+        AlertDialog notice = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(in(notice, "Gemini"));
+        shot(main, "vision-notice", notice.getWindow().getDecorView());
+        notice.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        settle();
+        AlertDialog choice = (AlertDialog) ShadowDialog.getLatestDialog();
+        assertTrue(in(choice, "Выбрать из галереи"));
+        assertTrue(in(choice, "Сделать фото"));
+        assertTrue(prefs.getBoolean("vision_notice", false));
+        assertEquals(0, count("POST /api/vision"));
+    }
+
+    @Test
+    public void chatShowsImagesWithStatus() throws Exception {
+        JSONObject data = new JSONObject(state);
+        JSONArray talk = data.getJSONArray("messages");
+        talk.put(new JSONObject().put("role", "user").put("text", "Что на скриншоте?").put("images", new JSONArray()
+                .put(new JSONObject().put("id", "img7").put("number", 1).put("source", "gallery").put("status", "sent"))
+                .put(new JSONObject().put("id", "old2").put("number", 2).put("source", "screen").put("status", "expired"))));
+        talk.put(new JSONObject().put("role", "model").put("text", "На скриншоте ошибка **TypeError**."));
+        state = data.toString();
+        tab("Чат");
+        assertTrue(shown("Изображение 1"));
+        assertTrue(shown("Изображение 2 · снимок экрана · срок хранения истёк"));
+        assertEquals(1, count("GET /api/vision/attachments/img7?session_id=c1"));
+        assertEquals(0, count("GET /api/vision/attachments/old2"));
+        shot(main, "chat-images");
+        described("Изображение 1: открыть крупно");
+    }
+
+    @Test
+    public void shareImageAttachesOnlyByButton() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        Robolectric.setupContentProvider(PhotoProvider.class, PhotoProvider.AUTHORITY);
+        try (FileOutputStream out = new FileOutputStream(PhotoProvider.file(app))) {
+            out.write(png(0xFF43D9A3));
+        }
+        Intent intent = new Intent(Intent.ACTION_SEND).setType("image/png")
+                .putExtra(Intent.EXTRA_STREAM, PhotoProvider.uri());
+        ActivityController<ShareActivity> screen = Robolectric.buildActivity(ShareActivity.class, intent).setup();
+        settle();
+        assertTrue(in(screen.get(), "Прикрепить в чат"));
+        assertEquals(0, count("POST "));
+        shot(screen.get(), "share-image");
+        View button = null;
+        for (View view : all(screen.get().getWindow().getDecorView())) {
+            if (view instanceof TextView && "Прикрепить в чат".contentEquals(((TextView) view).getText())) {
+                button = view;
+            }
+        }
+        button.performClick();
+        for (int i = 0; i < 40 && Shadows.shadowOf(screen.get()).peekNextStartedActivity() == null; i++) {
+            settle();
+        }
+        Intent next = Shadows.shadowOf(screen.get()).getNextStartedActivity();
+        StringBuilder seen = new StringBuilder();
+        for (View view : all(screen.get().getWindow().getDecorView())) {
+            if (view instanceof TextView) {
+                seen.append(((TextView) view).getText()).append(" | ");
+            }
+        }
+        assertNotNull(seen.toString(), next);
+        assertEquals(MainActivity.class.getName(), next.getComponent().getClassName());
+        assertTrue(next.getBooleanExtra(MainActivity.SHARED_IMAGES, false));
+        assertEquals(1, ShareActivity.folder(app).listFiles().length);
+        assertEquals(0, count("POST ")); // на ПК — только из чата
+        screen.pause().stop().destroy();
+        for (File file : ShareActivity.folder(app).listFiles()) {
+            file.delete();
+        }
+    }
+
+    @Test
+    public void shareIgnoresNonContentImages() throws Exception {
+        Intent intent = new Intent(Intent.ACTION_SEND).setType("image/png")
+                .putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse("file:///data/data/app.jarvis.remote/x.png"));
+        ActivityController<ShareActivity> screen = Robolectric.buildActivity(ShareActivity.class, intent).setup();
+        settle();
+        assertFalse(in(screen.get(), "Прикрепить в чат"));
+        screen.pause().stop().destroy();
+    }
+
+    @Test(expected = java.io.FileNotFoundException.class)
+    public void cameraProviderServesOnlyItsFile() throws Exception {
+        PhotoProvider provider = Robolectric.setupContentProvider(PhotoProvider.class, PhotoProvider.AUTHORITY);
+        provider.openFile(android.net.Uri.parse("content://" + PhotoProvider.AUTHORITY + "/../shared_prefs/settings.xml"),
+                "r");
     }
 
     // ---------- интеграции ----------

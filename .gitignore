@@ -28,6 +28,8 @@ permissions.json
 *.sqlite-*
 notes*.json
 history*.json
+# Изображения JARVIS Vision (зашифрованные оригиналы пользователя)
+server/vision/
 
 # Профили браузера: куки и сессии
 browser-profile*/

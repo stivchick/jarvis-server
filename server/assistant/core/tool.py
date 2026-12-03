@@ -17,6 +17,8 @@ FLAG: Schema = {"type": "boolean"}
 
 # Чат, из которого пришла просьба: долгому действию нужно знать, куда сообщить результат.
 current_chat: ContextVar[str] = ContextVar("current_chat", default="")
+# Изображения (id вложений) текущего сообщения пользователя: задача, заведённая этим сообщением, ссылается на них.
+current_images: ContextVar[tuple[str, ...]] = ContextVar("current_images", default=())
 # Выполняется ли действие после нажатия «Разрешить» (запись в памяти тогда — «подтверждено кнопкой»).
 by_button: ContextVar[bool] = ContextVar("by_button", default=False)
 

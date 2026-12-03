@@ -6,6 +6,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
+import java.util.List;
 import java.security.MessageDigest;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -61,15 +63,81 @@ public final class Api {
     }
 
     private Reply voice(byte[] audio, String name, String type, String sessionId) throws IOException {
+        return voice("/api/voice", audio, name, type, sessionId, "");
+    }
+
+    private Reply voice(String path, byte[] audio, String name, String type, String sessionId, String attachments)
+            throws IOException {
         String boundary = "jarvis" + System.nanoTime();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
+        if (!attachments.isEmpty()) {
+            body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"attachments\"\r\n\r\n"
+                    + attachments + "\r\n").getBytes("UTF-8"));
+        }
         body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"session_id\"\r\n\r\n"
                 + sessionId + "\r\n--" + boundary
                 + "\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"" + name + "\"\r\n"
                 + "Content-Type: " + type + "\r\n\r\n").getBytes("UTF-8"));
         body.write(audio);
         body.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-        return post("/api/voice", "multipart/form-data; boundary=" + boundary, body.toByteArray());
+        return post(path, "multipart/form-data; boundary=" + boundary, body.toByteArray());
+    }
+
+    // ---------- JARVIS Vision (server/VISION.md) ----------
+
+    /** Изображение черновиком в чат: в Gemini оно уйдёт только вместе с сообщением пользователя. */
+    public Reply uploadImage(byte[] data, String mime, String sessionId, String source) throws IOException {
+        return request("POST", "/api/vision/attachments?session_id=" + enc(sessionId) + "&source=" + enc(source),
+                mime, data);
+    }
+
+    /** Сообщение с вложениями: текст — слова пользователя, вложения — их id из uploadImage. */
+    public Reply visionChat(String text, String sessionId, List<String> ids) throws IOException {
+        try {
+            org.json.JSONArray list = new org.json.JSONArray();
+            for (String id : ids) {
+                list.put(safe(id));
+            }
+            return send("POST", "/api/vision/chat", new org.json.JSONObject().put("message", text)
+                    .put("session_id", sessionId).put("attachments", list).toString());
+        } catch (org.json.JSONException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
+    /** Голос с вложениями (AAC в MP4): расшифровка — слова пользователя, изображение — данные. */
+    public Reply visionVoice(byte[] audio, String sessionId, List<String> ids) throws IOException {
+        StringBuilder joined = new StringBuilder();
+        for (String id : ids) {
+            joined.append(joined.length() == 0 ? "" : ",").append(safe(id));
+        }
+        return voice("/api/vision/voice", audio, "voice.m4a", "audio/mp4", sessionId, joined.toString());
+    }
+
+    /** Картинка вложения своего чата пишется в out, и возвращается null; при ошибке — ответ сервера. */
+    public Reply image(String id, String sessionId, OutputStream out) throws IOException {
+        HttpURLConnection c = open("/api/vision/attachments/" + safe(id) + "?session_id=" + enc(sessionId));
+        try {
+            c.setReadTimeout(30000);
+            int status = c.getResponseCode();
+            if (status != 200) {
+                return new Reply(status, text(c.getErrorStream()));
+            }
+            try (InputStream in = c.getInputStream()) {
+                copy(in, out);
+            }
+            return null;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    public Reply deleteImage(String id, String sessionId) throws IOException {
+        return send("DELETE", "/api/vision/attachments/" + safe(id) + "?session_id=" + enc(sessionId), null);
+    }
+
+    private static String enc(String value) throws IOException {
+        return URLEncoder.encode(value, "UTF-8");
     }
 
     /** Запрос с JSON; json == null означает запрос без тела. */

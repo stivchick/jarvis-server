@@ -51,6 +51,13 @@ def state(request: Request, services: Services, chat: str = ""):
             message["confirm"] = [c for c in message["confirm"] if services.agent.pending.active(c["id"])]
         if "files" in message:
             message["files"] = [f for f in message["files"] if services.downloads.active(f["id"])]
+    # Изображения: только метаданные и статус (доступно, срок истёк, удалено); сами байты — по запросу клиента.
+    shown = [i["id"] for m in messages for i in m.get("images", [])]
+    if shown and services.vision:
+        statuses = services.vision.statuses(shown)
+        for message in messages:
+            for image in message.get("images", []):
+                image["status"] = statuses.get(image["id"], "deleted")
     # Без управления ПК или разрешения «Файлы» имена файлов не отдаются.
     listed = services.pc.shelf.items() if services.pc and services.permissions.allowed("files") else []
     now = time.time()
@@ -84,6 +91,8 @@ def new_chat(services: Services):
 @router.delete("/api/chats/{chat_id}")
 def delete_chat(chat_id: str, services: Services):
     services.chats.delete(chat_id)
+    if services.vision:
+        services.vision.sweep()  # файлы изображений удалённого чата — сразу, не дожидаясь очистки по таймеру
     return {"ok": True}
 
 

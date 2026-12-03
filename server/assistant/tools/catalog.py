@@ -399,3 +399,35 @@ def _render_transcript(result: dict[str, Any]) -> str:
 def _describe_typing(args: Args) -> str:
     enter = " и нажать Enter (отправить)" if args.get("press_enter") else ""
     return f"Ввести в «{args.get('name')}», в то место, что открыто сейчас{enter}:\n{args.get('text')}"
+
+
+SCREEN_VERBS = ("посмотр", "смотр", "глян", "взгля", "проверь", "прочит", "объясн", "скаж", "анализ", "проанализ",
+                "разбер", "сними", "сделай", "найди", "что", "почему", "помоги", "подскаж")
+
+
+def _describe_screen(args: Args) -> str:
+    number = int(args.get("monitor") or 1)
+    return (f"Снять экран монитора {number} сейчас и отправить снимок в Gemini для анализа. На снимке может быть "
+            "личное (почта, переписка, пароли): отправляется только этот монитор, один кадр. После «Разрешить» снимок "
+            "сохранится в чате — спросите о нём словами.")
+
+
+def vision_tools(vision: Any) -> list[Tool]:
+    """JARVIS Vision (server/VISION.md): изображение возвращается модели в ответе инструмента."""
+    return [
+        Tool("list_displays", "Мониторы ПК: номера и размеры (без снимка)", vision.list_displays,
+             permission="vision_screen", safe=True),
+        Tool("look_at_screen", "Снять ОДИН монитор ПК прямо сейчас и посмотреть на снимок. Только когда пользователь "
+             "в этом сообщении сам просит посмотреть на экран; monitor — номер из list_displays, без него основной",
+             vision.look_at_screen, {"monitor": ID}, permission="vision_screen", also_needs="vision",
+             untrusted=True, private=True, verbs=SCREEN_VERBS, must_be_named=lambda args: "экран",
+             describe=_describe_screen, title="Посмотреть на экран",
+             render=lambda r: f"Снимок экрана сохранён в чате как {r['image']}: спросите о нём, например «что на "
+                              f"{r['image'].lower()}?».", journal=("monitor",)),
+        Tool("view_image", "Ещё раз посмотреть изображение этого чата по номеру («Изображение N»), если оригинал "
+             "доступен", vision.view_image, {"number": ID}, ("number",), permission="vision", untrusted=True,
+             private=True, safe=True, journal=("number",)),
+        Tool("analyze_image_file", "Посмотреть изображение (JPEG, PNG, WebP) из папки пользователя по пути",
+             vision.analyze_image_file, {"path": TEXT}, ("path",), permission="files", also_needs="vision",
+             untrusted=True, private=True, safe=True, journal=("path",)),
+    ]

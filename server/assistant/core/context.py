@@ -249,9 +249,14 @@ class ContextBuilder:
 
     # ---------- сборка ----------
 
-    async def build(self, window: Window | None, text: str, trust: Trust, note: str = "") -> list[types.Content]:
+    async def build(self, window: Window | None, text: str, trust: Trust, note: str = "",
+                    images: list[types.Part] | None = None, image_note: str = "") -> list[types.Content]:
         """Содержимое запроса. Личные записи памяти отмечают чат ДО того, как их увидит модель. note — запись
-        программы прямо перед словами пользователя (ход задачи): от имени модели, как и прочие."""
+        программы прямо перед словами пользователя (ход задачи): от имени модели, как и прочие.
+
+        images — изображения (JARVIS Vision): идут в сообщении пользователя ПОСЛЕ его слов и без текста, подпись к ним
+        (image_note) — запись программы. Отметки Trust для них ставит вызывающий до этого вызова. В сводку и
+        сохранённые результаты изображения не попадают."""
         contents: list[types.Content] = []
         if window and window.summary:
             _as_model(contents, summary_note(window.summary))
@@ -268,7 +273,12 @@ class ContextBuilder:
             _as_model(contents, memory_note(memories))
         if note:
             _as_model(contents, note)
-        contents.append(_content("user", text))
+        if image_note:
+            _as_model(contents, image_note)
+        last = _content("user", text)
+        if images:
+            last.parts.extend(images)
+        contents.append(last)
         return contents
 
     async def _relevant(self, text: str) -> list[dict[str, Any]]:

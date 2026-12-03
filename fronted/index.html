@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#060B14">
 <title>J.a.r.v.i.s.</title>
 <script>try { if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}</script>
-<link rel="stylesheet" href="style.css?v=20">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
 <body data-state="idle" data-view="home" data-orb="idle">
 <nav id="menu" aria-label="Разделы">
@@ -90,8 +90,12 @@
     <main id="feed" aria-live="polite"></main>
     <footer>
       <div class="composer">
+        <div id="attachments" class="attach-strip" aria-label="Вложения" hidden></div>
         <textarea id="text" rows="1" maxlength="4000" placeholder="Напишите Jarvis…" aria-label="Сообщение. Enter — отправить, Shift+Enter — новая строка" enterkeyhint="send"></textarea>
         <div class="composer-row">
+          <button class="chip icon-only" type="button" id="attachBtn" data-icon="image" aria-label="Прикрепить изображение" title="Прикрепить изображение (JPEG, PNG, WebP; можно перетащить или вставить Ctrl+V)" hidden></button>
+          <button class="chip icon-only" type="button" id="screenBtn" data-icon="monitor" aria-label="Посмотреть экран" title="Посмотреть экран: снимок монитора, просмотр и обрезка перед отправкой" hidden></button>
+          <input type="file" id="attachFile" accept="image/jpeg,image/png,image/webp" multiple hidden>
           <div class="status"><span class="dot"></span><span id="statusText">Готов к записи</span><span id="timer" hidden>0:00</span></div>
           <button class="mic" type="button" id="rec" aria-label="Начать запись" title="Записать голосом"><span class="m" data-icon="mic"></span><span class="stop" data-icon="stop"></span></button>
           <button class="btn primary send" type="button" id="sendBtn" data-icon="send" aria-label="Отправить" title="Отправить (Enter)"></button>
@@ -155,6 +159,28 @@
 </div>
 <div id="toast" role="alert" hidden></div>
 
+<dialog id="screenDlg" aria-labelledby="screenTitle">
+  <div class="screen-dlg">
+    <h2 id="screenTitle">Посмотреть экран</h2>
+    <div id="screenStep1">
+      <p class="hint">Один снимок выбранного монитора. Сначала вы его увидите и сможете обрезать или удалить; в Gemini он уйдёт только с вашим сообщением.</p>
+      <div id="monitorList" role="radiogroup" aria-label="Монитор"></div>
+      <label class="inline"><input type="checkbox" id="screenDelay"> Снять через 5 секунд (успеть свернуть это окно)</label>
+      <div class="row"><button type="button" class="btn" id="screenClose">Отмена</button><button type="button" class="btn primary" id="screenTake">Сделать снимок</button></div>
+    </div>
+    <div id="screenStep2" hidden>
+      <div id="screenWrap"><img id="screenImg" alt="Снимок экрана" draggable="false"><div id="cropBox" hidden></div></div>
+      <p class="hint" id="screenMeta"></p>
+      <div class="row"><button type="button" class="btn danger" id="screenAgain">Удалить и снять заново</button><button type="button" class="btn" id="screenCrop" disabled>Обрезать</button><button type="button" class="btn primary" id="screenUse">Прикрепить к сообщению</button></div>
+    </div>
+  </div>
+</dialog>
+<dialog id="imageDlg" aria-labelledby="imageCaption">
+  <div class="image-dlg">
+    <img id="imageBig" alt="">
+    <div class="row"><span id="imageCaption"></span><button type="button" class="btn danger" id="imageDelete">Удалить</button><button type="button" class="btn" id="imageClose">Закрыть</button></div>
+  </div>
+</dialog>
 <dialog id="autoDlg"><form id="autoForm" method="dialog"></form></dialog>
 <dialog id="dlg">
   <form id="form">
@@ -171,6 +197,8 @@
     <label class="inline"><input type="checkbox" id="barge"> Прерывание: замолкать, если заговорили во время ответа</label>
     <h2>Разрешения на ПК</h2>
     <div id="rights"></div>
+    <h2>Изображения</h2>
+    <div id="visionSettings"></div>
     <p class="hint"><button type="button" class="btn" id="openInteg" data-icon="plug">Интеграции: Gmail, Календарь, GitHub, MCP</button></p>
     <p class="hint" id="info"></p>
     <div class="row">
@@ -181,7 +209,7 @@
   </form>
 </dialog>
 <script src="emblem.js?v=20"></script>
-<script src="icons.js?v=20"></script>
+<script src="icons.js?v=21"></script>
 <script src="markup.js?v=20"></script>
 <script src="vad.js?v=10"></script>
 <script src="voice.js?v=20"></script>
@@ -190,6 +218,7 @@
 <script src="integrations.js?v=21"></script>
 <script src="jobs.js?v=20"></script>
 <script src="auto.js?v=20"></script>
-<script src="app.js?v=20"></script>
+<script src="vision.js?v=1"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>

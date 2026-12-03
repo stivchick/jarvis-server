@@ -15,7 +15,7 @@ from assistant.services import power
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-LOCAL_ONLY = ("screen", "mic")  # включаются только с самого компьютера
+LOCAL_ONLY = ("screen", "mic", "vision_screen")  # включаются только с самого компьютера
 
 
 class Confirmation(BaseModel):

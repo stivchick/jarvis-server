@@ -202,6 +202,10 @@ const IntegrationsView = (app) => {
     const repos = item.repos || [];
     box.append(el('p', 'hint', repos.length ? `Разрешённые репозитории: ${repos.join(', ')}`
       : 'Репозитории не выбраны: Джарвис не видит ни одного.'));
+    if (item.token_kind === 'classic') {
+      box.append(el('p', 'warn', 'Подключён классический токен: он обычно открывает все репозитории аккаунта. Джарвис '
+        + 'читает только репозитории из списка, но надёжнее заменить его на fine-grained token (github_pat_…).'));
+    }
     if (S.data.local) {
       if (['connected', 'error'].includes(item.status)) box.append(reposForm(repos));
       box.append(tokenForm(item, repos));
@@ -242,15 +246,21 @@ const IntegrationsView = (app) => {
     list.value = repos.join(', ');
     list.placeholder = 'владелец/имя, через запятую';
     list.setAttribute('aria-label', 'Репозитории');
+    // Классический токен (ghp_…) — только с отдельной отметкой: по умолчанию выключено.
+    const classic = el('label', 'integ-check');
+    const box = el('input');
+    box.type = 'checkbox';
+    classic.append(box, el('span', '', ' Принимаю классический токен (ghp_…) с доступом ко всем моим репозиториям'));
     const go = app.button('Проверить и сохранить', async () => {
       go.disabled = true;
       const value = token.value.trim();
       token.value = '';  // не держим токен в поле дольше нужного
-      await act('/api/integrations/github/connect', 'POST', { token: value, repos: list.value.split(/[\s,]+/).filter(Boolean) },
-        (r) => `GitHub подключён: ${r.outcome.account}.`);
+      await act('/api/integrations/github/connect', 'POST', { token: value, repos: list.value.split(/[\s,]+/).filter(Boolean),
+        allow_classic: box.checked }, (r) => `GitHub подключён: ${r.outcome.account}.`);
+      box.checked = false;
       go.disabled = false;
     });
-    form.append(token, list, go);
+    form.append(token, list, classic, go);
     return form;
   }
 

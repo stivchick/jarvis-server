@@ -14,7 +14,8 @@ final class Icons extends Drawable {
     static final int MONITOR = 0, GEAR = 1, CPU = 2, MEMORY = 3, DISK = 4, DOWNLOAD = 5, CHAT = 6,
             CHECK = 7, BARS = 8, HOME = 9, FOLDER = 10, BACK = 11, ARROW = 12, MORE = 13, SEND = 14,
             MIC = 15, STOP = 16, FILE = 17, TASKS = 18, PLUS = 19, POWER = 20, SILENCE = 21,
-            MIC_OFF = 22, CLOSE = 23, TRASH = 24, SEARCH = 25, REFRESH = 26, BOOKMARK = 27;
+            MIC_OFF = 22, CLOSE = 23, TRASH = 24, SEARCH = 25, REFRESH = 26, BOOKMARK = 27, IMAGE = 28,
+            CAMERA = 29;
 
     private final int kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -204,6 +205,16 @@ final class Icons extends Drawable {
                 break;
             case BOOKMARK: // вкладка «Память», как bookmark в icons.js
                 closed(c, 6.5f, 3.5f, 17.5f, 3.5f, 17.5f, 20.5f, 12, 16.5f, 6.5f, 20.5f);
+                break;
+            case IMAGE: // как image в icons.js
+                rect(c, 3, 4, 21, 20, 2.5f);
+                circle(c, 9, 9.5f, 1.8f);
+                poly(c, 3.5f, 18, 9, 12.5f, 13, 16.5f, 15.5f, 14, 20.5f, 19);
+                break;
+            case CAMERA: // как camera в icons.js
+                rect(c, 3, 8, 21, 19.5f, 1);
+                poly(c, 7, 8, 8.5f, 5.5f, 15.5f, 5.5f, 17, 8);
+                circle(c, 12, 13.5f, 3.5f);
                 break;
             default:
                 break;

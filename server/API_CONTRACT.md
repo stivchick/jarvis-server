@@ -219,6 +219,10 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 `tasks` — до 3 последних задач показанного чата, новые первыми (вид — как у `GET /api/tasks/{id}`, без `events`). У
 прежнего сервера поля нет, при `TASKS=0` — пустой список.
 
+`messages[].images` (JARVIS Vision) — изображения сообщения: `[{"id", "number", "width", "height", "source",
+"status"}]`, без пикселей. `status`: `sent` (доступно), `expired`, `deleted`, `discarded`; картинку клиент берёт
+`GET /api/vision/attachments/{id}?session_id=`. У прежнего сервера поля нет.
+
 ## Сложные задачи: `/api/tasks`
 Подробно — `TASKS.md`. Ответ `/api/chat` и `/api/voice`, который завёл задачу или относится к ней (сообщения «Задача: …»,
 «отмени задачу», ответ на её вопрос), содержит необязательные `task_id` и `task_status`; `reply_text` понятен и без них.
@@ -287,14 +291,15 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
   и `HISTORY_MAX_CHARS` (40000) знаков вместе с журналом действий; самое старое отбрасывается, последний вопрос с
   ответом остаётся всегда. Отметки о чужом тексте и личных данных хранятся отдельно и от обрезки не зависят.
   `messages` в `/api/state` — по-прежнему последние 60.
-- `PUT /api/permissions`, JSON с любыми из `browser`, `apps`, `files`, `mic`, `power`, `screen` (true/false) →
-  все значения. Включить `screen` и `mic` можно только из окна на самом ПК (`local`), иначе 400 с `detail`, и
+- `PUT /api/permissions`, JSON с любыми из `browser`, `apps`, `files`, `mic`, `power`, `screen`, `vision`,
+  `vision_screen`, `vision_keep` (true/false) → все значения. Включить `screen`, `mic` и `vision_screen` можно
+  только из окна на самом ПК (`local`), иначе 400 с `detail`, и
   тогда не меняется ничего из запроса. Выключить их можно откуда угодно. Прежний сервер включал их отовсюду.
 
 ## Экран ПК
 Только по явному действию пользователя в клиенте. Нужны разрешение `screen` (по умолчанию выключено) и
 управление ПК (`config.json`). Снимок не сохраняется на диск, не попадает в чат и не отправляется в Gemini;
-у модели такого инструмента нет.
+у модели такого инструмента нет. Анализ экрана моделью — отдельно: JARVIS Vision, право `vision_screen`.
 
 - `GET /api/screen/monitors` → `{"monitors": [{"id": 1, "width": 1920, "height": 1080, "primary": true}]}`.
   Основной первым, остальные слева направо. Экран при этом не снимается.
@@ -400,3 +405,31 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 - `GET /api/integrations/mcp/{server}/tools` → сервер с инструментами.
 - `PATCH /api/integrations/mcp/{server}/tools`, JSON `{"name", "enabled"?, "read"?}` → сервер. `enabled: true` —
   согласие на текущую версию инструмента; `read` (без кнопки) — только **ПК**.
+
+## JARVIS Vision: `/api/vision` (server/VISION.md)
+Изображение уходит в Gemini только вместе с сообщением пользователя. Все запросы — с `X-API-Key`; вложение доступно
+только с `session_id` своего чата. 404 на любой адрес — прежний сервер: клиент прячет вложения.
+
+- `POST /api/vision/attachments?session_id=&source=&detail=` — тело: само изображение (`Content-Type: image/*`, но
+  формат решает содержимое: JPEG, PNG, WebP). `source`: `upload`, `gallery`, `camera`, `clipboard`, `screen`,
+  `local_file`; `detail`: `normal` | `high` (по умолчанию — из настроек). → метаданные черновика:
+  `{"id", "chat_id", "number": 0, "source", "mime_type": "image/jpeg", "width", "height", "size", "created_at",
+  "expires_at", "status": "draft", "status_title", "detail", "private": true, "encrypted"}`. Черновик живёт 30 минут.
+  413 — больше 15 МБ; 400 — не изображение, анимация, слишком много пикселей; 403 — право `vision` выключено.
+- `GET /api/vision/attachments/{id}?session_id=` → `image/jpeg` (без метаданных), `Cache-Control: private, no-store`.
+  `GET …/{id}/info` — метаданные. `DELETE …/{id}?session_id=` — удалить оригинал (статус `deleted`).
+- `POST /api/vision/attachments/{id}/crop`, `{"session_id", "box": [левый, верхний, правый, нижний]}` (доли 0–1) —
+  только черновик: область новым черновиком, прежний удаляется.
+- `POST /api/vision/chat`, `{"message", "session_id", "attachments": ["id", …]}` (до 4) → как `/api/chat`, плюс
+  `images` (вложения сообщения с номерами) и `reply_images` (снимки, сделанные инструментами в этом ответе).
+  Чужой, устаревший или уже отправленный id — 400, ничего не отправляется.
+- `POST /api/vision/voice` — multipart: `audio`, `session_id`, `attachments` (id через запятую) → как `/api/voice`.
+  Нераспознанная речь — вложения остаются черновиками.
+- `GET /api/vision/monitors` → `{"monitors": [{"id", "width", "height", "primary", "title"}]}` — право `vision_screen`.
+- `POST /api/vision/capture`, `{"monitor", "session_id", "detail"}` — один снимок монитора черновиком (права
+  `vision` и `vision_screen`). В Gemini — только с последующим `/api/vision/chat`.
+- `GET /api/vision/settings` → `{"permissions", "settings": {"hours", "detail", "encrypted"}, "usage": {"days":
+  [{"day", "requests", "prompt_tokens", "output_tokens", "total_tokens", "images", "bytes"}], "stored": {"count",
+  "bytes"}}, "limits", "statuses", "notice", "local", "screen_available", "model"}`.
+- `PATCH /api/vision/settings`, `{"hours"?: 1–72, "detail"?: "normal" | "high"}`. `POST /api/vision/purge` →
+  `{"deleted": N}` — удалить все сохранённые изображения.

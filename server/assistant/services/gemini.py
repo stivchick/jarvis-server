@@ -1,6 +1,7 @@
 """Клиент Gemini и перевод его ошибок в ответы по API_CONTRACT.md."""
 
 import logging
+from collections.abc import Callable
 
 import httpx2
 from google import genai
@@ -22,6 +23,8 @@ class Transcript(BaseModel):
 class GeminiClient:
     def __init__(self, api_key: str, model: str, timeout_seconds: int) -> None:
         self.model = model
+        # Учёт мультимодальных запросов (JARVIS Vision): usage_metadata ответа, если в запросе были изображения.
+        self.on_usage: Callable[[list[types.Content], types.GenerateContentResponse], None] | None = None
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -35,7 +38,7 @@ class GeminiClient:
     async def generate(self, contents: list[types.Content],
                        config: types.GenerateContentConfig) -> types.GenerateContentResponse:
         try:
-            return await self.client.aio.models.generate_content(
+            response = await self.client.aio.models.generate_content(
                 model=self.model, contents=contents, config=config)
         except errors.APIError as exc:
             raise self._api_error(exc) from exc
@@ -44,6 +47,12 @@ class GeminiClient:
         except (httpx2.HTTPError, OSError) as exc:
             log.warning("Нет связи с Gemini: %r", exc)
             raise ApiError(500, "Сервер не смог связаться с Gemini API. Проверьте интернет/VPN.") from exc
+        if self.on_usage is not None:
+            try:
+                self.on_usage(contents, response)
+            except Exception:
+                log.exception("Учёт запроса не записан")
+        return response
 
     async def transcribe(self, audio: bytes, mime_type: str) -> str:
         content = types.Content(role="user", parts=[types.Part.from_bytes(data=audio, mime_type=mime_type)])
@@ -79,8 +88,8 @@ class GeminiClient:
         if exc.code == 404:
             return ApiError(500, f"Модель {self.model} недоступна. Проверьте GEMINI_MODEL в .env.")
         if exc.code == 400:
-            return ApiError(400, "Gemini не смог обработать запрос. Возможно, аудиофайл повреждён "
-                                 "или формат не поддерживается.")
+            return ApiError(400, "Gemini не смог обработать запрос. Возможно, аудиофайл или изображение повреждены, "
+                                 "формат не поддерживается или модель не принимает изображения в этом режиме.")
         if exc.code in (500, 503, 504):
             return ApiError(500, "Gemini временно недоступен или перегружен. Повторите позже.")
         return ApiError(500, f"Ошибка Gemini API (код {exc.code}). Подробности в консоли сервера.")

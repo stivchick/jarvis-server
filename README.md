@@ -65,6 +65,7 @@ notepad .env
 .venv\Scripts\python test_proactive.py
 .venv\Scripts\python test_integrations.py
 .venv\Scripts\python test_mcp.py
+.venv\Scripts\python test_vision.py
 ```
 
 ## Структура папок
@@ -100,6 +101,7 @@ CLAUDE.md               правила проекта и безопасност�
 - [`server/PROACTIVE.md`](server/PROACTIVE.md) — автоматизации, мониторинг, уведомления, фоновая доставка на телефон.
 - [`server/INTEGRATIONS.md`](server/INTEGRATIONS.md) — Google и GitHub: настройка, права, безопасность.
 - [`server/MCP.md`](server/MCP.md) — MCP-серверы: `mcp.json`, граница доверия, лимиты.
+- [`server/VISION.md`](server/VISION.md) — изображения, экран ПК и камера телефона: права, хранение, безопасность.
 - [`fronted/README.md`](fronted/README.md) — веб-клиент.
 - [`android/README.md`](android/README.md) — приложение для Android и сборка APK.
 

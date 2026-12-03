@@ -196,6 +196,7 @@ progress::-moz-progress-bar{background:var(--fill);border-radius:999px}
 .ask{margin-top:12px;padding:14px 16px;border:1px solid rgba(244,190,112,.45);border-left-width:3px;border-radius:var(--radius);background:var(--ask);font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ask::before{content:"Нужно ваше решение";display:block;margin-bottom:4px;color:var(--warning);font-weight:600;font-size:13px}
 .ask .row{margin-top:10px}
+.ask-text.long{max-height:45vh;overflow:auto;padding-right:6px}
 /* Пустой чат: сфера, приветствие и быстрые действия. */
 .welcome{flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;margin:auto 0;padding:12px 0;text-align:center}
 .welcome-orb{width:clamp(120px,22vh,180px);aspect-ratio:1}
@@ -472,3 +473,38 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 .integ-tool label.small{font-size:13px;color:var(--muted)}
 .notice.stale{opacity:.75}
 .integ-form .btn{flex:none;white-space:nowrap}
+
+/* ---------- JARVIS Vision: вложения, изображения в чате, «Посмотреть экран» ---------- */
+.composer-row .icon-only{flex:none;width:44px;padding:0;border-radius:12px;backdrop-filter:none;background:none;color:var(--muted)}
+.composer-row .icon-only:hover{color:var(--text)}
+.composer.drop{border-color:var(--cyan);box-shadow:var(--shadow),0 0 0 3px rgba(66,217,239,.18)}
+.attach-strip{display:flex;gap:8px;flex-wrap:wrap;padding-top:2px}
+.attach{position:relative;width:88px;height:72px;border:1px solid var(--line);border-radius:var(--radius-s);overflow:hidden;background:var(--surface)}
+.attach img{width:100%;height:100%;object-fit:cover;display:block}
+.attach.up img{opacity:.45}
+.attach.bad{border-color:rgba(242,119,133,.55)}
+.attach.bad img{opacity:.3}
+.attach-note{position:absolute;left:0;right:0;bottom:0;padding:2px 6px;font-size:12px;line-height:1.4;color:var(--text);background:rgba(6,11,20,.72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.attach.bad .attach-note{color:var(--danger)}
+.attach-del{position:absolute;top:3px;right:3px;width:26px;height:26px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:rgba(6,11,20,.8);color:var(--text)}
+.attach-del::after{content:"";position:absolute;inset:-9px}
+.attach-del .icon{width:14px;height:14px}
+.attach-retry{position:absolute;left:4px;top:4px;min-height:28px;padding:0 8px;font-size:12px}
+.msg-images{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;white-space:normal}
+.msg-image{display:flex;flex-direction:column;gap:4px;max-width:220px;padding:6px;border:1px solid var(--line);border-radius:var(--radius-s);background:var(--glass-2);text-align:left}
+.msg-image img{display:block;max-width:206px;max-height:150px;border-radius:8px;object-fit:contain;background:var(--surface)}
+.msg-image span{font-size:12px;color:var(--faint)}
+.msg-image.gone{flex-direction:row;align-items:center;gap:8px;padding:8px 10px;cursor:default;color:var(--faint)}
+.msg-image.gone:disabled{opacity:1}
+#screenDlg{width:min(94vw,1000px)}
+#monitorList{display:flex;flex-direction:column;gap:4px;margin:12px 0}
+#screenWrap{position:relative;max-height:60vh;overflow:hidden;cursor:crosshair;user-select:none;touch-action:none;border:1px solid var(--line);border-radius:var(--radius-s);background:var(--bg)}
+#screenImg{display:block;max-width:100%;max-height:60vh;margin:auto}
+#cropBox{position:absolute;border:2px solid var(--cyan);background:rgba(66,217,239,.12);box-shadow:0 0 0 9999px rgba(2,6,14,.45);pointer-events:none}
+#imageDlg{width:min(96vw,1200px);padding:16px}
+#imageBig{display:block;max-width:100%;max-height:75vh;margin:auto;border-radius:var(--radius-s)}
+#imageDlg .row{align-items:center;margin-top:12px}
+#imageCaption{margin-right:auto;color:var(--muted);font-size:14px}
+#visionSettings select{min-height:40px;padding:0 10px}
+#visionSettings label.inline{margin-top:8px;flex-wrap:wrap}
+#visionSettings .btn{margin-top:10px}

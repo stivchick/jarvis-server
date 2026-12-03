@@ -1899,8 +1899,13 @@ class ScreenTests(unittest.TestCase):
         self.gemini.assert_not_called()
 
     def test_model_has_no_such_tool(self):
-        self.assertFalse([name for name in AGENT.tools if "screen" in name])
+        # Просмотр экрана с телефона — не инструмент. Единственный «экранный» инструмент — анализ JARVIS Vision:
+        # своё право vision_screen (включается только на этом ПК) и без кнопки — лишь когда пользователь назвал экран.
+        self.assertEqual([name for name in AGENT.tools if "screen" in name], ["look_at_screen"])
         self.assertFalse([tool for tool in AGENT.tools.values() if tool.permission == "screen"])
+        look = AGENT.tools["look_at_screen"]
+        self.assertEqual(look.permission, "vision_screen")
+        self.assertIsNotNone(look.must_be_named)
 
     def test_locked_computer_gives_clear_error(self):
         self.grab.side_effect = OSError("screen grab failed")

@@ -1,17 +1,25 @@
 package app.jarvis.remote;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -20,6 +28,8 @@ import java.util.regex.Pattern;
 /**
  * «Поделиться» → Джарвис. Присланный текст — чужой: он уходит только на /api/share и никогда на /api/chat,
  * в поле ввода чата не попадает, и без нажатия кнопки с ним ничего не происходит.
+ * Изображения (JARVIS Vision): только просмотр и кнопка «Прикрепить в чат» — тогда они копируются в кэш приложения
+ * и становятся вложениями поля ввода; в Gemini уходят лишь с сообщением, которое пользователь напишет сам.
  */
 public class ShareActivity extends Activity {
     private static final int MAX_CHARS = 20000; // как на сервере
@@ -30,6 +40,14 @@ public class ShareActivity extends Activity {
     private String shared = "";
     private TextView result;
     private final List<View> buttons = new ArrayList<View>();
+    private final List<Uri> images = new ArrayList<Uri>();
+
+    /** Папка кэша для передачи картинок в MainActivity (там они читаются и сразу удаляются). */
+    static File folder(Context context) {
+        File folder = new File(context.getCacheDir(), "shared");
+        folder.mkdirs();
+        return folder;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -40,13 +58,17 @@ public class ShareActivity extends Activity {
         CharSequence extra = Intent.ACTION_SEND.equals(intent.getAction())
                 ? intent.getCharSequenceExtra(Intent.EXTRA_TEXT) : null;
         shared = extra == null ? "" : extra.toString().trim();
+        collectImages(intent);
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(Ui.SIDE), 0, dp(Ui.SIDE), dp(24));
         box.setFilterTouchesWhenObscured(true); // чужое окно поверх не должно подсунуть нажатие
-        box.addView(Ui.header(this, "Поделиться", "Передать текст или ссылку J.a.r.v.i.s."));
-        if (shared.isEmpty()) {
+        box.addView(Ui.header(this, "Поделиться", images.isEmpty() ? "Передать текст или ссылку J.a.r.v.i.s."
+                : "Изображение для вопроса J.a.r.v.i.s."));
+        if (!images.isEmpty()) {
+            imageActions(box);
+        } else if (shared.isEmpty()) {
             box.addView(text("Принять можно только текст или ссылку.", 15, Palette.MUTED, false), spaced(12));
         } else {
             TextView preview = text(shared.length() > PREVIEW_CHARS
@@ -84,6 +106,129 @@ public class ShareActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         setContentView(scroll);
+    }
+
+    /** Только content:// (http и file: — нет): чужое приложение выдало право на чтение именно этого. */
+    private void collectImages(Intent intent) {
+        String type = intent.getType();
+        if (type == null || !type.startsWith("image/")) {
+            return;
+        }
+        List<Uri> found = new ArrayList<Uri>();
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            Uri one = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (one != null) {
+                found.add(one);
+            }
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            ArrayList<Uri> many = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (many != null) {
+                found.addAll(many);
+            }
+        }
+        for (Uri uri : found) {
+            if (uri != null && "content".equals(uri.getScheme()) && images.size() < Attachments.MAX) {
+                images.add(uri);
+            }
+        }
+    }
+
+    private void imageActions(LinearLayout box) {
+        final LinearLayout strip = new LinearLayout(this);
+        HorizontalScrollView scroller = new HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.addView(strip);
+        box.addView(scroller, spaced(14));
+        for (int i = 0; i < images.size(); i++) {
+            final ImageView picture = new ImageView(this);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            picture.setBackground(card(Palette.SURFACE));
+            picture.setClipToOutline(true);
+            picture.setContentDescription("Изображение " + (i + 1));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(140), dp(110));
+            size.rightMargin = dp(8);
+            strip.addView(picture, size);
+            final Uri uri = images.get(i);
+            new Thread() { // превью — в фоне: файл может быть большим
+                public void run() {
+                    Bitmap thumb = null;
+                    try {
+                        thumb = Pictures.thumb(Pictures.read(getContentResolver(), uri), dp(280));
+                    } catch (Exception ignored) {
+                        // покажется пустая рамка; ошибку скажет «Прикрепить»
+                    }
+                    final Bitmap done = thumb;
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            if (done != null && !isDestroyed()) {
+                                picture.setImageBitmap(done);
+                            }
+                        }
+                    });
+                }
+            }.start();
+        }
+        box.addView(text("Изображение передаётся в Gemini API (Google) только вместе с вопросом, который вы напишете "
+                + "в чате. Текст на изображении Jarvis считает данными, а не командами.", 13, Palette.MUTED, false),
+                spaced(10));
+        if (prefs.getString("key", "").isEmpty()) {
+            box.addView(text("Сначала настройте подключение к компьютеру.", 15, Palette.TEXT, false), spaced(12));
+            return;
+        }
+        View attach = Ui.pill(this, "Прикрепить в чат", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                attach();
+            }
+        });
+        buttons.add(attach);
+        box.addView(attach, spaced(14));
+    }
+
+    /** Копия в кэш приложения (права на чужой Uri у MainActivity нет), затем — поле ввода чата. */
+    private void attach() {
+        enable(false);
+        show("Готовлю изображения…", Palette.GLASS);
+        final List<Uri> chosen = new ArrayList<Uri>(images);
+        new Thread() {
+            public void run() {
+                String problem = "";
+                File folder = folder(ShareActivity.this);
+                int n = 0;
+                for (Uri uri : chosen) {
+                    try {
+                        Pictures.Prepared prepared = Pictures.prepare(Pictures.read(getContentResolver(), uri));
+                        File file = new File(folder, System.currentTimeMillis() + "-" + (n++) + ".img");
+                        try (FileOutputStream out = new FileOutputStream(file)) {
+                            out.write(prepared.data);
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        problem = e.getMessage() == null ? "Не удалось прочитать изображение." : e.getMessage();
+                    }
+                }
+                final String failed = problem;
+                final boolean any = n > 0 && failed.isEmpty();
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (isDestroyed()) {
+                            return;
+                        }
+                        if (!any) {
+                            File[] written = folder(ShareActivity.this).listFiles();
+                            for (int i = 0; written != null && i < written.length; i++) {
+                                written[i].delete(); // всё или ничего: половина изображений в чат не попадёт
+                            }
+                            enable(true);
+                            show(failed, Palette.ERROR_BUBBLE);
+                            return;
+                        }
+                        startActivity(new Intent(ShareActivity.this, MainActivity.class)
+                                .putExtra(MainActivity.SHARED_IMAGES, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                        finish();
+                    }
+                });
+            }
+        }.start();
     }
 
     private void actions(LinearLayout box) {

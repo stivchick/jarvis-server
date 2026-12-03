@@ -84,11 +84,19 @@ class GitHub:
 
     # ---------- подключение ----------
 
-    def connect(self, token: str, repos: list[str]) -> dict[str, Any]:
-        """Проверить токен (GET /user), сохранить его только в хранилище Windows, записать список репозиториев."""
+    def connect(self, token: str, repos: list[str], allow_classic: bool = False) -> dict[str, Any]:
+        """Проверить токен (GET /user), сохранить его только в хранилище Windows, записать список репозиториев.
+
+        По умолчанию — только fine-grained token (github_pat_…): его права ограничены выбранными репозиториями.
+        Классический (ghp_…) и токены OAuth/приложений (gho_, ghu_, ghs_) обычно дают доступ ко всем репозиториям
+        аккаунта: принимаются только с отдельной отметкой пользователя (allow_classic) в окне на ПК."""
         token = str(token or "").strip()
         if not re.fullmatch(r"(github_pat_|ghp_|gho_|ghu_|ghs_)[A-Za-z0-9_]{20,255}", token):
             raise ToolError("Это не похоже на токен GitHub. Нужен fine-grained token (github_pat_…).")
+        if not token.startswith("github_pat_") and not allow_classic:
+            raise ToolError("Это классический токен GitHub: он обычно открывает все репозитории аккаунта. Создайте "
+                            "fine-grained token (github_pat_…) с доступом только к нужным репозиториям или отдельно "
+                            "отметьте, что принимаете широкий доступ.")
         if not self._store.available:
             raise ToolError("Защищённое хранилище Windows недоступно: токен не сохранён.")
         allowed = self._repos(repos)

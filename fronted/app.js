@@ -168,13 +168,16 @@
     const type = (S.recorder.mimeType || 'audio/webm').split(';')[0];
     const blob = new Blob(S.chunks, { type });
     if (Date.now() - S.t0 < 600 || blob.size < 1000) { ready(); return err('Запись слишком короткая. Держите микрофон включённым, пока говорите.'); }
+    const { ids = [], wait } = vision.pending();
+    if (wait) { ready(); return toast(wait); }
     S.busy = true;
     $('sendBtn').disabled = true;
     setStatus('Отправка на сервер...', 'busy');
     const asked = performance.now();
     try {
-      const { status, data } = await send(blob, EXT[type] || 'webm');
+      const { status, data } = await send(blob, EXT[type] || 'webm', ids);
       if (status !== 200) throw { status, detail: data?.detail };
+      if (ids.length && data.transcript) vision.sent(); // не расслышали — вложения остаются для следующей фразы
       await showReply(data, asked);
       if (!data.transcript) err(data.reply_text);
     } catch (e) { err(explain(e)); }
@@ -191,8 +194,13 @@
   async function sendText() {
     const box = $('text');
     const message = box.value.trim();
-    if (!message || S.busy || S.recorder?.state === 'recording') return;
+    if (!message || S.busy || S.recorder?.state === 'recording') {
+      if (!message && !S.busy && vision.pending().ids?.length) toast('Напишите вопрос к изображению.');
+      return;
+    }
     if (!serverUrl() || !store.get('apiKey')) { openSettings(); return err('Сначала укажите API Key в настройках.'); }
+    const { ids = [], wait } = vision.pending();
+    if (wait) return toast(wait);
     askNotifications();
     clearQueue();
     const asked = performance.now();
@@ -202,11 +210,13 @@
     box.value = ''; box.style.height = '';
     setStatus('Ассистент думает...', 'busy');
     try {
-      const r = await api('/api/chat', {
+      // Изображения — только вместе с этим сообщением; без них — прежний /api/chat (старые серверы).
+      const r = await api(ids.length ? '/api/vision/chat' : '/api/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, session_id: sessionId() }),
+        body: JSON.stringify(ids.length ? { message, session_id: sessionId(), attachments: ids } : { message, session_id: sessionId() }),
         signal: AbortSignal.timeout(180000),
       });
+      if (ids.length) { vision.sent(); $('text').placeholder = 'Напишите Jarvis…'; }
       await showReply(await r.json(), asked);
     } catch (e) {
       err(explain(e.status ? e : e.name === 'TimeoutError' ? { timeout: true } : { network: true }));
@@ -248,6 +258,7 @@
       remind(data.reminders.due);
       showAlerts(data.alerts);
       renderRights();
+      vision.render();
       renderHome();
       renderTasks();
       auto.sync(data.proactive);
@@ -479,6 +490,7 @@
   // Кнопка с часами: сразу пустой чат, ниже — прежние. На компьютере пока ничего не создаётся.
   function newChat() {
     if (occupied()) return;
+    vision.reset();
     if (!draft) { setChat(newId()); setDraft(true); }
     errors.length = 0;
     show('chat');
@@ -490,6 +502,7 @@
 
   function openChat(id) {
     if (occupied()) return;
+    if (id !== chatId) vision.reset();
     setChat(id);
     setDraft(false);
     errors.length = 0;
@@ -570,6 +583,7 @@
       const box = addMsg(m.role === 'user' ? 'user' : 'bot', m.text, null, m.role !== 'user');
       const load = m.role === 'user' ? null : loadOf(m.text);
       if (load) box.append(loadCard(load));
+      if (m.images?.length) vision.thumbs(m.images, box);
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
     }
@@ -712,8 +726,13 @@
 
   function askConfirm(item, parent) {
     const box = document.createElement('div');
-    box.textContent = item.text;
     box.className = 'ask';
+    // Текст целиком: длинный (данные для MCP, письмо) — в прокручиваемом блоке, без обрезки.
+    const text = document.createElement('div');
+    text.className = item.text.length > 1200 ? 'ask-text long' : 'ask-text';
+    text.textContent = item.text;
+    if (item.text.length > 1200) text.tabIndex = 0;
+    box.append(text);
     const answer = async (approve) => {
       box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
       try {
@@ -748,14 +767,15 @@
     parent.append(document.createElement('br'), save);
   }
 
-  function send(blob, ext) {
+  function send(blob, ext, ids = []) {
     const base = serverUrl().replace(/\/+$/, '');
     return new Promise((resolve, reject) => {
       const fd = new FormData();
       fd.append('audio', blob, 'voice.' + ext);
       fd.append('session_id', sessionId());
+      if (ids.length) fd.append('attachments', ids.join(','));
       const x = new XMLHttpRequest();
-      x.open('POST', base + '/api/voice');
+      x.open('POST', base + (ids.length ? '/api/vision/voice' : '/api/voice'));
       x.setRequestHeader('X-API-Key', store.get('apiKey'));
       x.timeout = 180000;
       x.upload.onload = () => setStatus('Ассистент думает...', 'busy');
@@ -853,6 +873,7 @@
     stopSpeech,
   });
 
+  const vision = Vision({ api, explain, button, toast, sessionId, getState: () => state });
   const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
   const memory = MemoryView({ api, explain, button, card, toast });
   const integrations = IntegrationsView({ api, explain, button, toast });
@@ -864,7 +885,7 @@
 
   // Настройки
   const dlg = $('dlg');
-  function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); }
+  function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); if (state) vision.settings(); }
   $('clock').onclick = newChat;
   $('newChat').onclick = newChat;
   $('chatFind').oninput = renderChatList;

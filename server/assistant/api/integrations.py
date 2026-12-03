@@ -29,6 +29,7 @@ class ConnectGoogle(Strict):
 class ConnectGitHub(Strict):
     token: str = Field(..., min_length=20, max_length=300, repr=False)
     repos: list[str] = Field(default_factory=list, max_length=30)
+    allow_classic: bool = False   # классический токен (ghp_…) — только с отдельной отметкой пользователя
 
 
 class Repos(Strict):
@@ -158,7 +159,8 @@ async def connect_github(body: ConnectGitHub, request: Request, services: Servic
     require_local(request)
     hub = _hub(services)
     try:
-        outcome = await asyncio.to_thread(hub.github.connect, body.token, body.repos)
+        outcome = await asyncio.to_thread(hub.github.connect, body.token, body.repos,
+                                          body.allow_classic)
     except ToolError as exc:
         raise ApiError(409, str(exc)) from exc
     return {**await _state(services, request), "outcome": outcome}

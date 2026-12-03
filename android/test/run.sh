@@ -33,4 +33,5 @@ android_custom_package=app.jarvis.remote
 CONFIG
 javac -nowarn -classpath "$OUT/classes:$LIB/*" -d "$OUT/screens" -encoding UTF-8 test/ScreenTest.java
 java -Drobolectric.offline=true -Drobolectric.dependency.dir="$LIB" -Dshots="$SHOTS" -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 --enable-native-access=ALL-UNNAMED \
+    --add-opens java.base/java.io=ALL-UNNAMED \
     -cp "$OUT/screens:$OUT/classes:$LIB/*" org.junit.runner.JUnitCore app.jarvis.remote.ScreenTest

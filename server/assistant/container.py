@@ -49,7 +49,7 @@ from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
 from assistant.tools.catalog import (automation_tools, base_tools, memory_tools, pc_tools, scenario_tools, task_tools,
-                                     trigger_tools)
+                                     trigger_tools, vision_tools)
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
@@ -61,7 +61,10 @@ from assistant.tools.scenarios import ScenarioTools
 from assistant.tools.semantic import SemanticSearch
 from assistant.tools.shelf import FileShelf
 from assistant.tools.triggers import TriggerTools
+from assistant.tools.vision import VisionTools
 from assistant.tools.windows import KeyboardTools, WindowTools
+from assistant.vision import context as visual
+from assistant.vision.store import VisionStore
 
 log = logging.getLogger(__name__)
 
@@ -110,7 +113,9 @@ class Container:
     google_auth: GoogleAuth | None = None
     secrets: SecretStore | None = None
     http: Http | None = None
+    vision: VisionStore | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
+    _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
     _commands: set = field(default_factory=set, repr=False)
 
@@ -136,12 +141,23 @@ class Container:
         if self.integrations and self.integrations.mcp:
             await self.integrations.mcp.start()  # серверы подключаются по требованию, не при запуске
         await self.proactive.start()  # после задач: их состояние после перезапуска уже восстановлено
+        if self.vision:
+            self._vision_sweep = asyncio.create_task(self._sweep_vision())
         log.info("Ассистент запущен: управление ПК %s, туннель %s",
                  "включено" if self.pc else "выключено", "включён" if self.tunnel.enabled else "выключен")
 
+    async def _sweep_vision(self) -> None:
+        """Сроки хранения изображений: раз в 10 минут, без сети и без модели."""
+        while True:
+            await asyncio.sleep(600)
+            try:
+                await asyncio.to_thread(self.vision.sweep)
+            except Exception:
+                log.exception("Очистка изображений не выполнена")
+
     async def stop(self) -> None:
         """Обратный порядок: сначала то, что создаёт новую работу, затем соединения."""
-        tasks = [task for task in (self._scheduler, self._trigger_checks) if task]
+        tasks = [task for task in (self._scheduler, self._trigger_checks, self._vision_sweep) if task]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -196,6 +212,24 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     tools += trigger_tools(TriggerTools(rules))
     tools += memory_tools(memory, SavedResults(context_store))
     tasks = TaskRuntime(TaskStore(db), chats, settings.tasks_enabled)
+    # JARVIS Vision: изображения рядом с базой, вне папок пользователя; при запуске — очистка истёкшего и сирот.
+    vision = VisionStore(db, settings.db_path.parent / "vision")
+    vision.sweep()
+    tasks.vision = vision
+
+    def usage(contents, response) -> None:
+        if not visual.has_images(contents):
+            return
+        meta = response.usage_metadata
+        vision.count("requests")
+        for kind, field_names in (("prompt_tokens", ("prompt_token_count",)),
+                                  ("output_tokens", ("candidates_token_count", "response_token_count")),
+                                  ("total_tokens", ("total_token_count",))):
+            value = next((getattr(meta, n, None) for n in field_names if getattr(meta, n, None)), 0)
+            if value:
+                vision.count(kind, int(value))
+
+    gemini.on_usage = usage
     if settings.tasks_enabled:
         tools += task_tools(tasks)
 
@@ -219,6 +253,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
         tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
+    tools += vision_tools(VisionTools(vision, permissions, pc.files.safe_file if pc else None))
 
     integrations = google_auth = None
     secrets = secrets if secrets is not None else WindowsCredentials()
@@ -239,7 +274,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
                              settings.history_summary)
     conversation = Conversation(agent, gemini, chats, context, settings.system_prompt, settings.history_max_messages,
-                                settings.history_max_chars, tasks)
+                                settings.history_max_chars, tasks, vision, permissions)
     tasks.attach(agent, context, lambda contents, config: gemini.generate(contents, config), settings.system_prompt,
                  settings.history_max_messages, settings.history_max_chars, conversation.hold)
     proactive.agent = agent
@@ -247,7 +282,8 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
-        tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http)
+        tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
+        vision=vision)
 
 
 def _short(folder: Path) -> str:

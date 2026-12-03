@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from assistant.api import (actions, automations, browse, chat, integrations, memory, screen, share, shelf, speech,
-                           sync, tasks, wake)
+                           sync, tasks, vision, wake)
+from assistant.vision.images import MAX_BYTES as IMAGE_BYTES
 from assistant.config import PROJECT_DIR
 from assistant.container import Container
 
@@ -54,6 +55,10 @@ def _reject(request: Request, container: Container) -> JSONResponse | None:
     if not secrets.compare_digest(key.encode(), settings.api_access_key.encode()):
         return _error(401, "Неверный или отсутствующий заголовок X-API-Key.")
     length = request.headers.get("content-length", "")
+    if request.url.path == "/api/vision/attachments":  # изображение: свой предел, проверяется и при чтении
+        if length.isdigit() and int(length) > IMAGE_BYTES:
+            return _error(413, f"Изображение больше {IMAGE_BYTES // 1024 // 1024} МБ.")
+        return None
     if length.isdigit() and int(length) > settings.max_audio_bytes + FORM_OVERHEAD:
         return _error(400, f"Файл слишком большой. Максимум {settings.max_audio_mb:g} МБ.")
     return None
@@ -91,7 +96,7 @@ def create_app(container: Container) -> FastAPI:
         return _error(400, "Неверный запрос: для /api/voice нужен файл audio, для /api/chat — поле message.")
 
     for module in (sync, actions, screen, speech, chat, share, shelf, browse, wake, memory, tasks, automations,
-                   integrations):
+                   integrations, vision):
         app.include_router(module.router)
     _mount_client(app)
     return app

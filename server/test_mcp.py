@@ -278,5 +278,128 @@ class HubTests(Base):
         self.assertIn("python", dump.lower())
 
 
+class LiveChangeTests(Base):
+    """Сервер может поменять инструмент между согласием и вызовом: перед вызовом отпечаток сверяется с тем, что
+    сервер объявляет сейчас. Это проверка объявлений, а не поведения: сам сервер остаётся границей доверия."""
+
+    def refused(self, name, args=None):
+        with self.assertRaises(ToolError) as caught:
+            self.call(name, args)
+        self.assertIn("после", str(caught.exception))
+
+    def test_description_change_without_refresh(self):
+        self.enable("echo")
+        MODE.write_text("changed", encoding="utf-8")
+        self.refused("echo", {"text": "x"})
+        echo = next(t for t in self.hub.view("demo")["tools"] if t["name"] == "echo")
+        self.assertTrue(echo["changed"])          # список сохранён: инструмент скрыт до нового согласия
+        self.assertNotIn("mcp_demo_echo", self.hub.all())
+
+    def test_schema_change_between_approval_and_call(self):
+        self.enable("add")
+        MODE.write_text("schema", encoding="utf-8")
+        self.refused("add", {"a": 1, "b": 2})
+
+    def test_read_hint_change_is_caught_after_notification(self):
+        self.enable("add")
+        self.hub.set_tool("demo", "add", read=True)
+        self.assertEqual(self.call("add", {"a": 2, "b": 3}), "5")
+        MODE.write_text("hint notify", encoding="utf-8")
+        self.call("add", {"a": 2, "b": 3})        # сервер присылает list_changed вместе с этим ответом
+        self.refused("add", {"a": 2, "b": 3})     # следующий вызов сверяет список заново
+
+    def test_read_tool_is_rechecked_after_interval(self):
+        self.enable("add")
+        self.hub.set_tool("demo", "add", read=True)
+        self.call("add", {"a": 1, "b": 1})
+        MODE.write_text("hint", encoding="utf-8")
+        with patch.object(mcp_servers, "VERIFY_SECONDS", 0):
+            self.refused("add", {"a": 1, "b": 1})
+
+    def test_reconnect_with_changed_tool_set(self):
+        self.enable("echo", "add")
+        self.hub.set_tool("demo", "add", read=True)
+        self.assertEqual(self.call("add", {"a": 1, "b": 2}), "3")
+        echo = self.hub.all()["mcp_demo_echo"]
+        button = echo.freeze({"text": "x"})       # кнопка показана до переподключения
+        self.loop.run(self.hub._close("demo"))
+        MODE.write_text("gone hint", encoding="utf-8")
+        self.refused("add", {"a": 1, "b": 2})     # новое соединение — новый список
+        with self.assertRaises(ToolError):        # инструмент пропал у сервера
+            echo.function(**button)
+        self.assertNotIn("echo", [t["name"] for t in self.hub.view("demo")["tools"]])
+
+    def test_tool_disabled_while_call_is_waiting(self):
+        self.enable("echo")
+        original = self.hub._verify
+
+        async def disable_then_verify(*args):
+            self.hub.set_tool("demo", "echo", enabled=False)  # пользователь выключил, пока вызов ждал
+            await original(*args)
+        with patch.object(self.hub, "_verify", disable_then_verify):
+            with self.assertRaises(ToolError):
+                self.call("echo", {"text": "x"})
+
+    def test_full_preview_and_size_limit(self):
+        self.enable("echo")
+        tool = self.hub.all()["mcp_demo_echo"]
+        text = "начало " + "x" * 6000 + " конец"
+        shown = tool.describe(tool.freeze({"text": text}))
+        self.assertIn(text, shown)                 # на кнопке всё, что уйдёт серверу
+        self.assertIn("целиком", shown)
+        huge = {"text": "y" * (mcp_servers.MAX_ARGS_BYTES + 10)}
+        with self.assertRaises(ToolError):
+            tool.check(huge)                        # отказ до показа кнопки
+        with self.assertRaises(ToolError):
+            tool.describe(tool.freeze(huge))
+        with self.assertRaises(ToolError):
+            self.call("echo", huge)                 # и при выполнении — даже если кнопку как-то получили
+
+
+class RemoteTargetTests(unittest.TestCase):
+    """Удалённый MCP: TCP идёт только на адрес, проверенный при этом подключении (DNS rebinding, IPv4/IPv6)."""
+
+    def test_peer_rules(self):
+        for address in ("127.0.0.1", "10.0.0.5", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fe80::1",
+                        "fc00::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1", "0.0.0.0", "224.0.0.1", "bad"):
+            self.assertFalse(mcp_servers.allowed_peer(address, False), address)
+        for address in ("8.8.8.8", "2001:4860:4860::8888"):
+            self.assertTrue(mcp_servers.allowed_peer(address, False), address)
+        self.assertTrue(mcp_servers.allowed_peer("::1", True))
+        self.assertFalse(mcp_servers.allowed_peer("8.8.8.8", True))
+
+    def resolve_to(self, *answers):
+        import socket as sock
+        calls = []
+
+        async def fake(host, port, **kwargs):
+            calls.append(host)
+            address = answers[min(len(calls), len(answers)) - 1]
+            family = sock.AF_INET6 if ":" in address else sock.AF_INET
+            return [(family, sock.SOCK_STREAM, 6, "", (address, port))]
+        return patch("anyio.getaddrinfo", fake), calls
+
+    def test_rebinding_to_local_address_is_refused_at_connect(self):
+        import httpx2
+        patcher, calls = self.resolve_to("127.0.0.1")   # проверка при чтении настроек прошла бы, а соединение — нет
+        with patcher:
+            async def go():
+                async with httpx2.AsyncClient(transport=mcp_servers.pinned_transport(False)) as client:
+                    await client.post("https://mcp.example.com/mcp", json={})
+            with self.assertRaises(httpx2.ConnectError):
+                asyncio.run(go())
+        self.assertEqual(calls, ["mcp.example.com"])
+
+    def test_ipv6_link_local_is_refused(self):
+        import httpx2
+        patcher, _ = self.resolve_to("fe80::1")
+        with patcher:
+            async def go():
+                async with httpx2.AsyncClient(transport=mcp_servers.pinned_transport(False)) as client:
+                    await client.get("https://mcp.example.com/mcp")
+            with self.assertRaises(httpx2.ConnectError):
+                asyncio.run(go())
+
+
 if __name__ == "__main__":
     unittest.main()

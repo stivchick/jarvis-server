@@ -5,8 +5,8 @@
 `server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp}.py` — **отдельными процессами**, квоту, данные
-  и настоящие сервисы не трогают. `smoke_tasks.py`, `smoke_proactive.py` — настоящий Gemini: только с согласия пользователя.
+- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision}.py` — **отдельными процессами**, квоту, данные
+  и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision}.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
 ## Структура `server/`
@@ -23,11 +23,12 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
                      files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), info,
-                     web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations
+                     web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
+  vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
   services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
   storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, deps
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -35,21 +36,17 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
 - **Настройку:** `Settings`, `.env.example`. **Эндпоинт:** `api/`, `API_CONTRACT.md`, тест. **Таблицу:** `db.py: SCHEMA`.
   **Сервис:** `Capability` в `integrations/models.py`, адаптер (`http.py`, токен — из `credentials`), `Tool` в `tools/integrations.py`.
 ## Правила
-- Окружение читает только `config.py` (кроме путей Windows), потом ключи удаляются из `os.environ`. COM-объекты отпускать
-  до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
-- Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`. У каждого
-  внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
+- Окружение читает только `config.py` (кроме путей Windows), потом ключи удаляются из `os.environ`. COM-объекты отпускать до `CoUninitialize`; у обработчиков COM нужен параметр `this`, иначе код отказа теряется.
+- Ошибка пользователю — `ToolError`; лог — `getLogger(__name__)`, без `print`; блокирующее в `async` — `to_thread`. У каждого внешнего вызова таймаут. Gemini не повторять (квота); ретраи только для безопасных GET.
 - Фоновое останавливается в `Container.stop()` (у окна — `desktop.py`); процесс — `bind_to_parent`, но не программы пользователя.
   Имена полей API, таблиц, файлов, переменных `.env` не менять; клиенты работают и со старым сервером. Без `--workers`.
 - Ассистент делает только названное в текущей команде: новое поведение «от себя» не добавлять. Разметка — `core/style.py`
   (и `markup.js`, `Markup.java`, `plain_speech`): без HTML и ссылок; слова пользователя и текст кнопок — без разметки.
 ## Безопасность (не ослаблять)
-- Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и
-  открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
+- Списки в `guard.py` зашиты в код, настройкой не снимаются. Любое создание, изменение, перемещение, удаление и открытие — через `guard.check`/`check_change` (и по тексту, и по настоящему пути), запуск — `check_program`.
 - Файлы — только через `Folders.locate` (скрытое и секретное — в каждой части пути), программы — только через `AppCatalog.get`. Из `folders` ничего не запускается.
 - Удаление и замена — только `recycle.to_bin`, существующее молча не затирается. Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
-- Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие
-  чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
+- Без кнопки: программы из `config.json`, файлы в `folders`, белый список. Ввод текста, отправка файлов, закрытие чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
 - Триггер только говорит и уведомляет (создание — кнопка), сводка — из `safe`. Сценарий: шаги лишь из `STEP_TOOLS`, без
   кнопки — только названный в этой фразе (`must_be_named`), каждый шаг — через `Policy`/`Trust`.
 - Журнал действий собирает код: без результатов (кроме `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон.
@@ -66,8 +63,11 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
 - Разговор — только `/api/voice` (`/api/voice/pause` — лишь длина паузы: Vosk на ПК, без Gemini, чата и записи), подтверждения только кнопкой; после ухода, тишины и ошибки микрофон сам не включается.
   Пока звучит ответ, микрофон лишь замечает речь (`Barge`, `BargeIn`), звук не хранится; вслух — только ответ разговора, а «Джарвис» на паузе:
   окно включает микрофон после `ready` (`wake.pause`), пауза истекает сама, ставит её лишь этот ПК (`api/local.py`).
-- Права и питание модель не меняет; `screen`, `mic` включает лишь `is_local`. Локальные адреса закрыты: `web.py`, `open_url`.
-  Снимок экрана — не инструмент: `api/screen.py` по кнопке, право `screen`; не на диск (кроме «Сохранить»), не в чат и Gemini.
+- Права и питание модель не меняет; `screen`, `mic`, `vision_screen` включает лишь `is_local`. Локальные адреса закрыты: `web.py`, `open_url`.
+  Показ экрана на телефоне — не инструмент: `api/screen.py` по кнопке, право `screen`; не на диск (кроме «Сохранить»), не в чат и Gemini.
+- Vision: изображение — в Gemini лишь с сообщением пользователя (до него черновик), чат `tainted`+`private` ДО модели; байты — только
+  `vision/` (DPAPI), в чате и SQLite — метаданные; формат по содержимому, метаданные стираются. `look_at_screen` без кнопки — лишь при
+  «экран» в фразе; авто-чаты и Proactive изображений не видят; задача хранит только id.
 - Задача — тот же `Agent.run` и каталог (`mode`, `starts_task`), без своих прав; цель — слова пользователя ролью `user`, план —
   `model`. `start_task` — первым вызовом, после чужого текста — кнопка; переходы — `TRANSITIONS`, итог решает код. Намерение
   `Tool.changes` — до действия, `started` — в потоке; сделанное и отклонённое не повторяется, неизвестное — кнопкой. Кнопка

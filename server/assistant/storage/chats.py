@@ -97,26 +97,29 @@ class ChatStore:
         """Вместе с чатом — его сохранённые результаты инструментов, сводка и задачи (исполнитель, заметив это,
         останавливает задачу)."""
         db.execute("DELETE FROM task_events WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", (chat_id,))
+        # Строки визуальных вложений тоже: их файлы без строки удалит VisionStore.sweep (и при запуске).
         for table, column in (("messages", "chat_id"), ("tool_results", "chat_id"), ("chat_summaries", "chat_id"),
-                              ("tasks", "chat_id"), ("chats", "id")):
+                              ("tasks", "chat_id"), ("vision_attachments", "chat_id"), ("chats", "id")):
             db.execute(f"DELETE FROM {table} WHERE {column} = ?", (chat_id,))
 
-    def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> None:
+    def add(self, chat_id: str, role: str, text: str, extra: dict[str, Any] | None = None) -> int:
         """role: user, assistant или note (служебное: его текст в контекст модели не идёт, только actions;
-        исключение — note с пометкой FOREIGN)."""
+        исключение — note с пометкой FOREIGN). Возвращает номер сообщения (0 — не записано)."""
         with self._lock, self._db.connect() as db:
             if not db.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone():
                 if chat_id in self._held:
                     self._held[chat_id].append((role, text, extra))
-                return  # иначе чат успели удалить
-            db.execute("INSERT INTO messages (chat_id, role, text, extra) VALUES (?, ?, ?, ?)",
-                       (chat_id, role, text, json.dumps(extra or {}, ensure_ascii=False)))
+                return 0  # иначе чат успели удалить
+            cursor = db.execute("INSERT INTO messages (chat_id, role, text, extra) VALUES (?, ?, ?, ?)",
+                                (chat_id, role, text, json.dumps(extra or {}, ensure_ascii=False)))
+            number = int(cursor.lastrowid or 0)
             db.execute("UPDATE chats SET updated = ? WHERE id = ?", (time.time(), chat_id))
             if role == "user":
                 db.execute("UPDATE chats SET title = ? WHERE id = ? AND title = 'Новый чат'",
                            (" ".join(text.split())[:30], chat_id))
             db.execute("DELETE FROM messages WHERE chat_id = ? AND id NOT IN (SELECT id FROM messages "
                        "WHERE chat_id = ? ORDER BY id DESC LIMIT ?)", (chat_id, chat_id, MAX_MESSAGES))
+        return number
 
     def messages(self, chat_id: str, limit: int = 60) -> list[dict[str, Any]]:
         """Для клиентов: журнал действий (actions) им не отдаётся."""

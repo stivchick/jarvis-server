@@ -27,7 +27,7 @@ from assistant.core.agent import UNKNOWN, Agent, GateBusy
 from assistant.core.command import Command
 from assistant.core.context import ContextBuilder
 from assistant.core.policy import Trust
-from assistant.core.tool import Args, Tool, current_chat
+from assistant.core.tool import Args, Tool, current_chat, current_images
 from assistant.errors import ApiError, ToolError
 from assistant.storage.chats import ChatStore
 from assistant.storage.tasks import (ACTIVE, CANCELLED, COMPLETED, FAILED, FINISHED, INTERRUPTED, PARTIAL, PAUSED,
@@ -40,6 +40,8 @@ log = logging.getLogger(__name__)
 # перезапуском. Модель flash-lite отвечает за 2–8 с; 16 обращений с инструментами укладываются в 4 минуты.
 MAX_MODEL_CALLS = 16
 MAX_TOOL_CALLS = 30
+# JARVIS Vision: в скольких отрезках задачи изображения уходят в Gemini (каждый отрезок — снова те же картинки).
+MAX_VISUAL_SEGMENTS = 6
 MAX_STEPS = 10           # шагов в плане вместе с уже пройденными
 MIN_STEPS = 2            # меньше — задача не нужна, просьба выполняется сразу
 MAX_REPLANS = 2
@@ -413,6 +415,8 @@ def _run() -> _Run:
 
 
 class TaskRuntime:
+    vision: Any = None  # VisionStore (JARVIS Vision): задаёт container
+
     def __init__(self, store: TaskStore, chats: ChatStore, enabled: bool = True) -> None:
         self.store = store
         self.chats = chats
@@ -522,7 +526,7 @@ class TaskRuntime:
                 "inputs": [], "question": "", "reason": "", "result": "", "finish": None}
 
     def create(self, chat_id: str, request: str, plan: Args | None = None, task_id: str = "",
-               automation: dict[str, Any] | None = None) -> dict[str, Any]:
+               automation: dict[str, Any] | None = None, images: tuple[str, ...] = ()) -> dict[str, Any]:
         """Задача из слов пользователя. plan — из первого ответа модели (start_task); без него план составит первый
         отрезок. Чат создаётся, если его ещё нет: задача должна где-то показывать ход.
 
@@ -537,6 +541,8 @@ class TaskRuntime:
         state = self._state(title, _text(request, GOAL_CHARS))
         if automation is not None:
             state["automation"] = automation
+        elif images:  # только id вложений этого чата (не байты): оригиналы — в VisionStore, пока не истёк срок
+            state["images"] = list(images)[:4]
         events = [("created", "Задача создана")]
         if plan is not None:
             try:
@@ -553,6 +559,8 @@ class TaskRuntime:
         state["trust"] = Trust.load(self.chats.get_trust(chat_id)).dump()
         self.chats.ensure(chat_id)
         task = self.store.create(chat_id, request, state, QUEUED, events, task_id)
+        if state.get("images") and self.vision is not None:
+            self.vision.link_task(chat_id, state["images"], task["id"])
         self._poke()
         return task
 
@@ -562,7 +570,7 @@ class TaskRuntime:
         if not chat:
             raise ToolError("Задачи ведутся только в чате.")
         try:
-            task = self.create(chat, str(args.get("request", "")), args)
+            task = self.create(chat, str(args.get("request", "")), args, images=current_images.get())
         except TaskError as exc:
             raise ToolError(str(exc)) from exc
         return {"id": task["id"], "title": task["state"]["title"], "steps": len(task["state"]["steps"])}
@@ -657,7 +665,36 @@ class TaskRuntime:
         assert self._context
         window = await asyncio.to_thread(self._context.read, task["chat_id"], *self._limits, task["origin"])
         said = "\n".join([task["request"], *run.state["inputs"]])
-        return await self._context.build(window, said, trust, self.note(run.state, trust, run.seconds()))
+        parts, image_note = await asyncio.to_thread(self._visual, task, run, trust)
+        return await self._context.build(window, said, trust, self.note(run.state, trust, run.seconds()),
+                                         images=parts, image_note=image_note)
+
+    def _visual(self, task: dict[str, Any], run: "_Run", trust: Trust) -> tuple[list[types.Part], str]:
+        """Изображения, к которым относится задача: те же вложения того же чата, пока они хранятся. Нового снимка
+        или фото задача не делает; недоступное — так и подписано (модель попросит прикрепить снова)."""
+        ids = run.state.get("images") or []
+        if not ids or self.vision is None or run.state.get("automation"):
+            return [], ""
+        from assistant.vision import context as visual
+
+        items = [i for i in self.vision.for_chat(task["chat_id"]) if i["id"] in ids]
+        budget = run.state["budget"]
+        if budget.get("images", 0) >= MAX_VISUAL_SEGMENTS:
+            return [], (visual.note(items, []) + "\n[Лимит передачи изображений этой задачи исчерпан: используй уже "
+                        "сказанное о них.]")
+        chosen = [i for i in items if i["status"] not in visual.GONE]
+        missing = [i for i in items if i["status"] in visual.GONE]
+        parts, sent = visual.load_parts(self.vision, task["chat_id"], chosen)
+        if sent:
+            trust.tainted = trust.private = True  # до того, как модель их увидит
+            budget["images"] = budget.get("images", 0) + 1
+            self.vision.sent(sent)
+        text = visual.note(items, [i for i in chosen if i["id"] in sent])
+        if missing:
+            text += ("\n[Оригиналов изображений " + ", ".join(str(i["number"]) for i in missing) + " больше нет: не "
+                     "описывай их как видимые; если без них не обойтись — спроси пользователя (ask_user), не делай "
+                     "новых снимков.]")
+        return parts, text
 
     @staticmethod
     def note(state: dict[str, Any], trust: Trust, seconds: float) -> str:

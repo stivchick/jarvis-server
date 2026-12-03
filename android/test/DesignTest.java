@@ -49,7 +49,26 @@ public final class DesignTest {
         check("идёт фраза", "" + vad.speaking(), "true");
         check("«Готово» без паузы", "" + vad.finish(), "" + Vad.FINISHED);
         check("после «Готово» фразы нет", vad.speaking() + " " + vad.finish(), "false " + Vad.NONE);
+
+        // JARVIS Vision: формат — по содержимому, не по имени и типу
+        check("jpeg", "" + Pictures.kind(bytes(0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0)), "image/jpeg");
+        check("png", "" + Pictures.kind(bytes(0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 0)), "image/png");
+        check("webp", "" + Pictures.kind(bytes('R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'E', 'B', 'P')), "image/webp");
+        check("gif", "" + Pictures.kind(bytes('G', 'I', 'F', '8', '9', 'a', 0, 0, 0, 0, 0, 0)), "null");
+        check("heic", "" + Pictures.kind(bytes(0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c')), "null");
+        check("svg", "" + Pictures.kind("<svg xmlns='x'>".getBytes()), "null");
+        check("коротко", "" + Pictures.kind(new byte[] {(byte) 0xff, (byte) 0xd8}), "null");
+        check("уменьшение", Pictures.sample(4000, 3000, 160) + " " + Pictures.sample(100, 80, 160) + " "
+                + Pictures.sample(12000, 9000, 4096), "16 1 2");
         System.out.println("Правила дизайна: всё верно.");
+    }
+
+    private static byte[] bytes(int... values) {
+        byte[] out = new byte[values.length];
+        for (int i = 0; i < values.length; i++) {
+            out[i] = (byte) values[i];
+        }
+        return out;
     }
 
     private static String load(String reply) {

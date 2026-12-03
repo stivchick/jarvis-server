@@ -17,6 +17,12 @@ TITLES = {
     "mic": "Микрофон ПК: «Джарвис»",
     "power": "Выключение ПК с телефона",
     "screen": "Показ экрана ПК на телефоне",
+    # JARVIS Vision (server/VISION.md). Отдельно от «screen»: показать экран пользователю — не то же, что отправить
+    # снимок в Gemini. Все выключены, пока пользователь не включит сам (первое использование объясняет, что
+    # изображение уходит в Gemini API).
+    "vision": "Анализ изображений: выбранные фото и снимки уходят в Gemini",
+    "vision_screen": "Анализ экрана ПК: снимок монитора по просьбе уходит в Gemini",
+    "vision_keep": "Хранить отправленные изображения до срока (для вопросов по ним)",
     # Внешние сервисы (server/INTEGRATIONS.md). Доступ, выданный сервисом при подключении, ещё не разрешает Джарвису
     # пользоваться им: нужен и этот переключатель. Все выключены, пока пользователь не включит сам.
     "gmail_read": "Gmail: чтение писем",
@@ -33,9 +39,11 @@ TITLES = {
     "github_write": "GitHub: issues и комментарии",
     "mcp": "MCP: инструменты подключённых серверов",
 }
+VISION_PERMISSIONS = ("vision", "vision_screen", "vision_keep")
+INTEGRATION_PERMISSIONS = tuple(name for name in TITLES
+                                if ("_" in name or name == "mcp") and name not in VISION_PERMISSIONS)
 DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
-            **{name: False for name in TITLES if "_" in name or name == "mcp"}}
-INTEGRATION_PERMISSIONS = tuple(name for name in TITLES if "_" in name or name == "mcp")
+            **{name: False for name in VISION_PERMISSIONS}, **{name: False for name in INTEGRATION_PERMISSIONS}}
 
 
 class Permissions:

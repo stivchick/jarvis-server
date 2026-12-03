@@ -37,6 +37,7 @@ CLIENT_SECRET = "test-client-secret"
 ACCESS = "ya29.fake-access-"
 REFRESH = "1//fake-refresh-token"
 PAT = "github_pat_" + "A1b2C3d4" * 5
+CLASSIC = "ghp_" + "A1b2C3d4" * 5
 
 
 def b64(text) -> str:
@@ -100,6 +101,14 @@ class Fake:
         self.gh_rate = False
         self.commits = [{"sha": "a" * 40, "commit": {"message": "Первый", "author": {"name": "Octo", "date": "x"}}}]
         self.fail = {}
+        self.hold = {}          # grant_type -> Event: первый такой запрос ждёт его (управляемая гонка)
+        self.entered = threading.Event()
+
+    def wait_here(self, grant):
+        gate = self.hold.pop(grant, None)
+        if gate is not None:
+            self.entered.set()
+            gate.wait(10)
 
     # ---------- маршрутизация ----------
 
@@ -134,6 +143,7 @@ class Fake:
             return httpx2.Response(200, json={})
         if form.get("client_secret") != CLIENT_SECRET:
             return httpx2.Response(401, json={"error": "invalid_client"})
+        self.wait_here(form.get("grant_type"))
         if form.get("grant_type") == "authorization_code":
             verifier = form.get("code_verifier", "")
             if form.get("code") != "good-code" or b64(hashlib.sha256(verifier.encode()).digest()) != self.challenge:
@@ -253,7 +263,7 @@ class Fake:
         return httpx2.Response(200, json=doc) if doc else httpx2.Response(404, json={})
 
     def github(self, request):
-        if request.headers.get("authorization") != f"Bearer {PAT}":
+        if request.headers.get("authorization") not in (f"Bearer {PAT}", f"Bearer {CLASSIC}"):
             return httpx2.Response(401, json={"message": "Bad credentials"})
         if self.gh_rate:
             return httpx2.Response(403, json={"message": "rate"}, headers={"x-ratelimit-remaining": "0",
@@ -587,6 +597,171 @@ class OAuthTests(Base):
         text = "\n".join(logs.output)
         for secret in (REFRESH, ACCESS, CLIENT_SECRET, "good-code"):
             self.assertNotIn(secret, text)
+
+
+class OAuthRaceTests(Base):
+    """Обмен кода и обновление токена идут по сети без общего замка: поздний ответ не должен воскресить отменённое
+    подключение, заменить новый аккаунт старым или отозвать действующий доступ."""
+
+    def begin(self):
+        started = AUTH.start(["gmail_read"])
+        query = parse_qs(urlsplit(started["url"]).query)
+        FAKE.challenge, FAKE.scope = query["code_challenge"][0], " ".join(started["scopes"])
+        return query
+
+    def callback_in_thread(self, query):
+        gate, out = threading.Event(), []
+        FAKE.hold["authorization_code"] = gate
+        FAKE.entered.clear()
+        thread = threading.Thread(target=lambda: out.append(AUTH.callback({"state": query["state"][0],
+                                                                           "code": "good-code"})))
+        thread.start()
+        self.assertTrue(FAKE.entered.wait(5))
+        return gate, thread, out
+
+    def test_cancel_during_exchange_does_not_connect(self):
+        gate, thread, out = self.callback_in_thread(self.begin())
+        AUTH.cancel()
+        gate.set()
+        thread.join(10)
+        self.assertEqual(out[0][0], 400)
+        self.assertNotIn("google", SECRETS.items)
+        self.assertNotEqual(REG.get("google")["status"], models.CONNECTED)
+        self.assertEqual(FAKE.revoked, [REFRESH])  # чужих подключений нет: полученный доступ отозван
+
+    def test_new_flow_started_during_exchange_wins(self):
+        gate, thread, out = self.callback_in_thread(self.begin())
+        second = self.begin()
+        gate.set()
+        thread.join(10)
+        self.assertEqual(out[0][0], 400)
+        self.assertNotIn("google", SECRETS.items)
+        self.assertEqual(AUTH.status()["state"], "waiting")  # новая попытка не тронута
+        self.assertEqual(FAKE.revoked, [])                   # и её будущий доступ не отозван
+        status, _, _ = AUTH.callback({"state": second["state"][0], "code": "good-code"})
+        self.assertEqual(status, 200)
+        self.assertEqual(REG.get("google")["status"], models.CONNECTED)
+
+    def test_late_old_callback_after_new_account_keeps_new_access(self):
+        gate, thread, out = self.callback_in_thread(self.begin())
+        second = self.begin()
+        self.assertEqual(AUTH.callback({"state": second["state"][0], "code": "good-code"})[0], 200)
+        stored = dict(SECRETS.items["google"])
+        epoch = REG.get("google")["epoch"]
+        gate.set()
+        thread.join(10)
+        self.assertEqual(out[0][0], 400)
+        self.assertEqual(SECRETS.items["google"], stored)   # не перезаписано поздним ответом
+        self.assertEqual(REG.get("google")["epoch"], epoch)
+        self.assertEqual(FAKE.revoked, [])                   # тот же аккаунт: отзыв закрыл бы и новый доступ
+
+    def test_disconnect_during_exchange(self):
+        gate, thread, out = self.callback_in_thread(self.begin())
+        AUTH.disconnect()
+        gate.set()
+        thread.join(10)
+        self.assertEqual(out[0][0], 400)
+        self.assertNotIn("google", SECRETS.items)
+        self.assertEqual(REG.get("google")["status"], models.DISABLED)
+
+    def refresh_in_thread(self):
+        SECRETS.items["google"]["expires_at"] = 0
+        gate, out = threading.Event(), []
+        FAKE.hold["refresh_token"] = gate
+        FAKE.entered.clear()
+
+        def run():
+            try:
+                out.append(AUTH.token())
+            except ToolError as exc:
+                out.append(exc)
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.assertTrue(FAKE.entered.wait(5))
+        return gate, thread, out
+
+    def test_disconnect_during_refresh_does_not_restore_tokens(self):
+        self.connect_google(["gmail_read"])
+        gate, thread, out = self.refresh_in_thread()
+        AUTH.disconnect()
+        gate.set()
+        thread.join(10)
+        self.assertIsInstance(out[0], ToolError)
+        self.assertNotIn("google", SECRETS.items)
+        self.assertEqual(REG.get("google")["status"], models.DISABLED)
+
+    def test_account_replaced_during_old_refresh(self):
+        self.connect_google(["gmail_read"])
+        gate, thread, out = self.refresh_in_thread()
+        FAKE.sub = "2002"
+        self.connect_google(["gmail_read"])
+        stored = dict(SECRETS.items["google"])
+        gate.set()
+        thread.join(10)
+        self.assertIsInstance(out[0], ToolError)
+        self.assertEqual(SECRETS.items["google"], stored)
+        self.assertEqual(REG.get("google")["account_id"], "2002")
+
+    def test_revoked_grant_of_old_connection_does_not_drop_new_one(self):
+        self.connect_google(["gmail_read"])
+        gate, thread, out = self.refresh_in_thread()
+        FAKE.refresh_error = "invalid_grant"
+        self.connect_google(["gmail_read"])
+        gate.set()
+        thread.join(10)
+        self.assertIsInstance(out[0], ToolError)
+        self.assertIn("google", SECRETS.items)  # отказ относился к старому подключению
+        self.assertEqual(REG.get("google")["status"], models.CONNECTED)
+
+    def test_old_callback_does_not_close_new_listener(self):
+        from assistant.integrations.oauth import GoogleAuth
+        auth = GoogleAuth("test-client.apps.googleusercontent.com", CLIENT_SECRET, AUTH._http, SECRETS, REG,
+                          browser=lambda url: None, listen=True)
+        self.addCleanup(auth.cancel)
+        first = parse_qs(urlsplit(auth.start(["gmail_read"])["url"]).query)
+        FAKE.challenge = first["code_challenge"][0]
+        gate, out = threading.Event(), []
+        FAKE.hold["authorization_code"] = gate
+        FAKE.entered.clear()
+        thread = threading.Thread(target=lambda: out.append(auth.callback({"state": first["state"][0],
+                                                                           "code": "good-code"})))
+        thread.start()
+        self.assertTrue(FAKE.entered.wait(5))
+        auth.start(["gmail_read"])
+        server = auth._flow.server
+        gate.set()
+        thread.join(10)
+        self.assertIs(auth._flow.server, server)  # поздний ответ закрыл только свой приёмник
+        port = server.server_address[1]
+        import urllib.error
+        import urllib.request
+        with self.assertRaises(urllib.error.HTTPError) as caught:  # приёмник новой попытки отвечает
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/other", timeout=5)
+        self.assertEqual(caught.exception.code, 404)
+
+
+class GitHubTokenKindTests(Base):
+    def test_classic_token_needs_explicit_consent(self):
+        classic = CLASSIC
+        with self.assertRaises(ToolError) as caught:
+            HUB.github.connect(classic, ["octo/demo"])
+        self.assertIn("fine-grained", str(caught.exception))
+        self.assertNotIn("github", SECRETS.items)
+        answer = self.local.post("/api/integrations/github/connect", headers=KEY,
+                                 json={"token": classic, "repos": ["octo/demo"]})
+        self.assertEqual(answer.status_code, 409)
+        answer = self.local.post("/api/integrations/github/connect", headers=KEY,
+                                 json={"token": classic, "repos": ["octo/demo"], "allow_classic": True})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        item = next(i for i in answer.json()["items"] if i["id"] == "github")
+        self.assertEqual(item["token_kind"], "classic")
+
+    def test_existing_classic_connection_is_kept(self):
+        HUB.github.connect(CLASSIC, ["octo/demo"], allow_classic=True)
+        S.permissions.update({"github_read": True})
+        # совместимость: прежнее подключение не удаляется молча, а продолжает работать в пределах списка
+        self.assertEqual(execute("github_get_repository", repo="octo/demo")["repo"], "octo/demo")
+        self.assertIn("github", SECRETS.items)
 
 
 # ---------------------------------------------------------------- права и видимость

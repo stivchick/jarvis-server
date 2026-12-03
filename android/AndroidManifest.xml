@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.jarvis.remote" android:versionCode="14" android:versionName="3.5">
+    package="app.jarvis.remote" android:versionCode="15" android:versionName="3.6">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 14+: без него JobScheduler с условием «есть сеть» (Inbox.schedule) бросает SecurityException. -->
@@ -32,8 +32,18 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- Камера: системное приложение пишет снимок в один файл кэша через этот провайдер (только по выданному
+             на время съёмки праву). Своего права CAMERA у приложения нет. -->
+        <provider android:name=".PhotoProvider" android:authorities="app.jarvis.remote.photos"
+            android:exported="false" android:grantUriPermissions="true" />
         <activity android:name=".VoiceActivity" android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode" />
         <activity android:name=".SettingsActivity" android:exported="false"

@@ -142,6 +142,7 @@
 <div id="voice" role="dialog" aria-modal="true" aria-label="Разговор с J.a.r.v.i.s." data-voice="wait" hidden>
   <div id="voiceTop">
     <b>J.a.r.v.i.s.</b>
+    <button type="button" class="chip" id="voiceMode" title="Перейти в режим Live (Gemini Live API)">Live</button>
     <button type="button" class="chip" id="voiceMic"><span id="voiceMicIcon"></span></button>
     <h2 id="voiceTitle" aria-live="polite"></h2>
   </div>
@@ -156,6 +157,29 @@
     <button type="button" class="btn" id="voiceExit">Отменить</button>
     <button type="button" class="btn primary" id="voiceDone">Готово</button>
   </div>
+</div>
+<div id="live" role="dialog" aria-modal="true" aria-label="JARVIS Live" data-live="closed" hidden>
+  <div id="liveTop">
+    <b>J.a.r.v.i.s. Live</b>
+    <button type="button" class="chip" id="liveStd" title="Обычный голосовой режим">Standard</button>
+    <button type="button" class="chip" id="liveMic" title="Выключить или включить микрофон"><span id="liveMicIcon"></span></button>
+    <h2 id="liveTitle" aria-live="polite"></h2>
+  </div>
+  <div id="liveOrb"><span class="core" id="liveIcon"></span></div>
+  <p class="muted" id="liveHint"></p>
+  <p class="muted" id="liveMeter"></p>
+  <p id="liveVideo" hidden>● Кадры экрана передаются в Gemini</p>
+  <div id="liveWords">
+    <p id="liveSaid"></p>
+    <div id="liveAnswer" aria-live="polite"></div>
+    <div id="liveAsk"></div>
+  </div>
+  <div id="liveButtons">
+    <button type="button" class="btn" id="liveImage">Изображение</button>
+    <button type="button" class="btn" id="liveScreen" hidden>Показать экран</button>
+    <button type="button" class="btn primary" id="liveEnd">Завершить</button>
+  </div>
+  <input type="file" id="liveFile" accept="image/*" hidden>
 </div>
 <div id="toast" role="alert" hidden></div>
 
@@ -219,6 +243,7 @@
 <script src="jobs.js?v=20"></script>
 <script src="auto.js?v=20"></script>
 <script src="vision.js?v=1"></script>
+<script src="live.js?v=1"></script>
 <script src="app.js?v=21"></script>
 </body>
 </html>

@@ -102,12 +102,18 @@ def load_parts(store: VisionStore, chat_id: str, chosen: Iterable[dict[str, Any]
     return parts, ids
 
 
-def has_images(contents: list[types.Content]) -> bool:
+def count_images(contents: list[types.Content]) -> int:
+    """Сколько изображений уходит в этом запросе (каждый проход агентного цикла отправляет их заново)."""
+    found = 0
     for content in contents:
         for part in content.parts or ():
             if part.inline_data is not None and str(part.inline_data.mime_type or "").startswith("image/"):
-                return True
+                found += 1
             response = part.function_response
             if response is not None and response.parts:
-                return True
-    return False
+                found += len(response.parts)
+    return found
+
+
+def has_images(contents: list[types.Content]) -> bool:
+    return count_images(contents) > 0

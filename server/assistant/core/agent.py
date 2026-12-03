@@ -269,6 +269,31 @@ class Agent:
                 return "", turn.waiting
         return "" if task else "Слишком много шагов. Разбейте просьбу на части.", turn.waiting
 
+    async def live_call(self, call: types.FunctionCall, trust: Trust, chat: str, said: str, allowed: set[str],
+                        log_to: list[journal.Entry] | None = None,
+                        info: dict[str, Any] | None = None) -> tuple[types.FunctionResponse, list[Confirmation]]:
+        """Один вызов инструмента из JARVIS Live — тем же путём, что в run(): Policy, права, Trust, кнопки, журнал.
+        said — завершённая реплика пользователя (транскрипция его речи): только она — Command; пустая — всё
+        чувствительное по кнопке. Аргументы вызова согласием не считаются. allowed — набор инструментов Live."""
+        command = Command.of([types.Content(role="user", parts=[types.Part(text=said)])]) if said else Command()
+        turn = _Turn(trust, chat, command)
+        turn.names = {t.name for t in self._declared(False) if t.name in allowed}
+        if log_to is not None:
+            turn.log = log_to
+        if info is not None:
+            turn.info = info
+        part = await self._answer_call(call, turn)
+        response = part.function_response
+        if response.response is not None:
+            response.response.pop("_images", None)
+        response.parts = None  # изображения инструментов в Live не уходят
+        if turn.final:
+            response.response = {"result": turn.final}
+        return response, turn.waiting
+
+    def live_declarations(self, allowed: set[str]) -> list[types.FunctionDeclaration]:
+        return [t.declaration() for t in self._declared(False) if t.name in allowed]
+
     @staticmethod
     def _part(call: types.FunctionCall, result: dict[str, Any]) -> types.Part:
         """Изображения инструмента (JARVIS Vision) — частями ответа инструмента, а не текстом: так их видит модель

@@ -433,3 +433,26 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
   "bytes"}}, "limits", "statuses", "notice", "local", "screen_available", "model"}`.
 - `PATCH /api/vision/settings`, `{"hours"?: 1–72, "detail"?: "normal" | "high"}`. `POST /api/vision/purge` →
   `{"deleted": N}` — удалить все сохранённые изображения.
+
+## JARVIS Live: `/api/live` (server/LIVE.md)
+
+Старые маршруты не менялись. Сервер без Live отвечает 404 — клиент показывает «Live недоступен».
+
+- `GET /api/live/status` → `{"available", "reason", "enabled", "model", "voice", "active", "state", "limits":
+  {"session_minutes", "daily_minutes", "idle_seconds"}, "today": {usage}, "daily_left_seconds", "audio":
+  {"input_rate": 16000, "output_rate": 24000, "format": "pcm16le-mono"}, "permissions": {"live_audio",
+  "live_camera", "live_screen"}}`.
+- `GET /api/live/settings` → `{"enabled", "model", "voice", "max_session_minutes", "max_daily_minutes",
+  "idle_timeout_seconds"}`; `PATCH` — `{"model"?, "voice"?, "max_session_minutes"?, "max_daily_minutes"?}` (минуты не
+  выше `.env`; неверное имя — 400).
+- `GET /api/live/usage` → `{"today": {"sessions", "connect_seconds", "audio_in_ms", "audio_out_ms", "frames",
+  "prompt_tokens", "response_tokens", "total_tokens", "errors", "tool_calls"}, "days": [...], "daily_left_seconds",
+  "note"}`.
+- `POST /api/live/ticket` → `{"ticket", "expires_in": 30}`; 400 с причиной, если Live недоступен (выключен, нет модели,
+  нет права `live_audio`, исчерпан дневной лимит).
+- `WS /api/live/ws?ticket=…` — одноразовый билет; без него, с повторным или с чужим Origin соединение закрывается
+  кодом 4401 до принятия. Сообщения — в LIVE.md. Права `live_audio`, `live_camera`, `live_screen` — в
+  `PUT /api/permissions` (`live_screen` включается только с самого ПК).
+- `/api/vision/settings`: `settings.encrypted` — шифрует ли DPAPI; новое `settings.in_memory` — DPAPI нет, изображения
+  только в памяти процесса. В `usage.days` новое поле `images_sent` — фактические передачи изображений в Gemini
+  (включая повторы в цикле агента).

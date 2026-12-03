@@ -38,12 +38,18 @@ TITLES = {
     "github_read": "GitHub: чтение репозиториев",
     "github_write": "GitHub: issues и комментарии",
     "mcp": "MCP: инструменты подключённых серверов",
+    # JARVIS Live (server/LIVE.md): голос, камера и экран в реальном времени уходят в Gemini Live API. Голос не
+    # разрешает видео, анализ изображений не разрешает непрерывное наблюдение. Все выключены.
+    "live_audio": "Live: разговор в реальном времени (голос уходит в Gemini)",
+    "live_camera": "Live: кадры камеры телефона во время разговора",
+    "live_screen": "Live: кадры экрана ПК во время разговора",
 }
 VISION_PERMISSIONS = ("vision", "vision_screen", "vision_keep")
-INTEGRATION_PERMISSIONS = tuple(name for name in TITLES
-                                if ("_" in name or name == "mcp") and name not in VISION_PERMISSIONS)
+LIVE_PERMISSIONS = ("live_audio", "live_camera", "live_screen")
+INTEGRATION_PERMISSIONS = tuple(name for name in TITLES if ("_" in name or name == "mcp")
+                                and name not in VISION_PERMISSIONS + LIVE_PERMISSIONS)
 DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
-            **{name: False for name in VISION_PERMISSIONS}, **{name: False for name in INTEGRATION_PERMISSIONS}}
+            **{name: False for name in VISION_PERMISSIONS + LIVE_PERMISSIONS}, **{name: False for name in INTEGRATION_PERMISSIONS}}
 
 
 class Permissions:

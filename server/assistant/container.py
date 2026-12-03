@@ -26,6 +26,7 @@ from assistant.integrations.mcp_servers import McpHub
 from assistant.integrations.oauth import GoogleAuth
 from assistant.integrations.registry import IntegrationRegistry
 from assistant.services import scheduler
+from assistant.services import screen as screen_service
 from assistant.services.endpoint import Endpoint
 from assistant.services.gemini import GeminiClient
 from assistant.services.ollama import OllamaEmbedder
@@ -40,6 +41,9 @@ from assistant.storage.automations import AutomationStore
 from assistant.storage.memory import MemoryStore
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.notifications import Notifications
+from assistant.core.live import LiveManager
+from assistant.errors import ApiError
+from assistant.services.live import GeminiLive
 from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
 from assistant.storage.scenarios import ScenarioStore
@@ -114,6 +118,7 @@ class Container:
     secrets: SecretStore | None = None
     http: Http | None = None
     vision: VisionStore | None = None
+    live: LiveManager | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -161,6 +166,8 @@ class Container:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self.live:
+            await self.live.stop()  # разговор закрывается раньше остального: микрофон и расход — первыми
         await self.proactive.stop()  # раньше задач: новых запусков больше не будет
         await self.tasks.stop()  # выполняемая задача становится «прерванной»: её состояние уже в базе
         if self.integrations and self.integrations.mcp:
@@ -229,7 +236,16 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
             if value:
                 vision.count(kind, int(value))
 
+    def before_send(contents) -> None:
+        sending = visual.count_images(contents)
+        if not sending:
+            return
+        if not permissions.allowed("vision"):  # право могли снять посреди ответа или задачи
+            raise ApiError(403, "Анализ изображений выключен в разрешениях: изображения в Gemini не отправлены.")
+        vision.count("images_sent", sending)  # фактические передачи, включая повторы в цикле агента
+
     gemini.on_usage = usage
+    gemini.before_send = before_send
     if settings.tasks_enabled:
         tools += task_tools(tasks)
 
@@ -278,12 +294,16 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     tasks.attach(agent, context, lambda contents, config: gemini.generate(contents, config), settings.system_prompt,
                  settings.history_max_messages, settings.history_max_chars, conversation.hold)
     proactive.agent = agent
+    # JARVIS Live: соединение с Gemini Live открывается только по действию пользователя, не при запуске.
+    live = LiveManager(settings, permissions, db, agent, chats, context, settings.system_prompt,
+                       (settings.history_max_messages, settings.history_max_chars),
+                       lambda: GeminiLive(gemini.client), screen_service.grab)
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
         tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
-        vision=vision)
+        vision=vision, live=live)
 
 
 def _short(folder: Path) -> str:

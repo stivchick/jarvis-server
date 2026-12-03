@@ -1,6 +1,7 @@
 """Диалог: общая история и один набор инструментов для голоса и текста."""
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -20,6 +21,8 @@ from assistant.storage.chats import FOREIGN, ChatStore
 from assistant.storage.permissions import Permissions
 from assistant.vision import context as visual
 from assistant.vision.store import VisionStore
+
+log = logging.getLogger(__name__)
 
 Visual = tuple[list[types.Part], str, list[str], list[dict[str, Any]]]  # части, подпись, отправленные id, прикреплённые
 
@@ -112,6 +115,13 @@ class Conversation:
 
     async def _answer_in_chat(self, text: str, chat_id: str,
                               info: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
+        try:
+            return await self._answer_inner(text, chat_id, info)
+        finally:  # и при CancelledError: отмена запроса не оставляет файлов
+            await asyncio.shield(asyncio.to_thread(self._cleanup, info))
+
+    async def _answer_inner(self, text: str, chat_id: str,
+                            info: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
         if self.tasks and not info["images_in"]:  # «Задача: …», «отмени задачу», ответ на вопрос задачи — без Gemini
             routed = await self.tasks.route(text, chat_id)
             if routed:
@@ -247,10 +257,18 @@ class Conversation:
         if self.vision is not None:
             if attached and said:
                 self.vision.link_message(chat_id, [i["id"] for i in attached], said)
-            sent = info.get("visual_ids") or []
-            self.vision.sent(sent)
-            if not self._allowed("vision_keep"):  # хранение выключено: оригиналы не переживают ответ
-                self.vision.discard([i["id"] for i in attached] + [i["id"] for i in captured])
+            self.vision.sent(info.get("visual_ids") or [])
+
+    def _cleanup(self, info: dict[str, Any]) -> None:
+        """Хранение выключено: оригиналы не переживают ответ — и при ошибке Gemini, отмене, исключении."""
+        if self.vision is None or self._allowed("vision_keep"):
+            return
+        ids = [i["id"] for i in info.get("attached") or []] + [i["id"] for i in info.get("images") or []]
+        if ids:
+            try:
+                self.vision.discard(ids)
+            except Exception:
+                log.exception("Временные изображения не удалены")
 
     async def voice_command(self, wav: bytes) -> str:  # noqa: D401
         """Команда с микрофона ПК попадает в последний активный чат."""

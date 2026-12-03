@@ -199,5 +199,5 @@ const JarvisOrb = (() => {
 
   // Сфера пустого чата: создаётся один раз, app.js вставляет её в ленту.
   function welcomeOrb(parent) { return follow(make(parent), body, 'data-orb', byBody); }
-  return { welcomeOrb, mark };
+  return { welcomeOrb, mark, follow, make };
 })();

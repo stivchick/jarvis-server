@@ -3,6 +3,7 @@ package app.jarvis.remote;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
@@ -161,6 +162,14 @@ public class VoiceActivity extends Activity {
         });
         LinearLayout.LayoutParams small = new LinearLayout.LayoutParams(dp(Ui.ICON), dp(Ui.ICON));
         small.rightMargin = dp(8);
+        // Режим Live выбирает только пользователь: сам он не включается (server/LIVE.md).
+        head.addView(Ui.pill(this, "Live", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                prefs.edit().putString("voiceMode", "live").apply();
+                startActivity(new Intent(VoiceActivity.this, LiveActivity.class));
+                finish();
+            }
+        }), new LinearLayout.LayoutParams(-2, -2));
         head.addView(micButton, small);
         badge = Ui.row(this);
         badge.setMinimumHeight(dp(32));

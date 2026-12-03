@@ -508,3 +508,33 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 #visionSettings select{min-height:40px;padding:0 10px}
 #visionSettings label.inline{margin-top:8px;flex-wrap:wrap}
 #visionSettings .btn{margin-top:10px}
+/* JARVIS Live: тот же вид, что у обычного разговора (DESIGN.md) */
+#live{position:fixed;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;padding:0 var(--side) 24px;background:radial-gradient(800px 600px at 50% 30%,rgba(52,139,255,.18),transparent 70%),linear-gradient(180deg,var(--bg-2),var(--bg));animation:appear .2s ease-out}
+#liveTop{flex:none;width:100%;max-width:960px;display:flex;align-items:center;gap:10px;padding:20px 0 12px;border-bottom:1px solid var(--line)}
+#liveTop b{flex:1;font:600 20px/1 var(--head)}
+#liveTop .chip{width:44px;padding:0}
+#liveTitle{display:flex;align-items:center;gap:8px;min-height:34px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--glass);font:600 14px/1 "IBM Plex Sans",sans-serif}
+#liveTitle::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+[data-live=listening] #liveTitle{border-color:rgba(66,217,239,.5)}
+[data-live=listening] #liveTitle::before{background:var(--cyan);animation:glow 1.2s ease-in-out infinite}
+[data-live=processing] #liveTitle::before{background:#9B7BFF;animation:glow .9s ease-in-out infinite}
+[data-live=speaking] #liveTitle::before{background:var(--ram)}
+[data-live=waiting_confirmation] #liveTitle{border-color:rgba(244,190,112,.5);background:var(--ask)}
+[data-live=waiting_confirmation] #liveTitle::before{background:var(--warning)}
+[data-live=error] #liveTitle{border-color:rgba(242,119,133,.5);background:var(--err)}
+[data-live=error] #liveTitle::before{background:var(--danger)}
+[data-live=closed] #liveTitle::before{background:var(--offline)}
+#liveOrb{flex:none;width:clamp(200px,44vh,400px);aspect-ratio:1;margin:18px 0 6px;padding:0;border:0;border-radius:50%;background:none;--loud:0}
+#liveOrb .core{display:block;width:100%;height:100%}
+@keyframes glow{0%,100%{opacity:.45}50%{opacity:1}}
+#liveHint{width:100%;max-width:760px;min-height:1.5em;color:var(--muted);font-size:14px;text-align:center}
+#liveWords{flex:1;min-height:0;width:100%;max-width:760px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-top:12px}
+#liveSaid{color:var(--text);font:500 24px/1.3 var(--head);overflow-wrap:anywhere;text-align:center}
+#liveAnswer{font-size:16px;overflow-wrap:anywhere;color:var(--muted)}
+#liveButtons{flex:none;width:100%;max-width:520px;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-top:16px}
+#liveButtons .btn{min-height:54px;font-size:15px;border-radius:999px}
+#liveIcon canvas{display:block;width:100%;height:100%}
+#liveTop .chip{width:auto;padding:0 12px}#liveTop #liveMic{width:44px;padding:0}
+#liveButtons{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+#liveMeter{font-size:13px;text-align:center}#liveVideo{color:var(--danger);font-size:14px;text-align:center}
+#voiceTop #voiceMode{width:auto;padding:0 12px}

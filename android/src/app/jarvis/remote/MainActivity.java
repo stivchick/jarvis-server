@@ -2099,7 +2099,9 @@ public class MainActivity extends Activity {
         tts.stop();
         Reminders.silence();
         VoiceActivity.open = true; // уже сейчас: запоздавший ответ или напоминание не должны заговорить
-        startActivity(new Intent(this, VoiceActivity.class));
+        boolean live = "live".equals(prefs.getString("voiceMode", "standard"));
+        if (live) VoiceActivity.open = false;
+        startActivity(new Intent(this, live ? LiveActivity.class : VoiceActivity.class));
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     }
 

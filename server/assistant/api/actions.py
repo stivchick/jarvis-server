@@ -15,7 +15,7 @@ from assistant.services import power
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-LOCAL_ONLY = ("screen", "mic", "vision_screen")  # включаются только с самого компьютера
+LOCAL_ONLY = ("screen", "mic", "vision_screen", "live_screen")  # включаются только с самого компьютера
 
 
 class Confirmation(BaseModel):
@@ -33,6 +33,9 @@ class PermissionChange(BaseModel):
     vision: bool | None = None
     vision_screen: bool | None = None
     vision_keep: bool | None = None
+    live_audio: bool | None = None
+    live_camera: bool | None = None
+    live_screen: bool | None = None
 
 
 class PowerAction(BaseModel):

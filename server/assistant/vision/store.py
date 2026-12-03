@@ -6,7 +6,8 @@
 
 Шифрование: в Windows содержимое шифруется DPAPI (CryptProtectData) для текущего пользователя Windows — другой
 пользователь ПК или копия диска без входа в эту учётную запись его не прочтут, но любая программа, запущенная от
-имени того же пользователя, — прочтёт. Без Windows (тесты) файл хранится как есть, в строке отмечено encrypted=0.
+имени того же пользователя, — прочтёт. Если DPAPI недоступен, на диск ничего не пишется: изображение живёт только в
+памяти процесса (после перезапуска его нет). Без шифрования на диск — только явный тестовый PlainForTests.
 
 Срок: черновик (загружен, ещё не отправлен) — DRAFT_SECONDS; отправленное — пока включено «Сохранение визуальных
 вложений» — до retention часов (по умолчанию 24), общий объём до MAX_STORE_BYTES (старые удаляются первыми). Если
@@ -89,6 +90,20 @@ class Dpapi:
         return self._call(self._unprotect, data)
 
 
+class PlainForTests:
+    """Явный тестовый backend: файлы без шифрования. В работе сервера не используется."""
+    available = True
+    encrypts = False
+
+    @staticmethod
+    def protect(data: bytes) -> bytes:
+        return data
+
+    @staticmethod
+    def unprotect(data: bytes) -> bytes:
+        return data
+
+
 class VisionStore:
     def __init__(self, db: Database, folder: Path, clock: Callable[[], float] = time.time,
                  crypto: Dpapi | None = None) -> None:
@@ -97,6 +112,7 @@ class VisionStore:
         self._clock = clock
         self._crypto = crypto if crypto is not None else Dpapi()
         self._lock = threading.Lock()
+        self._memory: dict[str, bytes] = {}  # без DPAPI: только в памяти, на диск не пишется
         folder.mkdir(parents=True, exist_ok=True)
 
     # ---------- настройки ----------
@@ -107,7 +123,10 @@ class VisionStore:
         hours = int(rows.get("hours", DEFAULT_HOURS)) if str(rows.get("hours", "")).isdigit() else DEFAULT_HOURS
         detail = rows.get("detail", "normal")
         return {"hours": max(1, min(MAX_HOURS, hours)), "detail": detail if detail in ("normal", "high") else "normal",
-                "encrypted": self._crypto.available}
+                "encrypted": self._encrypts(), "in_memory": not self._crypto.available}
+
+    def _encrypts(self) -> bool:
+        return bool(self._crypto.available and getattr(self._crypto, "encrypts", True))
 
     def update_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
         values: dict[str, str] = {}
@@ -135,18 +154,20 @@ class VisionStore:
         if not chat_id:
             raise ToolError("Вложение относится к чату: нужен id чата.")
         attachment_id = secrets.token_hex(ID_CHARS // 2)
-        blob = self._crypto.protect(image.data) if self._crypto.available else image.data
         path = self._path(attachment_id)
-        temp = path.with_suffix(".tmp")
-        temp.write_bytes(blob)
-        temp.replace(path)
+        if self._crypto.available:
+            temp = path.with_suffix(".tmp")
+            temp.write_bytes(self._crypto.protect(image.data))
+            temp.replace(path)
+        else:
+            self._memory[attachment_id] = image.data
         now = self._clock()
         with self._db.connect() as db:
             db.execute("INSERT INTO vision_attachments (id, chat_id, message_id, number, source, mime, width, height, "
                        "size, created, expires, status, detail, task_id, encrypted, sends, digest) VALUES "
                        "(?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?)",
                        (attachment_id, chat_id, source, image.mime, image.width, image.height, len(image.data), now,
-                        now + DRAFT_SECONDS, DRAFT, image.detail, int(self._crypto.available),
+                        now + DRAFT_SECONDS, DRAFT, image.detail, int(self._encrypts()),
                         hashlib.sha256(image.data).hexdigest()[:16]))
         self.count("images")
         self.count("bytes", len(image.data))
@@ -203,9 +224,16 @@ class VisionStore:
                 db.execute("UPDATE vision_attachments SET sends = sends + 1 WHERE id = ?", (attachment_id,))
 
     def discard(self, ids: list[str]) -> None:
-        """Сохранение выключено: после ответа файлов нет, остаётся строка «не сохранялось»."""
+        """Сохранение выключено: после ответа (и после ошибки, отмены) файлов нет, остаётся «не сохранялось».
+        Вложения, на которые опирается заведённая задача, живут до своего короткого срока (attach, keep=False)."""
+        if not ids:
+            return
+        with self._db.connect() as db:
+            linked = {r["id"] for r in db.execute(
+                f"SELECT id FROM vision_attachments WHERE task_id != '' AND id IN ({','.join('?' * len(ids))})", ids)}
         for attachment_id in ids:
-            self._drop(attachment_id, DISCARDED)
+            if attachment_id not in linked:
+                self._drop(attachment_id, DISCARDED)
 
     # ---------- чтение ----------
 
@@ -226,12 +254,22 @@ class VisionStore:
         item = self.get(attachment_id, chat_id)
         if item["status"] in GONE:
             raise ToolError(f"Оригинала изображения нет ({STATUS_TITLES[item['status']]}): прикрепите его снова.")
+        if attachment_id in self._memory:
+            return self._memory[attachment_id]
+        if not self._crypto.available:  # без DPAPI файлов нет: после перезапуска памяти тоже нет
+            self._drop(attachment_id, DELETED)
+            raise ToolError("Файл изображения пропал: прикрепите его снова.")
         try:
             blob = self._path(attachment_id).read_bytes()
         except FileNotFoundError as exc:
             self._drop(attachment_id, DELETED)
             raise ToolError("Файл изображения пропал: прикрепите его снова.") from exc
-        return self._crypto.unprotect(blob) if item["encrypted"] else blob
+        if item["encrypted"]:
+            return self._crypto.unprotect(blob)
+        if getattr(self._crypto, "encrypts", True):  # старая незашифрованная запись — не читается
+            self._drop(attachment_id, DELETED)
+            raise ToolError("Файл изображения недоступен: прикрепите его снова.")
+        return blob
 
     def for_chat(self, chat_id: str) -> list[dict[str, Any]]:
         """Отправленные вложения чата по номеру (вместе с недоступными: о них модель тоже должна знать)."""
@@ -263,6 +301,7 @@ class VisionStore:
     # ---------- удаление ----------
 
     def _drop(self, attachment_id: str, status: str) -> None:
+        self._memory.pop(attachment_id, None)
         try:
             self._path(attachment_id).unlink(missing_ok=True)
         except OSError:
@@ -318,6 +357,7 @@ class VisionStore:
             ids = [r["id"] for r in db.execute("SELECT id FROM vision_attachments WHERE chat_id = ?", (chat_id,))]
             db.execute("DELETE FROM vision_attachments WHERE chat_id = ?", (chat_id,))
         for attachment_id in ids:
+            self._memory.pop(attachment_id, None)
             self._path(attachment_id).unlink(missing_ok=True)
 
     # ---------- учёт ----------

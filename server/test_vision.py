@@ -615,5 +615,57 @@ class FileTests(Base):
             current_chat.reset(token)
 
 
+class StabilityTests(Base):
+    """Ревью Vision: без DPAPI — не на диск; фактические передачи; очистка при ошибке; право в каждом проходе."""
+
+    def test_no_dpapi_keeps_images_in_memory_only(self):
+        from assistant.vision.store import PlainForTests
+        folder = TMP / "nodpapi"
+        store = VisionStore(S.vision._db, folder, crypto=SimpleNamespace(available=False))
+        item = store.add(self.chat, images.prepare(picture(), "normal"), "gallery")
+        self.assertEqual(list(folder.glob("*")), [])
+        self.assertFalse(item["encrypted"])
+        self.assertTrue(store.read(item["id"], self.chat))
+        again = VisionStore(S.vision._db, folder, crypto=SimpleNamespace(available=False))  # перезапуск
+        with self.assertRaises(ToolError):
+            again.read(item["id"], self.chat)
+        plain = VisionStore(S.vision._db, TMP / "plain", crypto=PlainForTests())  # явный тестовый backend
+        self.assertFalse(plain.add(self.chat, images.prepare(picture(), "normal"), "gallery")["encrypted"])
+
+    def sent_today(self):
+        day = time.strftime("%Y-%m-%d")
+        return next((d.get("images_sent", 0) for d in STORE.usage(1)["days"] if d["day"] == day), 0)
+
+    def test_every_real_send_counted(self):
+        item = self.attach()
+        before = self.sent_today()
+        self.ask("Что на фото?", [item["id"]], reply(call("get_time")), reply(text="Синий фон."))
+        self.assertEqual(self.sent_today() - before, 2)  # цикл агента отправил изображение дважды
+
+    def test_discard_on_gemini_error(self):
+        S.permissions.update({"vision_keep": False})
+        item = self.attach()
+        with patch.object(S.gemini.client.aio.models, "generate_content", side_effect=OSError("net")):
+            answer = self.client.post("/api/vision/chat", headers=KEY, json={
+                "message": "Что на фото?", "session_id": self.chat, "attachments": [item["id"]]})
+        self.assertNotEqual(answer.status_code, 200)
+        self.assertEqual(STORE.statuses([item["id"]])[item["id"]], "discarded")
+
+    def test_permission_rechecked_inside_agent_loop(self):
+        item = self.attach()
+        model = self.model(reply(call("get_time")), reply(text="x"))
+
+        async def revoking(**kwargs):  # право сняли, пока модель работала
+            answer = await model(**kwargs)
+            S.permissions.update({"vision": False})
+            return answer
+
+        with patch.object(S.gemini.client.aio.models, "generate_content", new=revoking):
+            answer = self.client.post("/api/vision/chat", headers=KEY, json={
+                "message": "Что на фото?", "session_id": self.chat, "attachments": [item["id"]]})
+        self.assertEqual(len(model.calls), 1)  # второй проход с изображением не ушёл
+        self.assertIn("выключен", answer.text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,8 +5,8 @@
 `server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision}.py` — **отдельными процессами**, квоту, данные
-  и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision}.py` — настоящий Gemini: только с согласия пользователя.
+- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live}.py` — **отдельными процессами**, квоту, данные
+  и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision,live}.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
 ## Структура `server/`
@@ -20,15 +20,16 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     agent.py         цикл модель -> инструмент, выполнение по кнопке; pending.py — кнопки; share.py — пересказ присланного
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
     proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
+    live.py          JARVIS Live (`server/LIVE.md`): WebSocket-сессия Gemini Live, лимиты, учёт; инструменты — Agent.live_call
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
                      files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), info,
                      web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
   vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
-  services/          gemini, tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
+  services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
   storage/           db, chats, notes (+напоминания), permissions, shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, deps
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -76,5 +77,9 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
   не модели и клиентам; вход — `require_local`. Изменение — `confirm=always`, заморозка с `_bind` и отпечатком; чтение — `untrusted`,
   `private`. MCP — только `mcp.json`, абсолютный путь, без оболочек и установщиков; без кнопки лишь отмеченное `read`.
 - Инструмент выполняет только `Agent.execute`: ресурс (`resources.py`) держит поток до конца функции, таймаут его не отпускает.
+- Live: только по действию пользователя, одна сессия, WebSocket по одноразовому билету (ключ не в URL), лимиты и учёт
+  `live_usage`; без переподключений. Инструменты — только `Agent.live_call` (набор `LIVE_TOOLS`), Command — лишь
+  транскрипция речи пользователя; права `live_audio`/`live_camera`/`live_screen` раздельны; звук и кадры не хранятся.
+  Vision: без DPAPI — только память; право `vision` проверяется перед каждой отправкой (`GeminiClient.before_send`).
 - Автоматизация — только согласием (кнопка `create_automation` с конфигурацией или форма после предпросмотра), правка — новое. В запуске
   `Command` пустой, `Tool.changes` — свежей кнопкой; без `start_task` и автоматизаций; событие — данные; `fire_key` в транзакции; бюджет Gemini.

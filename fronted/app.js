@@ -921,7 +921,7 @@
   $('barge').checked = store.get('barge', '1') === '1';
   $('barge').onchange = (e) => store.set('barge', e.target.checked ? '1' : '0');
   $('stopTts').onclick = stopSpeech; // работает всегда: и пока идёт ответ, и при выключенной озвучке
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open && !talk.active) stopSpeech(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !dlg.open && !talk.active && !live.active) stopSpeech(); });
 
   $('talk').onclick = () => {
     if (S.busy || S.recorder?.state === 'recording') return;
@@ -932,8 +932,12 @@
     if (state.local === undefined && here && state.permissions.mic) {
       return toast('Перезапустите ассистента: прежняя версия не умеет ставить «Джарвиса» на паузу.');
     }
-    talk.open();
+    store.get('voiceMode') === 'live' ? live.open() : talk.open();
   };
+  // Режим выбирает пользователь: Live сам не включается, Standard — по умолчанию.
+  const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, isLocal: () => state?.local === true,
+    standard: () => talk.open() });
+  $('voiceMode').onclick = () => { talk.close(); store.set('voiceMode', 'live'); live.open(); };
   $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };
   $('sendBtn').onclick = sendText;
   $('text').onkeydown = (e) => {

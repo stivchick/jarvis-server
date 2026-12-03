@@ -108,6 +108,10 @@ SCHEMA = (
     "expires REAL NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, task_id TEXT NOT NULL DEFAULT '', "
     "encrypted INTEGER NOT NULL, sends INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '')",
     "CREATE INDEX IF NOT EXISTS vision_attachments_chat ON vision_attachments (chat_id, number)",
+    # Учёт JARVIS Live по дням: секунды соединения, отправленного и полученного звука, кадры, токены, сессии, ошибки.
+    "CREATE TABLE IF NOT EXISTS live_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS live_usage (day TEXT NOT NULL, kind TEXT NOT NULL, value INTEGER NOT NULL, "
+    "PRIMARY KEY (day, kind))",
     # Учёт Vision по дням: изображения, байты, мультимодальные запросы, токены из usage_metadata. Без содержимого.
     "CREATE TABLE IF NOT EXISTS vision_usage (day TEXT NOT NULL, kind TEXT NOT NULL, value INTEGER NOT NULL, "
     "PRIMARY KEY (day, kind))",

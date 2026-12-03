@@ -16,9 +16,10 @@ javac -nowarn -Xlint:-options --release 8 -classpath "$JAR" -d "$OUT/classes" -e
 dalvik-exchange --dex --min-sdk-version=26 --output="$OUT/classes.dex" "$OUT/classes"
 aapt package -f -M AndroidManifest.xml -S res -A assets -I "$JAR" -F "$OUT/app.apk"
 echo "Проверки без Android"
-javac -nowarn -classpath "$OUT/classes:$JAR" -d "$OUT/plain" -encoding UTF-8 test/VadTest.java test/DesignTest.java
+javac -nowarn -classpath "$OUT/classes:$JAR" -d "$OUT/plain" -encoding UTF-8 test/VadTest.java test/DesignTest.java test/LiveTest.java
 java -cp "$OUT/plain:$OUT/classes:$JAR" app.jarvis.remote.VadTest
 java -cp "$OUT/plain:$OUT/classes:$JAR" app.jarvis.remote.DesignTest
+java -cp "$OUT/plain:$OUT/classes:$JAR" app.jarvis.remote.LiveTest
 if [ ! -d "$LIB" ]; then
     echo "Экраны НЕ проверены: нет библиотек в $LIB (см. test/pom.xml)"
     exit 0

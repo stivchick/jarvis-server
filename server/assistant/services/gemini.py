@@ -25,6 +25,9 @@ class GeminiClient:
         self.model = model
         # Учёт мультимодальных запросов (JARVIS Vision): usage_metadata ответа, если в запросе были изображения.
         self.on_usage: Callable[[list[types.Content], types.GenerateContentResponse], None] | None = None
+        # Перед КАЖДОЙ отправкой (и в каждом проходе агентного цикла): право на изображения и учёт передач.
+        # Бросает ApiError — запрос не уходит.
+        self.before_send: Callable[[list[types.Content]], None] | None = None
         self.client = genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -37,6 +40,8 @@ class GeminiClient:
 
     async def generate(self, contents: list[types.Content],
                        config: types.GenerateContentConfig) -> types.GenerateContentResponse:
+        if self.before_send is not None:
+            self.before_send(contents)
         try:
             response = await self.client.aio.models.generate_content(
                 model=self.model, contents=contents, config=config)

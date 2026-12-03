@@ -65,6 +65,13 @@ class Settings:
     google_client_id: str = ""
     google_client_secret: str = field(default="", repr=False)
     mcp_config_path: Path = SERVER_DIR / "mcp.json"
+    # JARVIS Live (server/LIVE.md): выключен, пока не включён и не названа модель Live.
+    live_enabled: bool = False
+    live_model: str = ""
+    live_voice: str = ""
+    live_max_session_minutes: int = 10
+    live_max_daily_minutes: int = 30
+    live_idle_timeout_seconds: int = 60
 
     @property
     def max_audio_bytes(self) -> int:
@@ -138,6 +145,12 @@ def get_settings() -> Settings:
         google_client_id=_text("GOOGLE_CLIENT_ID"),
         google_client_secret=_text("GOOGLE_CLIENT_SECRET"),
         mcp_config_path=Path(os.getenv("ASSISTANT_MCP_CONFIG") or SERVER_DIR / "mcp.json"),
+        live_enabled=_text("LIVE_ENABLED", "0") == "1",
+        live_model=_text("GEMINI_LIVE_MODEL"),
+        live_voice=_text("GEMINI_LIVE_VOICE"),
+        live_max_session_minutes=max(1, min(60, _number("LIVE_MAX_SESSION_MINUTES", 10, int))),
+        live_max_daily_minutes=max(1, min(600, _number("LIVE_MAX_DAILY_MINUTES", 30, int))),
+        live_idle_timeout_seconds=max(15, min(600, _number("LIVE_IDLE_TIMEOUT_SECONDS", 60, int))),
     )
     # Чтобы ключи не получали запускаемые программы и cloudflared.
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "API_ACCESS_KEY", "GITHUB_GIST_TOKEN", "GOOGLE_CLIENT_SECRET",

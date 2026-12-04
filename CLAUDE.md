@@ -6,7 +6,7 @@
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
 - Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live,hub,studio}.py` — **отдельными процессами**, квоту, данные
-  и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision,live}.py` — настоящий Gemini: только с согласия пользователя.
+  и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision,live,studio}.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
 ## Структура `server/`

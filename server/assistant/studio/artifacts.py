@@ -166,6 +166,12 @@ class Studio:
         return self.result(item, send)
 
     def create_tool(self, **args: Any) -> dict[str, Any]:
+        """create_material. С material — правка этого материала новой версией (update_tool)."""
+        material = args.pop("material", None)
+        if material:
+            args.pop("research", None)
+            return self.update_tool(material, str(args.pop("note", "") or ""), **args)
+        args.pop("note", None)
         research = str(args.pop("research", "") or "").strip()
         send = bool(args.pop("send", False))
         spec = self._spec(args, research)
@@ -375,7 +381,7 @@ class Studio:
         return f"Открыт материал №{material}"
 
     def get_tool(self, material: int, version: int = 0) -> dict[str, Any]:
-        """Текущая спецификация материала (для правки): модель меняет нужное и присылает update_material."""
+        """Текущая спецификация материала (для правки): модель меняет нужное и присылает create_material с material."""
         item = self._item(material)
         spec = item["spec"]
         if version:

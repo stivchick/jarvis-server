@@ -51,11 +51,12 @@ def reply(*calls, text=None):
 
 class Model:
     def __init__(self, *replies):
-        self.replies, self.calls = list(replies), []
+        self.replies, self.calls, self.requests = list(replies), [], []
 
     async def __call__(self, **kwargs):
         config = kwargs["config"]
         self.calls.append([d.name for tool in config.tools or () for d in tool.function_declarations or ()])
+        self.requests.append(str(kwargs.get("contents")))
         return self.replies.pop(0) if self.replies else reply(text="Готово.")
 
 
@@ -180,6 +181,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(p1.read_bytes(), before)  # прежняя версия цела
         self.assertIn("(v2)", Path(STUDIO.store.get(first["material"])["path"]).name)
         self.assertEqual(len(STUDIO.store.versions(first["material"])), 2)
+        again = STUDIO.create_tool(**DOC, material=first["material"], note="через create_material")
+        self.assertEqual((again["material"], again["version"]), (first["material"], 3))  # правка, не новый материал
         pdf = STUDIO.export(first["material"], "pdf")
         self.assertEqual(pdf["format"], "pdf")
         deck = STUDIO.export(first["material"], "pptx")
@@ -287,6 +290,7 @@ class ResearchTests(unittest.TestCase):
                   "sections": [{"heading": "Данные", "text": "По обзору [1]."}],
                   "limitations": ["Мало источников"]}
         model = Model(reply(("task_plan", plan)), reply(("research_search", {"query": "сон память"})),
+                      reply(("research_report", report)),  # ничего не прочитано — отказ, ищи дальше
                       reply(("research_read", {"source": 1})),
                       reply(("research_note", {"source": 1, "facts": ["Сон закрепляет память"],
                                                "evidence": "moderate"})),
@@ -295,7 +299,8 @@ class ResearchTests(unittest.TestCase):
                       reply(("task_finish", {"outcome": "done", "summary": "Отчёт готов."})))
         with patch.object(S.gemini.client.aio.models, "generate_content", new=model), \
                 patch("assistant.tools.web.web_search", return_value=[dict(r) for r in SEARCH]), \
-                patch("assistant.tools.web.read_page", return_value={"title": "Обзор", "text": "Сон важен. " * 50}):
+                patch("assistant.tools.web.read_page", return_value={"title": "Обзор", "text": "Сон важен. " * 50}), \
+                patch.dict(research_mode.DEPTHS["quick"], {"min_read": 1}):
             started = self.client.post("/api/research", headers=KEY, json={
                 "topic": "Как сон влияет на память", "depth": "quick", "output": "pptx"}).json()
             task = self.wait(started["task"]["id"], "completed", "partial", "failed")
@@ -310,6 +315,9 @@ class ResearchTests(unittest.TestCase):
         self.assertNotIn("[9]", text)  # ссылка на несуществующий источник убрана
         self.assertIn("example.org/sleep", text)
         self.assertNotIn("reddit", text)  # непрочитанный сниппет — не в списке литературы
+        self.assertTrue(any("нужно хотя бы 1" in c for c in model.requests), "отчёт без чтения не отклонён")
+        decks = [STUDIO.store.get(m)["format"] for m in research.get("materials", [])]
+        self.assertIn("pptx", decks)  # презентация по итогам — без отдельного вызова модели
         view = self.client.get(f"/api/research/{task['id']}", headers=KEY).json()["research"]
         self.assertEqual((view["found"], view["read"], view["noted"]), (2, 1, 1))
         notes = S.proactive.notifications.page() if hasattr(S.proactive, "notifications") else []

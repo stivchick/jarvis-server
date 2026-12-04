@@ -665,15 +665,13 @@ def studio_tools(studio: Any) -> list[Tool]:
              "project_plan). style — оформление. Графики и цифры — только из данных пользователя или источников, не "
              "выдумывай. research — номер исследования, если материал по нему (список литературы подставится сам). "
              "send=true — если просят сразу отправить на телефон. Путь файла тебе не нужен: ссылайся на номер "
-             "материала", studio.create_tool, _STUDIO_SPEC, ("format", "title"), permission="files", everyday=True,
+             "материала. Правка созданного: get_material, затем create_material с material — его номером, полной "
+             "новой структурой и note — что изменено (новая версия рядом, прежняя остаётся)",
+             studio.create_tool, {**_STUDIO_SPEC, **_MATERIAL, "note": TEXT}, ("format", "title"), permission="files",
+             everyday=True,
              verbs=command.CREATE, title="Создать файл", resource=FILES, render=_render_material,
              describe=lambda args: f"Создать {args.get('format', '')}: «{args.get('title', '')}»",
-             journal=("format", "template", "style")),
-        Tool("update_material", "Изменить созданный материал по номеру: новая версия рядом, прежняя сохраняется. "
-             "Сначала get_material, затем пришли полную новую структуру с правками и note — что изменено",
-             studio.update_tool, {**_STUDIO_SPEC, **_MATERIAL, "note": TEXT}, ("material",), permission="files",
-             everyday=True, verbs=command.CREATE, title="Изменить материал", resource=FILES, render=_render_material,
-             journal=("material", "note")),
+             journal=("format", "template", "style", "material")),
         Tool("get_material", "Текущая структура материала Studio по номеру (для правки) и его версии",
              studio.get_tool, {**_MATERIAL, "version": ID}, ("material",), permission="files", private=True,
              safe=True, journal=("material", "version")),

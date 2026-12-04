@@ -199,7 +199,10 @@ const Hub = (app) => {
     app.show('files');
     if (name === 'desktop') app.files.desktop();
     else if (name === 'recent') tab('shelf');
-    else if (name === 'send_to_pc') $('hubPick').click();
+    else if (name === 'send_to_pc') {
+      if (local()) app.toast('Эта кнопка — для телефона: на самом ПК отправлять на ПК не нужно.');
+      else $('hubPick').click();
+    }
   }
   function tab(name) {
     document.querySelector(`#fileTabs button[data-tab="${name}"]`)?.click();
@@ -207,5 +210,7 @@ const Hub = (app) => {
 
   $('hubPick').onchange = () => { upload($('hubPick').files); $('hubPick').value = ''; };
   $('hubSend').onclick = () => $('hubPick').click();
-  return { fileCards, poll, history, quickButtons, upload };
+  // «Отправить файл на ПК» — только на другом устройстве; в окне на самом ПК файлы отправляют на телефон из проводника.
+  const sendButton = () => { $('hubSend').hidden = local(); };
+  return { fileCards, poll: () => { sendButton(); return poll(); }, history, quickButtons, upload };
 };

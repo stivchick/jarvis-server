@@ -126,6 +126,13 @@ class FolderBrowser:
         file = self._locate(number, parts)
         return self._files.link(self._files.safe_file(str(file), ANY_TYPE))
 
+    def chosen(self, number: int, path: str) -> str:
+        """Настоящий путь выбранного в проводнике файла: «Отправить на телефон» из окна на ПК."""
+        parts = _split(path)
+        if not parts:
+            raise ToolError(CLOSED)
+        return str(self._files.safe_file(str(self._locate(number, parts)), ANY_TYPE))
+
     def open(self, number: int, path: str) -> None:
         """Открыть файл программой по умолчанию. Только из окна на ПК."""
         self._ops.open_file(str(self._chosen_file(number, path)))

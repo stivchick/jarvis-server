@@ -108,6 +108,15 @@ class DesktopTests(unittest.TestCase):
             PC.files.read_file(str(DESK / "Личные документы" / "паспорт.pdf"))
         self.assertEqual(PC.files.read_file(str(DESK / "Проект" / "план.md")), "план")  # разрешённая вложенная
 
+    def test_send_to_phone_from_pc_explorer(self):
+        sent = self.client.post("/api/shelf", headers=KEY, json={"root": -1, "path": "Конспект анатомия.pdf"})
+        self.assertEqual(sent.status_code, 200, sent.text)
+        names = [item["name"] for item in self.client.get("/api/state", headers=KEY).json()["shelf"]]
+        self.assertIn("Конспект анатомия.pdf", names)
+        for path in ("Личные документы/паспорт.pdf", "ключ.pem", "запуск.bat", "../x.pdf"):
+            self.assertEqual(self.client.post("/api/shelf", headers=KEY, json={"root": -1, "path": path}).status_code,
+                             400, path)
+
     def test_junction_on_desktop_does_not_open_outside(self):
         import _winapi
         (OUTSIDE / "чужой.txt").write_text("x", encoding="utf-8")

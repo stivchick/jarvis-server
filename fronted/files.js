@@ -123,6 +123,7 @@ const Files = (app) => {
   }
 
   const can = (e) => (local ? e.openable : e.sendable);
+  const choosable = (e) => can(e) || (local && e.sendable); // на ПК выбирают и для «Отправить на телефон»
 
   function file(e) {
     const path = join(e.name);
@@ -131,17 +132,18 @@ const Files = (app) => {
     const buttons = [];
     if (local) {
       buttons.push(small('Показать в папке', () => act('reveal', path)));
+      if (e.sendable) buttons.unshift(small('На телефон', () => toPhone([{ path, root: B.root, name: e.name }])));
       if (can(e)) buttons.unshift(small('Открыть', () => act('open', path)));
     } else if (can(e)) buttons.push(small('Скачать', () => download([{ path, root: B.root, name: e.name, size: e.size }])));
     const row = app.card('file', e.name, about, ...buttons);
     const box = document.createElement('input');
     box.type = 'checkbox';
     box.checked = selected.has(path);
-    box.disabled = !can(e);
+    box.disabled = !choosable(e);
     box.setAttribute('aria-label', 'Выбрать ' + e.name);
     box.onchange = () => {
       if (box.checked && selected.size >= MAX_SELECTED) { box.checked = false; return app.toast(`Можно выбрать не больше ${MAX_SELECTED} файлов.`); }
-      if (box.checked) selected.set(path, { path, root: B.root, name: e.name, size: e.size });
+      if (box.checked) selected.set(path, { path, root: B.root, name: e.name, size: e.size, openable: !!e.openable, sendable: !!e.sendable });
       else selected.delete(path);
       picked();
     };
@@ -164,12 +166,32 @@ const Files = (app) => {
     if (!files.length) return $('picked').replaceChildren();
     const text = document.createElement('span');
     text.textContent = `Выбрано: ${files.length} · ${app.size(files.reduce((sum, f) => sum + f.size, 0))}`;
-    const main = small(local ? 'Открыть' : 'Скачать', () => (local ? openAll(files) : download(files)));
+    const main = small(local ? 'Отправить на телефон' : 'Скачать', () => (local ? toPhone(files) : download(files)));
     main.classList.add('primary');
-    $('picked').replaceChildren(text, app.button('Снять выбор', () => { selected.clear(); render(); }), main);
+    const extra = local ? [small('Открыть', () => openAll(files))] : [];
+    $('picked').replaceChildren(text, app.button('Снять выбор', () => { selected.clear(); render(); }), ...extra, main);
   }
 
-  async function openAll(files) {
+  // Окно на ПК: файл попадает в «Недавние» — на телефоне его скачивают в «Файлах» (сервер проверяет путь заново).
+  async function toPhone(files) {
+    const sendable = files.filter((f) => f.sendable !== false);
+    if (!sendable.length) return app.toast('Эти файлы на телефон не передаются: больше предела или это программы.');
+    const failed = [];
+    for (const f of sendable) {
+      try { await post('/api/shelf', { root: f.root, path: f.path }); } catch (e) { failed.push(`${f.name}: ${why(e)}`); }
+    }
+    if (failed.length) app.toast('Не отправлены: ' + failed.join('; '));
+    else {
+      app.toast(sendable.length === 1 ? `«${sendable[0].name}» — на телефоне в «Файлы → Недавние».`
+        : `Файлов: ${sendable.length} — на телефоне в «Файлы → Недавние».`);
+      selected.clear();
+      render();
+    }
+  }
+
+  async function openAll(all) {
+    const files = all.filter((f) => f.openable !== false);
+    if (!files.length) return app.toast('Эти файлы на ПК не открываются отсюда.');
     if (files.length > MAX_OPEN) return app.toast(`За раз можно открыть не больше ${MAX_OPEN} файлов.`);
     const failed = [];
     for (const f of files) if (!(await act('open', f.path, f.root))) failed.push(f.name);

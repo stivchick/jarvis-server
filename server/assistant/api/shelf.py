@@ -18,8 +18,10 @@ router = APIRouter()
 
 
 class ShelfRequest(BaseModel):
-    source: str
+    source: str = ""
     session_id: str = ""
+    root: int | None = None  # из проводника: номер папки (-1 — рабочий стол) и путь внутри, как у /api/browse/link
+    path: str = ""
 
 
 def _shelf(services: Container, *needed: str) -> FileShelf:
@@ -34,6 +36,12 @@ def _shelf(services: Container, *needed: str) -> FileShelf:
 @router.post("/api/shelf")
 def add(body: ShelfRequest, services: Services):
     source = body.source.strip()
+    if body.root is not None:  # «Отправить на телефон» из проводника окна на ПК
+        shelf = _shelf(services, "files")
+        try:
+            return shelf.add(services.pc.browser.chosen(body.root, body.path[:MAX_MESSAGE_CHARS]))
+        except ToolError as exc:
+            raise ApiError(400, str(exc)) from exc
     if not source or len(source) > MAX_MESSAGE_CHARS:
         raise ApiError(400, "Укажите имя, путь или ссылку на файл (до 4000 символов).")
     link = "://" in source

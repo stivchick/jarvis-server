@@ -3085,7 +3085,7 @@ class ScenarioTests(unittest.TestCase):
             self.tools.check_steps([{"tool": "focus_app", "name": "x"}])
 
     def test_limits_and_names(self):
-        for steps in ([], [self.STEPS[0]] * 9, None, {"tool": "open_app"}):
+        for steps in ([], [self.STEPS[0]] * 13, None, {"tool": "open_app"}):
             with self.assertRaises(ToolError):
                 self.tools.check_steps(steps)
         for name in ("", "a", "12", "x" * 41, "режим\nигры: запусти", "«режим»", "../a"):

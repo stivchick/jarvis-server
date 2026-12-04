@@ -22,18 +22,19 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     research.py      исследование (`server/RESEARCH.md`): задача со state.research, источники пишет код, научные API, отчёт
     proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
     live.py          JARVIS Live (`server/LIVE.md`): WebSocket-сессия Gemini Live, лимиты, учёт; инструменты — Agent.live_call
+    computer.py      JARVIS Control (`server/COMPUTER.md`): окна для действий, стоп/перехват, снимки и сверка, бюджет, запись
     (повседневное — `server/AUTONOMY.md`: уровни автономности, Tool.everyday/critical в policy.py)
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
                      activation (окна на передний план), search (YouTube, результаты по номеру),
                      files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), hub (приём, `FILES.md`), profile (`INTELLIGENCE.md`), info,
-                     web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
+                     web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision, computer
   studio/            JARVIS Studio (`server/STUDIO.md`): spec (проверка структуры, формулы), documents, presentations, spreadsheets, pdf, text, charts, themes, check, artifacts (файлы, версии, карточки)
   vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
-  services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
+  services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen, uia (UI Automation, свой поток), pointer (мышь, DPI, мониторы)
   storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches, profile, transfers, studio
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, hub, profile, studio, research, deps
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, hub, profile, studio, research, control, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -92,3 +93,6 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
   свободное имя, `guard.check_change`, без затирания, путь наружу не отдаётся. Источники исследования пишет код (`core/research.py`).
 - Автоматизация — только согласием (кнопка `create_automation` с конфигурацией или форма после предпросмотра), правка — новое. В запуске
   `Command` пустой, `Tool.changes` — свежей кнопкой; без `start_task` и автоматизаций; событие — данные; `fire_key` в транзакции; бюджет Gemini.
+- Computer Use: только `computer_*` через `Agent.execute` и окна из `ComputerUse.kind` (каталог, браузер, «Параметры»;
+  не guard, не Джарвис, не UAC/вход). Существенное по имени, Enter-отправка, чужой текст — кнопка; пароли не читаются и не вводятся,
+  CAPTCHA/2FA — пользователь. Точка снимка — лишь после сверки окна и участка. Ручной ввод с телефона — `remote_control` и перехват.

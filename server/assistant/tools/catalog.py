@@ -382,14 +382,16 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
 
 def scenario_tools(scenarios: ScenarioTools) -> list[Tool]:
     step = {"type": "object", "properties": {"tool": choice(*STEP_TOOLS), "name": TEXT, "url": TEXT, "level": ID,
-                                             "mute": FLAG}, "required": ["tool"]}
+                                             "mute": FLAG, "app": TEXT, "action": TEXT, "role": TEXT, "text": TEXT},
+            "required": ["tool"]}
 
     def check_run(args: Args) -> None:
         scenarios.steps(args.get("name", ""))
 
     return [
         Tool("save_scenario", "Создать сценарий (несколько действий одной фразой) или заменить шаги существующего. "
-             "steps по порядку: open_app и focus_app с name, open_url с url, set_volume с level и/или mute. Другие "
+             "steps по порядку: open_app и focus_app с name, open_url с url, set_volume с level и/или mute, "
+             "computer_do с app, name, action (и text для type). Другие "
              "действия в сценарий не положить", scenarios.save_scenario,
              {"name": TEXT, "steps": {"type": "array", "items": step}}, ("name", "steps"), permission="apps",
              confirm=always, check=scenarios.check_save, describe=scenarios.describe_save, journal=("name",)),
@@ -523,6 +525,114 @@ def vision_tools(vision: Any) -> list[Tool]:
              vision.analyze_image_file, {"path": TEXT}, ("path",), permission="files", also_needs="vision",
              untrusted=True, private=True, safe=True, journal=("path",)),
     ]
+
+
+def _describe_computer_type(args: Args) -> str:
+    enter = " и нажать Enter (отправить)" if args.get("enter") else ""
+    where = f"в поле {args['element']} последнего computer_state" if args.get("element") else "в поле с фокусом"
+    return f"Ввести {where}{enter}:\n{args.get('text')}"
+
+
+def computer_tools(computer: Any) -> list[Tool]:
+    """JARVIS Control (server/COMPUTER.md): действия внутри окон разрешённых программ, браузера и «Параметров».
+    Обычные клики, прокрутка и клавиши по прямой просьбе — без кнопки (everyday, глагол пользователя). Кнопка —
+    существенное по имени элемента (удалить, отправить, купить, скачать…), Enter-отправка, ввод не словами
+    пользователя. Чтение окна — чужой и личный текст (untrusted, private)."""
+    from assistant.core.computer import VERBS
+    from assistant.tools.computer import CLICKS, DIRECTIONS, KEYS
+
+    element = {"type": "integer", "description": "номер элемента из последнего computer_state"}
+    point = {"type": "number", "description": "доля 0–1000 снимка computer_look"}
+    return [
+        Tool("computer_state", "Что в окне программы сейчас: элементы (кнопки, поля, флажки, списки, меню, вкладки, "
+             "ссылки страницы) с номерами, роль, имя, значение, состояние и действия; фокус; адрес страницы; другие "
+             "окна. window — w-номер окна или название программы, пусто — активное; find — что ищешь (покажется "
+             "первым); read=true — ещё текст страницы или документа; activate=true — вывести окно вперёд "
+             "(переключение окон)", computer.state,
+             {"window": TEXT, "find": TEXT, "read": FLAG, "activate": FLAG}, permission="computer", untrusted=True,
+             private=True, safe=True, title="Посмотреть окно", journal=("window", "read", "activate"),
+             journal_counts=lambda r: {"элементов": len(r.get("elements", []))}, resource=DESKTOP),
+        Tool("computer_look", "Снимок окна (scope=window), монитора (monitor) или увеличенной части прошлого снимка "
+             "(region: frame и x, y, width, height в долях 0–1000) — увидеть то, чего нет в computer_state: "
+             "найти по описанию («красная кнопка», «второй результат»). Не после каждого действия", computer.look,
+             {"window": TEXT, "scope": choice("window", "monitor", "region"), "monitor": ID, "frame": TEXT,
+              "x": NUMBER, "y": NUMBER, "width": NUMBER, "height": NUMBER},
+             permission="computer", also_needs="vision", untrusted=True, private=True, everyday=True, verbs=VERBS,
+             effect="read", title="Снимок окна для анализа", journal=("scope", "monitor"), resource=DESKTOP),
+        Tool("computer_click", "Нажать в окне: element — номер из computer_state (надёжнее всего) или frame с x, y — "
+             "точка снимка computer_look (доли 0–1000). action: click, double, right, invoke, toggle (флажок), "
+             "expand/collapse (меню, список, дерево), select (пункт списка, вкладка), focus, hover. target — что "
+             "нажимаешь, словами («кнопка Дисплей»)", computer.click,
+             {"element": element, "frame": TEXT, "x": point, "y": point, "action": choice(*CLICKS), "target": TEXT,
+              "snapshot": ID},
+             permission="computer", untrusted=True, everyday=True, verbs=VERBS, critical=computer.critical_click,
+             repeatable=True, title="Нажать в окне",
+             describe=lambda a: f"Нажать «{a.get('target') or a.get('element') or a.get('frame')}» ({a.get('action', 'click')})",
+             journal=("element", "action", "frame"), resource=DESKTOP),
+        Tool("computer_type", "Ввести текст в поле окна: element — поле из computer_state (значение заменяется; "
+             "replace=false — дописать), без element — в поле с фокусом. enter=true — нажать Enter после (это "
+             "отправка: поиск — да, сообщение или форму — пользователь подтвердит). Пароли не вводи", computer.type_text,
+             {"text": TEXT, "element": element, "enter": FLAG, "replace": FLAG, "window": TEXT}, ("text",),
+             permission="computer", untrusted=True, everyday=True,
+             verbs=(*VERBS, *command.WRITE), must_say=lambda a: str(a.get("text", "")),
+             critical=lambda a: bool(a.get("enter")) and computer.submit_needs_button(a), takes_request=True,
+             repeatable=True, describe=_describe_computer_type, title="Ввести текст",
+             journal=("element", "enter"), resource=DESKTOP),
+        Tool("computer_key", "Нажать клавиши в окне программы по очереди: навигация (pagedown, ctrl+end — в конец "
+             "документа), вкладки, Esc, сочетания из списка. Enter — отправка, как в computer_type", computer.key,
+             {"keys": {"type": "array", "items": choice(*KEYS)}, "window": TEXT}, ("keys",), permission="computer",
+             untrusted=True, everyday=True, verbs=VERBS, critical=computer.key_needs_button, takes_request=True,
+             repeatable=True, title="Нажать клавиши", journal=("keys",), resource=DESKTOP),
+        Tool("computer_scroll", "Прокрутить: element — список или страница из computer_state, frame с x, y — точка "
+             "снимка, иначе середина окна. amount — 1–10 шагов", computer.scroll,
+             {"direction": choice(*DIRECTIONS), "amount": ID, "element": element, "frame": TEXT, "x": point,
+              "y": point, "window": TEXT}, ("direction",), permission="computer", untrusted=True, everyday=True,
+             verbs=VERBS, repeatable=True, title="Прокрутить", journal=("direction", "amount"), resource=DESKTOP),
+        Tool("computer_drag", "Перетащить внутри окна: from_element -> to_element (номера computer_state) или по "
+             "снимку: frame, x, y -> to_x, to_y", computer.drag,
+             {"from_element": element, "to_element": element, "frame": TEXT, "x": point, "y": point, "to_x": point,
+              "to_y": point}, permission="computer", untrusted=True, everyday=True, verbs=VERBS,
+             critical=computer.critical_drag, repeatable=True, title="Перетащить", journal=("from_element",
+                                                                                           "to_element"),
+             resource=DESKTOP),
+        Tool("computer_do", "Нажать или ввести в окне по смыслу, без номеров: app — процесс программы (telegram, "
+             "chrome, systemsettings), name — имя элемента, role — роль (button, edit…), action — click, toggle, "
+             "select, type (с text), keys. Элемент ищется заново; не нашёлся однозначно — отказ", computer.do,
+             {"app": TEXT, "name": TEXT, "action": choice("click", "double", "right", "invoke", "toggle", "expand",
+                                                          "collapse", "select", "focus", "type", "keys"),
+              "role": TEXT, "text": TEXT}, ("app", "name"), permission="computer", untrusted=True, everyday=True,
+             verbs=VERBS, critical=lambda a: critical_computer(a), takes_request=True, repeatable=True,
+             title="Действие в окне",
+             describe=lambda a: f"{a.get('app')}: {a.get('action', 'click')} «{a.get('name')}»",
+             journal=("app", "role", "action"), resource=DESKTOP),
+        Tool("computer_control", "Остановить (stop), поставить на паузу (pause) или продолжить (resume) действия "
+             "Джарвиса в окнах и задачу Computer Use. resume — только если пользователь сам просит продолжить",
+             computer.control, {"action": choice("stop", "pause", "resume")}, ("action",), safe=True,
+             takes_request=True, title="Управление Computer Use", journal=("action",)),
+        Tool("computer_routine", "Сценарий из действий в окнах: start — начать запись (name — название), stop — "
+             "сохранить запись, save_last — сохранить последние действия этого чата как сценарий name («запомни "
+             "этот порядок действий как…»), cancel — отменить запись. Сохранение подтверждает пользователь",
+             computer.routine, {"action": choice("start", "stop", "save_last", "cancel"), "name": TEXT},
+             ("action",), permission="computer", also_needs="apps", verbs=(*command.REMEMBER, "начн", "запис",
+                                                                          "отмен", "останов", "сохран"),
+             needs_order=True, confirm=lambda a: a.get("action") in ("stop", "save_last"),
+             freeze=computer.freeze_routine, freezes=lambda a: a.get("action") in ("stop", "save_last"),
+             describe=lambda a: computer.describe_routine(a) if a.get("action") in ("stop", "save_last")
+             else f"Сценарий: {a.get('action')}", title="Сценарий действий", journal=("action", "name")),
+    ]
+
+
+def critical_computer(args: Args) -> bool:
+    """computer_do: существенное по имени; ввод — не словами пользователя (шаг сценария без кнопки запуска тоже);
+    Enter — отправка."""
+    from assistant.core.computer import critical_name
+
+    action, text = args.get("action"), str(args.get("text", ""))
+    if critical_name(str(args.get("name", ""))):
+        return True
+    if action == "type" and not command.Command(str(args.get("request", ""))).says(text):
+        return True
+    return action == "keys" and bool({"enter", "ctrl+enter"} & set(text.lower().split()))
 
 
 def profile_tools(profile: Any) -> list[Tool]:

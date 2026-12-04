@@ -534,7 +534,7 @@ class PermissionTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in values.items() if k not in INTEGRATION_PERMISSIONS},
                          {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
                           "vision": False, "vision_screen": False, "vision_keep": False, "live_audio": False,
-                      "live_camera": False, "live_screen": False})
+                      "live_camera": False, "live_screen": False, "computer": False, "remote_control": False})
         # Внешние сервисы (JARVIS Connect) по умолчанию выключены все до одного.
         self.assertTrue(INTEGRATION_PERMISSIONS)
         self.assertFalse(any(values[name] for name in INTEGRATION_PERMISSIONS))

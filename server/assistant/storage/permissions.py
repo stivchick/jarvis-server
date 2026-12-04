@@ -43,12 +43,18 @@ TITLES = {
     "live_audio": "Live: разговор в реальном времени (голос уходит в Gemini)",
     "live_camera": "Live: кадры камеры телефона во время разговора",
     "live_screen": "Live: кадры экрана ПК во время разговора",
+    # JARVIS Control (server/COMPUTER.md). Нажатия и ввод в окнах разрешённых программ — отдельно от запуска программ;
+    # ручное управление ПК с телефона — отдельно от показа экрана. Оба выключены, пока пользователь не включит сам.
+    "computer": "Computer Use: Джарвис нажимает, вводит и прокручивает в окнах программ",
+    "remote_control": "Управление ПК с телефона: мышь и клавиатура вручную",
 }
 VISION_PERMISSIONS = ("vision", "vision_screen", "vision_keep")
 LIVE_PERMISSIONS = ("live_audio", "live_camera", "live_screen")
+CONTROL_PERMISSIONS = ("computer", "remote_control")
 INTEGRATION_PERMISSIONS = tuple(name for name in TITLES if ("_" in name or name == "mcp")
-                                and name not in VISION_PERMISSIONS + LIVE_PERMISSIONS)
+                                and name not in VISION_PERMISSIONS + LIVE_PERMISSIONS + CONTROL_PERMISSIONS)
 DEFAULTS = {"browser": True, "apps": True, "files": True, "mic": False, "power": True, "screen": False,
+            "computer": False, "remote_control": False,
             **{name: False for name in VISION_PERMISSIONS + LIVE_PERMISSIONS}, **{name: False for name in INTEGRATION_PERMISSIONS}}
 # Уровень автономности (server/AUTONOMY.md): сколько обычных действий выполняется без кнопки. Хранится в том же файле;
 # модель его не меняет. Критичное (удаление, отправка, платежи, права, ввод текста) — кнопкой на любом уровне.

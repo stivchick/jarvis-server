@@ -58,7 +58,10 @@ from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
 from assistant.storage.searches import SearchStore
 from assistant.tools.search import SearchTools
-from assistant.tools.catalog import (automation_tools, base_tools, hub_tools, memory_tools, pc_tools, profile_tools,
+from assistant.core.computer import RULES as COMPUTER_RULES, ComputerUse
+from assistant.tools.computer import ComputerTools
+from assistant.tools.catalog import (automation_tools, base_tools, computer_tools, hub_tools, memory_tools, pc_tools,
+                                     profile_tools,
                                      research_start_tool, research_tools, scenario_tools, search_tools, studio_tools,
                                      task_tools, trigger_tools, vision_tools)
 from assistant.tools.youtube import youtube_transcript
@@ -137,6 +140,7 @@ class Container:
     profile: ProfileTools | None = None
     studio: Studio | None = None
     research: Research | None = None
+    computer: ComputerUse | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -151,6 +155,8 @@ class Container:
             command.add_done_callback(self._commands.discard)
             return command.result(timeout=VOICE_COMMAND_TIMEOUT)
 
+        if self.computer:
+            self.computer.loop = loop  # пауза и отмена задачи Computer Use из потоков инструментов
         if self.pc:
             self.pc.downloader.start()
             self.pc.semantic.start()
@@ -196,7 +202,8 @@ class Container:
         for command in list(self._commands):
             command.cancel()
         self.speaker.stop()  # иначе микрофон не освободится, пока не договорит длинный ответ
-        services = [self.wake, self.triggers, self.tunnel, *([self.pc.downloader, self.pc.semantic] if self.pc else [])]
+        services = [self.wake, self.triggers, self.tunnel, *([self.pc.downloader, self.pc.semantic] if self.pc else []),
+                    *([self.computer.uia] if self.computer else [])]  # поток UI Automation отпускает COM
         results = await asyncio.gather(*(asyncio.to_thread(service.stop) for service in services),
                                        return_exceptions=True)
         for result in results:
@@ -302,14 +309,18 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     tasks.on_research_end = research_end
     if settings.proactive_enabled:
         tools += automation_tools(proactive)
-    pc = None
+    pc = computer = None
     if pc_config is not None:
         pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
                          triggers, proactive, settings, TransferStore(db), profile)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
         tools += hub_tools(pc.hub)
-        tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
+        # JARVIS Control (server/COMPUTER.md): действия в окнах; до сценариев — computer_do бывает их шагом.
+        computer = ComputerUse(pc.catalog, permissions)
+        tools += computer_tools(ComputerTools(computer))
+        computer.scenarios = ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps)
+        tools += scenario_tools(computer.scenarios)
     if pc:
         search.opener = pc.apps.open_url  # результат открывается в браузере ПК и выводит его на передний план
     tools += search_tools(search, pc is not None)
@@ -339,6 +350,9 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
                   pc.catalog.names() if pc else None, folders, extra=integrations)
     agent.on_done = profile.counted  # привычки: только поручения самому Джарвису
+    if computer is not None:
+        agent.rules = COMPUTER_RULES
+        computer.tasks = tasks
     context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
                              settings.history_summary)
     context.profile = profile
@@ -352,12 +366,14 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
                        (settings.history_max_messages, settings.history_max_chars),
                        lambda: GeminiLive(gemini.client), screen_service.grab)
     conversation.after_confirm = live.confirmed  # итог кнопки продолжает разговор Live
+    conversation.computer = computer  # «Остановись» — без Gemini, новая просьба снимает остановку
     return Container(
         settings=settings, permissions=permissions, chats=chats, notes=notes, reminders=reminders, memory=memory,
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
         tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
-        vision=vision, live=live, searches=searches, profile=profile, studio=studio, research=research)
+        vision=vision, live=live, searches=searches, profile=profile, studio=studio, research=research,
+        computer=computer)
 
 
 def _studio(db: Database, pc: PcControl | None, profile: ProfileTools, vision: VisionStore,

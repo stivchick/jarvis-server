@@ -265,6 +265,48 @@ public final class Api {
         }
     }
 
+    /** Кадр «Управления ПК». tag — прежний ETag: если экран тот же, сервер отвечает 304 без картинки. */
+    public static final class Frame {
+        public int status;
+        public String tag = "";
+        public String error = "";
+        public byte[] bytes;
+    }
+
+    public Frame controlFrame(int monitor, int width, String tag) throws IOException {
+        HttpURLConnection c = open("/api/control/frame?monitor=" + monitor + "&width=" + width + "&quality=60");
+        try {
+            c.setReadTimeout(20000);
+            if (!tag.isEmpty()) {
+                c.setRequestProperty("If-None-Match", "\"" + tag + "\"");
+            }
+            Frame frame = new Frame();
+            frame.status = c.getResponseCode();
+            String etag = c.getHeaderField("ETag");
+            frame.tag = etag == null ? "" : etag.replace("\"", "");
+            if (frame.status == 200) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    copy(in, out);
+                }
+                frame.bytes = out.toByteArray();
+            } else if (frame.status != 304) {
+                frame.error = text(frame.status < 400 ? c.getInputStream() : c.getErrorStream());
+            }
+            return frame;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** Кнопки «Управления ПК»: pause, resume, stop, takeover (управляю сам), release (вернуть Jarvis). */
+    public Reply control(String action) throws IOException {
+        if (!action.matches("pause|resume|stop|takeover|release")) {
+            throw new IOException("Неизвестное действие");
+        }
+        return send("POST", "/api/control/" + action, null);
+    }
+
     private static String safe(String id) throws IOException {
         if (!id.matches("[A-Za-z0-9_-]+")) {
             throw new IOException("Некорректный идентификатор");

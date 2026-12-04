@@ -308,6 +308,7 @@
       $(name).textContent = value == null ? '—' : Math.round(value) + '%';
       $(name + 'Bar').value = value ?? 0;
     }
+    control.render(state);
   }
 
   const card = (icon, name, note, ...buttons) => {
@@ -954,6 +955,7 @@
   const showChat = (id) => { if (occupied()) return; show('chat'); openChat(id); };
   const studio = StudioView({ api, explain, button, card, size: fileSize, toast, saveFile, getState: () => state, show,
     openChat: (id) => showChat(id), chatId: () => chatId, sync });
+  const control = ControlCenter({ api, explain, button, toast, sync });
   const auto = Automations({ api, button, explain, err, toast, openChat: showChat, store, show, marked: () => markNav() });
 
   // Настройки

@@ -93,6 +93,18 @@ def grab(number: int) -> "Image.Image":
                             "доступ. Защищённые окна (DRM, ввод пароля) на снимке бывают чёрными.") from exc
 
 
+def grab_box(box: tuple[int, int, int, int]) -> "Image.Image":
+    """Пиксели прямоугольника общего рабочего стола (окно, часть экрана) — для Computer Use (core/computer.py)."""
+    from PIL import ImageGrab
+
+    with _lock:
+        try:
+            return ImageGrab.grab(bbox=box, all_screens=True)
+        except OSError as exc:
+            log.warning("Снимок области не сделан: %s", exc)
+            raise ToolError("Не удалось снять экран: компьютер заблокирован или Windows не дала доступ.") from exc
+
+
 def capture(number: int) -> bytes:
     """JPEG одного монитора — для показа на телефоне (в Gemini не уходит)."""
     image = grab(number)

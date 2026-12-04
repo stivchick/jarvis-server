@@ -17,11 +17,13 @@ KEY_CODES = {
     "ctrl": 0x11, "shift": 0x10, "alt": VK_ALT, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20,
     "backspace": 0x08, "delete": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
     "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "f5": 0x74, "f11": 0x7A,
+    # Computer Use и ручное управление с телефона (core/computer.py): какие из них можно — решают их списки.
+    **{f"f{n}": 0x6F + n for n in range(1, 13)}, "win": 0x5B, "apps": 0x5D, "insert": 0x2D, "=": 0xBB, "-": 0xBD,
 }
 # Мультимедийные клавиши: Windows передаёт их текущему источнику звука (плееру, вкладке браузера).
 MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "mute": 0xAD, "volume_down": 0xAE,
               "volume_up": 0xAF}
-EXTENDED_KEYS = {"delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}
+EXTENDED_KEYS = {"delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "insert", "win", "apps"}
 
 
 def _user32():

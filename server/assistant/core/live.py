@@ -51,6 +51,10 @@ LIVE_TOOLS = {"get_time", "get_weather", "get_pc_status", "web_search", "read_pa
               # Research и Studio (server/RESEARCH.md, server/STUDIO.md): исследование идёт задачей, Live его не ждёт.
               "start_research", "create_material", "list_materials", "send_material", "open_material",
               "export_material",
+              # JARVIS Control (server/COMPUTER.md): короткие действия в окнах; многошаговое — start_task, Live не ждёт.
+              # Снимков (computer_look) в Live нет: изображения инструментов в Live не уходят.
+              "computer_state", "computer_click", "computer_type", "computer_key", "computer_scroll", "computer_do",
+              "computer_control",
               "gmail_search", "gmail_list_unread", "gmail_get_message", "calendar_list_events",
               "calendar_get_event", "calendar_check_freebusy"}
 LIVE_RULES = ("\n\nСейчас разговор голосом в реальном времени (JARVIS Live). Отвечай коротко и разговорно, по-русски, "
@@ -63,7 +67,10 @@ LIVE_RULES = ("\n\nСейчас разговор голосом в реальн�
               "видит карточками: назови 2–3 варианта (номер и суть названия) и спроси, какое открыть; «открой второе» — "
               "open_result без нового поиска. Отправленный файл пользователь получает карточкой «Скачать» на экране: так и "
               "скажи, не говори, что он уже на телефоне. После нажатия кнопки программа пришлёт итог отдельным сообщением: "
-              "скажи его своими словами. Ссылки, идентификаторы и названия полей вслух не произноси.")
+              "скажи его своими словами. Ссылки, идентификаторы и названия полей вслух не произноси. Действия в окнах "
+              "компьютера: короткое («нажми вторую кнопку», «прокрути вниз», «заполни это поле») — computer_state и "
+              "computer_*; поручение из многих шагов — start_task (разговор его не ждёт); «остановись», «стоп» — "
+              "computer_control stop. Номера элементов и окна вслух не называй.")
 # Реплика пользователя для вызова инструмента (server/LIVE.md): Gemini может прислать tool_call раньше расшифровки, и
 # она приходит частями. Вызов ждёт конца реплики (finished, тишина в расшифровке), но не дольше TRANSCRIPT_WAIT.
 TRANSCRIPT_WAIT = 1.5

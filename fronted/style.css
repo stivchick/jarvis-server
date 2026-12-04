@@ -579,3 +579,12 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 .research-box details p a{color:var(--accent)}
 #researchDlg textarea{width:100%;resize:vertical}
 #liveSettings label.inline{display:flex;gap:8px;align-items:center;margin:4px 0}
+
+/* JARVIS Control: карточка «Управление ПК» на главной (fronted/control.js) */
+.control-card{display:flex;flex-direction:column;gap:6px}
+.control-state{color:var(--online);font-size:13px}
+.control-state.stopped{color:var(--warning)}
+.control-row{display:grid;grid-template-columns:96px 1fr;gap:8px;font-size:14px}
+.control-row b{font-weight:500;overflow-wrap:anywhere}
+.control-rec{color:var(--danger);font-size:13px;margin:2px 0}
+.control-actions{display:flex;flex-wrap:wrap;gap:8px;padding-top:6px}

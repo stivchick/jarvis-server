@@ -2122,6 +2122,16 @@ public class MainActivity extends Activity {
                 });
         actions.addView(powerOn, cell(10));
         box.addView(actions, spaced(-1, 18));
+        box.addView(Ui.button(this, Icons.MONITOR, "Управление ПК", false, Palette.TEXT, Palette.LINE_STRONG,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        if (prefs.getString("url", "").isEmpty() || prefs.getString("key", "").isEmpty()) {
+                            settings();
+                        } else {
+                            startActivity(new Intent(MainActivity.this, ControlActivity.class));
+                        }
+                    }
+                }), spaced(-1, 10));
         return scrolling(box);
     }
 

@@ -14,9 +14,12 @@ from assistant.storage.scenarios import ScenarioStore, Step
 from assistant.tools import web
 from assistant.tools.apps import AppTools
 
-STEP_TOOLS = ("open_app", "focus_app", "open_url", "set_volume")
-STEP_ARGS = {"open_app": ("name",), "focus_app": ("name",), "open_url": ("url",), "set_volume": ("level", "mute")}
-MAX_STEPS = 8
+STEP_TOOLS = ("open_app", "focus_app", "open_url", "set_volume", "computer_do")
+STEP_ARGS = {"open_app": ("name",), "focus_app": ("name",), "open_url": ("url",), "set_volume": ("level", "mute"),
+             "computer_do": ("app", "name", "action", "role", "text")}
+# Шаг Computer Use (server/COMPUTER.md): элемент по роли и имени, ищется заново при каждом запуске, без координат.
+DO_ACTIONS = ("click", "double", "right", "invoke", "toggle", "expand", "collapse", "select", "focus", "type", "keys")
+MAX_STEPS = 12
 MAX_URL = 500
 NAME = re.compile(r"[^\W_][\w \-]{1,39}")
 WORD = re.compile(r"[^\W\d_]{3,}")
@@ -34,7 +37,7 @@ class ScenarioTools:
 
     def __init__(self, store: ScenarioStore, tools: dict[str, Tool], apps: AppTools) -> None:
         self._store = store
-        self._tools = {name: tools[name] for name in STEP_TOOLS}
+        self._tools = {name: tools[name] for name in STEP_TOOLS if name in tools}
         self._apps = apps
 
     # ---------- проверка ----------
@@ -57,6 +60,22 @@ class ScenarioTools:
     def _check_focus_app(self, args: Args) -> Args:
         self._tools["open_app"].check({"name": args.get("name", "")})  # та же проверка по AppCatalog
         return {"name": str(args["name"])}
+
+    def _check_computer_do(self, args: Args) -> Args:
+        if "computer_do" not in self._tools:
+            raise ToolError("Computer Use недоступен: шаг в окне программы не выполнить.")
+        app, name = str(args.get("app", "")).strip().lower(), " ".join(str(args.get("name", "")).split())
+        action, text = str(args.get("action") or "click"), str(args.get("text") or "")
+        if not re.fullmatch(r"[\w.\-]{1,60}", app) or len(name) > 120 or action not in DO_ACTIONS:
+            raise ToolError("Шаг в окне: app — процесс программы, name — имя элемента, action — " + ", ".join(DO_ACTIONS))
+        if action == "type" and not 1 <= len(text) <= 500 or action != "type" and action != "keys" and not name:
+            raise ToolError("Шаг ввода — с текстом до 500 знаков, нажатие — с именем элемента.")
+        kept: Args = {"app": app, "name": name, "action": action}
+        if args.get("role"):
+            kept["role"] = str(args["role"])[:20]
+        if text:
+            kept["text"] = text
+        return kept
 
     @staticmethod
     def _check_open_url(args: Args) -> Args:
@@ -135,6 +154,10 @@ class ScenarioTools:
             return f"переключиться на «{step['name']}»"
         if step["tool"] == "open_url":
             return f"открыть {step['url']}"
+        if step["tool"] == "computer_do":
+            what = {"type": f"ввести «{step.get('text', '')}» в", "keys": f"нажать {step.get('text', '')} в"}.get(
+                step.get("action", "click"), "нажать")
+            return f"{step['app']}: {what} «{step.get('name', '')}»".replace(" в «»", "")
         parts = [f"громкость {step['level']}%"] if "level" in step else []
         if "mute" in step:
             parts.append("выключить звук" if step["mute"] else "включить звук")

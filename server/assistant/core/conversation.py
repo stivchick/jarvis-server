@@ -62,6 +62,7 @@ class Conversation:
         self.after_confirm: Callable[[str, bool, str], Awaitable[None]] | None = None
         self._permissions = permissions
         self.tasks = tasks
+        self.computer: Any = None  # JARVIS Control (core/computer.py): «Остановись» во время действий в окнах
         self._gemini = gemini
         self._chats = chats
         self._context = context
@@ -132,6 +133,11 @@ class Conversation:
 
     async def _answer_inner(self, text: str, chat_id: str,
                             info: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
+        if self.computer is not None:  # «Остановись», пока Джарвис действует в окнах, — сразу, без Gemini
+            stopped = await asyncio.to_thread(self.computer.route, text)
+            if stopped:
+                await asyncio.to_thread(self._direct, chat_id, text, stopped)
+                return stopped, []
         if self.tasks and not info["images_in"]:  # «Задача: …», «отмени задачу», ответ на вопрос задачи — без Gemini
             routed = await self.tasks.route(text, chat_id)
             if routed:

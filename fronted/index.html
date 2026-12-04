@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#060B14">
 <title>J.a.r.v.i.s.</title>
 <script>try { if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}</script>
-<link rel="stylesheet" href="style.css?v=23">
+<link rel="stylesheet" href="style.css?v=24">
 </head>
 <body data-state="idle" data-view="home" data-orb="idle">
 <nav id="menu" aria-label="Разделы">
@@ -61,6 +61,7 @@
       <p class="muted" id="jarvis"></p>
     </div>
     <div class="quick" id="quick" aria-label="Быстрые действия"></div>
+    <div class="card control-card" id="control" hidden aria-live="polite"></div>
     <div class="card" id="metrics">
       <div class="metrics-head"><h2>Компьютер</h2><span class="muted">нагрузка сейчас</span></div>
       <div class="metric" data-icon="cpu"><span>Процессор</span><b id="cpu">—</b><progress id="cpuBar" max="100" value="0" aria-label="Процессор"></progress></div>
@@ -313,6 +314,7 @@
 <script src="vision.js?v=1"></script>
 <script src="live.js?v=4"></script>
 <script src="studio.js?v=1"></script>
-<script src="app.js?v=23"></script>
+<script src="control.js?v=1"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>

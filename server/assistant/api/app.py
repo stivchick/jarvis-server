@@ -13,8 +13,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from assistant.api import (actions, automations, browse, chat, hub, integrations, memory, profile, screen, share, shelf,
-                           speech, sync, tasks, vision, wake, live, search, studio, research)
+from assistant.api import (actions, automations, browse, chat, control, hub, integrations, memory, profile, screen,
+                           share, shelf, speech, sync, tasks, vision, wake, live, search, studio, research)
 from assistant.tools.hub import MAX_CHUNK_BYTES
 from assistant.vision.images import MAX_BYTES as IMAGE_BYTES
 from assistant.config import PROJECT_DIR
@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 
 CLIENT_FOLDERS = ("fronted", "frontend")
 POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait", "/api/wake/pause",
-                "/api/voice/pause", "/api/tasks", "/api/notifications", "/api/files/received")  # частый опрос не засоряет журнал
+                "/api/voice/pause", "/api/tasks", "/api/notifications", "/api/files/received", "/api/control",
+                "/api/control/frame")  # частый опрос не засоряет журнал
 FORM_OVERHEAD = 64 * 1024
 
 
@@ -102,7 +103,7 @@ def create_app(container: Container) -> FastAPI:
 
     # hub — раньше actions: его /api/files/desktop и др. не должны попасть в /api/files/{token}.
     for module in (hub, profile, sync, actions, screen, speech, chat, share, shelf, browse, wake, memory, tasks,
-                   automations, integrations, vision, live, search, studio, research):
+                   automations, integrations, vision, live, search, studio, research, control):
         app.include_router(module.router)
     _mount_client(app)
     return app

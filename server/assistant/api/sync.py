@@ -90,6 +90,8 @@ def state(request: Request, services: Services, chat: str = ""):
         # JARVIS Research & Studio (server/STUDIO.md, server/RESEARCH.md): что доступно; списки — /api/studio.
         "studio": {"enabled": services.studio is not None and services.permissions.allowed("files"),
                    "research": services.tasks.enabled},
+        # JARVIS Control (server/COMPUTER.md): что Джарвис делает в окнах, остановка и перехват; кадры — /api/control.
+        "computer": services.computer.view() if services.computer else None,
     }
 
 

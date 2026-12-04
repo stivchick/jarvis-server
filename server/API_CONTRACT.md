@@ -550,3 +550,24 @@ INTELLIGENCE.md). У прежнего сервера полей нет.
 - `GET /api/autonomy` → `{"level", "levels": {ключ: подпись}}`; `PUT /api/autonomy` с `{"level": "cautious"|"personal"|
   "extended"}` → то же; неизвестный уровень — 400. В `/api/state` — `autonomy` и `autonomy_levels` (прежний сервер их
   не присылает). `PUT /api/permissions` уровень не меняет.
+
+## JARVIS Control: `/api/control` (server/COMPUTER.md)
+Нужно управление ПК (`config.json`), иначе 400. Права `computer` и `remote_control` (по умолчанию выключены) меняются
+только на самом ПК, как `screen` и `mic`.
+- `GET /api/control` → `{"active", "halted", "manual", "goal", "app", "last", "observed", "step", "actions", "updated",
+  "task": null | {"id", "title", "status", "status_title", "done", "current", "steps", "actions"},
+  "recording": null | {"name", "steps"}, "enabled", "remote", "screen", "monitors": [{"id", "width", "height",
+  "primary"}]}` (`monitors` — только при праве `screen`). То же без `screen`/`monitors` — поле `computer` в
+  `/api/state` (прежний сервер его не присылает).
+- `GET /api/control/frame?monitor=1&width=1280&quality=60` → `image/jpeg` (ширина 320–1920, качество 30–85, курсор
+  обведён кольцом), заголовки `ETag`, `X-Monitor-Width`, `X-Monitor-Height`, `Cache-Control: no-store`. С
+  `If-None-Match` прежнего `ETag` и тем же кадром — 304 без тела. Право `screen`; кадр не сохраняется и в Gemini не идёт.
+- `POST /api/control/input`, JSON `{"monitor", "action": "click"|"double"|"right"|"move"|"scroll"|"drag"|"key"|"text",
+  "x", "y", "x2", "y2", "amount", "horizontal", "keys", "text"}` → `{"ok": true}`. `x, y` (и `x2, y2` для `drag`) —
+  доли монитора 0..1; `amount` — щелчки колеса (−20..20, > 0 — вниз); `keys` — из списка `REMOTE_KEYS`
+  (`api/control.py`); `text` — до 500 знаков, переводы строк — Enter. Права `screen` и `remote_control`; только в
+  режиме перехвата, иначе 409.
+- `POST /api/control/{pause|resume|stop|takeover|release}` → то же, что `GET /api/control` (без `monitors`).
+  `takeover` (нужно `remote_control`) — ручное управление: Джарвис и его задача на паузе; `release` — вернуть.
+  `stop` отменяет задачу, `pause`/`resume` — останавливают и продолжают Джарвиса и задачу.
+- В `/api/permissions` — ключи `computer` и `remote_control`: включаются только с самого ПК (иначе 400), выключаются откуда угодно.

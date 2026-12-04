@@ -148,6 +148,9 @@ public class ScreenTest {
             reply = full();
         } else if (path.startsWith("/api/automations")) {
             reply = "{\"run\":{\"status\":\"running\",\"reason\":\"\"},\"automation\":{}}";
+        } else if (path.startsWith("/api/control")) { // как сервер: перехват помнится до «Вернуть»
+            controlManual = path.endsWith("/takeover") || (controlManual && !path.endsWith("/release"));
+            reply = CONTROL.replace("\"manual\":false", "\"manual\":" + controlManual);
         } else if (path.startsWith("/api/integrations")) {
             reply = INTEGRATIONS;
         } else if (path.startsWith("/api/notifications?")) {
@@ -1075,6 +1078,39 @@ public class ScreenTest {
             + "{\"name\":\"wipe\",\"about\":\"Только чтение!\",\"enabled\":false,\"changed\":true}]},"
             + "{\"id\":\"shell\",\"title\":\"Запрещённый\",\"transport\":\"stdio\",\"enabled\":false,"
             + "\"problem\":\"«cmd.exe» не запускается как MCP-сервер\",\"tools\":[]}]}]}";
+
+    private boolean controlManual;
+    private static final String CONTROL = "{\"active\":true,\"halted\":false,\"manual\":false,"
+            + "\"goal\":\"включи тёмную тему\",\"app\":\"Параметры\",\"last\":\"нажал «Персонализация»\","
+            + "\"observed\":\"окно «Параметры»\",\"task\":null,\"recording\":null,\"screen\":false,"
+            + "\"remote\":true}";
+
+    @Test
+    public void controlScreenWatchesAndTakesOverOnlyByButton() throws Exception {
+        ActivityController<ControlActivity> screen = Robolectric.buildActivity(ControlActivity.class).setup();
+        settle();
+        Activity activity = screen.get();
+        assertTrue(count("GET /api/control") >= 1);
+        assertTrue(in(activity, "Jarvis · действует"));
+        assertTrue(in(activity, "Цель: включи тёмную тему"));
+        assertTrue("без права screen кадры не просим", count("GET /api/control/frame") == 0);
+        assertTrue(in(activity, "Управлять"));
+        shot(activity, "control");
+        View takeover = null;
+        for (View view : all(activity.getWindow().getDecorView())) {
+            if (view instanceof TextView && "Перехватить".contentEquals(((TextView) view).getText())) {
+                takeover = view;
+            }
+        }
+        assertNotNull(takeover);
+        takeover.performClick();
+        settle();
+        assertEquals(1, count("POST /api/control/takeover"));
+        assertTrue("после перехвата — режим управления", in(activity, "Только смотреть"));
+        assertTrue(in(activity, "Вернуть Jarvis"));
+        assertEquals("сам экран нажатий не шлёт", 0, count("POST /api/control/input"));
+        screen.pause().stop().destroy();
+    }
 
     @Test
     public void integrationsScreenTogglesOnlyCapabilities() throws Exception {

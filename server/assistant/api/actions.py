@@ -15,7 +15,7 @@ from assistant.services import power
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-LOCAL_ONLY = ("screen", "mic", "vision_screen", "live_screen")  # включаются только с самого компьютера
+LOCAL_ONLY = ("screen", "mic", "vision_screen", "live_screen", "computer", "remote_control")  # включаются только с ПК
 
 
 class Confirmation(BaseModel):
@@ -36,6 +36,8 @@ class PermissionChange(BaseModel):
     live_audio: bool | None = None
     live_camera: bool | None = None
     live_screen: bool | None = None
+    computer: bool | None = None
+    remote_control: bool | None = None
 
 
 class PowerAction(BaseModel):
@@ -68,7 +70,8 @@ def set_permissions(change: PermissionChange, request: Request, services: Servic
     # Показ экрана и микрофон ПК включает только тот, кто сидит за компьютером: ключа доступа для этого мало.
     # Выключить их можно откуда угодно.
     if any(wanted.get(name) for name in LOCAL_ONLY) and not is_local(request):
-        raise ApiError(400, "Показ экрана, микрофон ПК и анализ экрана включаются только в окне на самом компьютере.")
+        raise ApiError(400, "Показ экрана, микрофон ПК, анализ экрана, Computer Use и управление с телефона включаются "
+                            "только в окне на самом компьютере.")
     values = services.permissions.update(wanted)
     log.info("Права изменены: %s", values)
     return values

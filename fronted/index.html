@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#060B14">
 <title>J.a.r.v.i.s.</title>
 <script>try { if (localStorage.getItem('theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}</script>
-<link rel="stylesheet" href="style.css?v=22">
+<link rel="stylesheet" href="style.css?v=23">
 </head>
 <body data-state="idle" data-view="home" data-orb="idle">
 <nav id="menu" aria-label="Разделы">
@@ -19,6 +19,7 @@
   <button type="button" class="rail-only" data-view="tasks" data-tab="inbox" data-icon="bell" title="Уведомления"><span>Уведомления</span><i class="count" id="railCount"></i></button>
   <button type="button" data-view="memory" data-icon="bookmark" title="Память"><span>Память</span></button>
   <button type="button" data-view="files" data-icon="folder" title="Файлы"><span>Файлы</span></button>
+  <button type="button" class="rail-only" data-view="studio" data-icon="file" title="Материалы: документы, презентации, таблицы, исследования"><span>Материалы</span></button>
   <button type="button" class="rail-only" data-view="integrations" data-icon="plug" title="Интеграции"><span>Интеграции</span></button>
   <div class="rail-foot rail-only">
     <button type="button" id="railSettings" data-icon="gear" title="Настройки"><span>Настройки</span></button>
@@ -95,8 +96,21 @@
     <div class="card" id="picked" hidden></div>
   </section>
 
+  <section class="view" data-view="studio">
+    <div class="bar" id="studioTabs" role="group" aria-label="Что показать">
+      <button type="button" class="chip" data-kind="" aria-pressed="true">Все</button>
+      <button type="button" class="chip" data-kind="document" aria-pressed="false">Документы</button>
+      <button type="button" class="chip" data-kind="presentation" aria-pressed="false">Презентации</button>
+      <button type="button" class="chip" data-kind="spreadsheet" aria-pressed="false">Таблицы</button>
+      <button type="button" class="chip" data-kind="pdf" aria-pressed="false">PDF</button>
+      <button type="button" class="chip" data-kind="text" aria-pressed="false">Отчёты</button>
+      <button type="button" class="btn primary" id="studioResearch" data-icon="search">Глубокое исследование</button>
+    </div>
+    <div class="list" id="studioList"></div>
+  </section>
+
   <section class="view" data-view="chat">
-    <div class="bar"><button class="chip" type="button" id="clock" data-icon="plus" title="Новый чат и прежние чаты" aria-label="Новый чат и прежние чаты"></button><span id="chatTitle">Новый чат</span><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
+    <div class="bar"><button class="chip" type="button" id="clock" data-icon="plus" title="Новый чат и прежние чаты" aria-label="Новый чат и прежние чаты"></button><span id="chatTitle">Новый чат</span><button class="chip" type="button" id="researchBtn" data-icon="search" title="Глубокое исследование: источники, анализ, отчёт">Исследование</button><button class="chip" type="button" id="ttsBtn" aria-pressed="true">Озвучка</button></div>
     <main id="feed" aria-live="polite"></main>
     <footer>
       <div class="composer">
@@ -223,6 +237,35 @@
     <div class="row"><span id="imageCaption"></span><button type="button" class="btn danger" id="imageDelete">Удалить</button><button type="button" class="btn" id="imageClose">Закрыть</button></div>
   </div>
 </dialog>
+<dialog id="researchDlg" aria-labelledby="researchTitle">
+  <form id="researchForm" method="dialog">
+    <h2 id="researchTitle">Глубокое исследование</h2>
+    <label for="researchTopic">Тема или вопрос</label>
+    <textarea id="researchTopic" rows="3" maxlength="500" placeholder="Например: как сон влияет на память у студентов"></textarea>
+    <label for="researchDepth">Глубина</label>
+    <select id="researchDepth">
+      <option value="quick">Быстрое: до 8 источников</option>
+      <option value="detailed" selected>Подробное: до 25 источников</option>
+      <option value="deep">Глубокое: до 50 источников</option>
+    </select>
+    <label for="researchOutput">Что сделать по итогам</label>
+    <select id="researchOutput">
+      <option value="">Только отчёт в чате</option><option value="docx">Документ Word</option>
+      <option value="pdf">PDF</option><option value="pptx">Презентацию</option><option value="xlsx">Таблицу Excel</option>
+    </select>
+    <label for="researchStyle">Оформление файла</label>
+    <select id="researchStyle">
+      <option value="">По умолчанию</option><option value="light">Светлый минимализм</option>
+      <option value="dark">Тёмный минимализм</option><option value="academic">Академический</option>
+      <option value="business">Деловой</option><option value="tech">Технологичный</option><option value="jarvis">JARVIS Dark</option>
+    </select>
+    <p class="hint">Исследование идёт в фоне: ход и кнопка «Отменить» — в карточке в чате. Источники только настоящие; что не удалось прочитать, так и будет помечено.</p>
+    <div class="row">
+      <button type="button" class="btn" id="researchCancel">Отмена</button>
+      <button type="submit" class="btn primary" id="researchGo">Начать</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="autoDlg"><form id="autoForm" method="dialog"></form></dialog>
 <dialog id="dlg">
   <form id="form">
@@ -237,6 +280,8 @@
     <label class="inline"><input type="checkbox" id="lightTheme"> Светлая тема (только в этом браузере)</label>
     <h2>Разговор</h2>
     <label class="inline"><input type="checkbox" id="barge"> Прерывание: замолкать, если заговорили во время ответа</label>
+    <h2>JARVIS Live</h2>
+    <div id="liveSettings"></div>
     <h2>Самостоятельность</h2>
     <div id="autonomy"></div>
     <p class="hint">Удаление, перезапись, отправка писем и ввод текста всегда требуют кнопку.</p>
@@ -263,10 +308,11 @@
 <script src="profile.js?v=1"></script>
 <script src="memory.js?v=20"></script>
 <script src="integrations.js?v=21"></script>
-<script src="jobs.js?v=20"></script>
+<script src="jobs.js?v=21"></script>
 <script src="auto.js?v=20"></script>
 <script src="vision.js?v=1"></script>
-<script src="live.js?v=3"></script>
-<script src="app.js?v=22"></script>
+<script src="live.js?v=4"></script>
+<script src="studio.js?v=1"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>

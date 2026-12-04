@@ -537,7 +537,9 @@ def profile_tools(profile: Any) -> list[Tool]:
              "(«открывай сайты в Chrome», «ищи на YouTube на русском», «отвечай короче», «файлы с телефона "
              "сохраняй в папку X»). key: browser — программа-браузер, search_language и youtube_language — ru/en/any, "
              "music_service, video_service, receive_folder — desktop или путь разрешённой папки, send_device — phone, "
-             "document_format — txt/md/docx/csv, answer_style и voice_brevity — short/normal/detailed, voice_mode — "
+             "document_format — txt/md/docx/pdf/csv/xlsx/pptx, studio_folder — куда сохранять созданные материалы "
+             "(desktop или путь разрешённой папки), presentation_style — light/dark/academic/business/tech/jarvis, "
+             "document_language — ru/en, answer_style и voice_brevity — short/normal/detailed, voice_mode — "
              "standard/live, language — ru/en. Пустой value — сбросить. Разовую поправку не сохраняй",
              profile.set_preference, {"key": choice(*PREFS), "value": TEXT}, ("key",), verbs=command.TEACH,
              needs_order=True, title="Запомнить настройку",
@@ -582,3 +584,205 @@ def hub_tools(hub: Any) -> list[Tool]:
              permission="files", private=True, safe=True, keep_result=True,
              journal_counts=lambda found: {"найдено": len(found.get("files", []))}),
     ]
+
+
+# ---------- JARVIS Studio и Research (server/STUDIO.md, server/RESEARCH.md) ----------
+
+_TEXTS = {"type": "array", "items": TEXT}
+_ROWS = {"type": "array", "items": {"type": "array", "items": TEXT}}
+_TABLE = {"type": "object", "properties": {"columns": _TEXTS, "rows": _ROWS, "caption": TEXT}}
+_SERIES = {"type": "object", "properties": {"name": TEXT, "values": {"type": "array", "items": NUMBER}}}
+_CHART = {"type": "object", "description": "только настоящие данные пользователя или источников, не выдуманные",
+          "properties": {"type": choice("bar", "column", "line", "pie", "scatter", "area"), "title": TEXT,
+                         "categories": _TEXTS, "series": {"type": "array", "items": _SERIES}, "x_title": TEXT,
+                         "y_title": TEXT, "unit": TEXT, "source": TEXT}}
+_STEP = {"type": "object", "properties": {"title": TEXT, "text": TEXT, "date": TEXT}}
+_DIAGRAM = {"type": "object", "properties": {"kind": choice("flow", "timeline", "cycle"), "title": TEXT,
+                                             "items": {"type": "array", "items": _STEP}}}
+_IMAGE = {"type": "object", "description": "image — номер изображения из чата (Vision) или path — файл пользователя",
+          "properties": {"image": TEXT, "path": TEXT, "caption": TEXT, "source": TEXT}}
+_BLOCK = {"type": "object", "properties": {
+    "type": choice("heading", "paragraph", "bullets", "numbered", "table", "chart", "diagram", "image", "quote", "note",
+                   "page_break"),
+    "text": TEXT, "level": ID, "title": TEXT, "author": TEXT, "items": _TEXTS, "columns": _TEXTS, "rows": _ROWS,
+    "caption": TEXT, "chart": _CHART, "diagram": _DIAGRAM, "image": _IMAGE}}
+_SIDE = {"type": "object", "properties": {"title": TEXT, "bullets": _TEXTS, "text": TEXT}}
+_SLIDE = {"type": "object", "properties": {
+    "layout": choice("title", "section", "bullets", "two_column", "cards", "timeline", "table", "chart", "diagram",
+                     "image", "quote", "summary", "sources", "closing"),
+    "title": TEXT, "subtitle": TEXT, "text": TEXT, "bullets": _TEXTS, "notes": TEXT, "left": _SIDE, "right": _SIDE,
+    "items": {"type": "array", "items": {"type": "object", "properties": {"title": TEXT, "text": TEXT,
+                                                                         "value": TEXT}}},
+    "events": {"type": "array", "items": _STEP}, "table": _TABLE, "chart": _CHART, "diagram": _DIAGRAM,
+    "image": _IMAGE, "quote": TEXT, "author": TEXT}}
+_COLUMN = {"type": "object", "properties": {"title": TEXT, "type": choice("text", "number", "integer", "money",
+                                                                          "percent", "date"),
+                                            "width": ID, "currency": TEXT, "formula": TEXT}}
+_SHEET = {"type": "object", "properties": {
+    "name": TEXT, "title": TEXT, "columns": {"type": "array", "items": _COLUMN}, "rows": _ROWS, "freeze": FLAG,
+    "filter": FLAG, "notes": TEXT,
+    "totals": {"type": "object", "properties": {"label": TEXT, "func": choice("SUM", "AVERAGE", "MIN", "MAX", "COUNT"),
+                                                "columns": _TEXTS}},
+    "conditional": {"type": "array", "items": {"type": "object", "properties": {
+        "column": TEXT, "rule": choice("negative_red", "positive_green", "color_scale", "data_bar", "over_value",
+                                       "under_value"), "value": NUMBER}}},
+    "chart": {"type": "object", "properties": {"type": choice("bar", "column", "line", "pie", "scatter", "area"),
+                                               "title": TEXT, "categories_column": TEXT, "value_columns": _TEXTS,
+                                               "x_title": TEXT, "y_title": TEXT}}}}
+_REFERENCE = {"type": "object", "properties": {"title": TEXT, "url": TEXT, "author": TEXT, "publisher": TEXT,
+                                               "date": TEXT, "note": TEXT}}
+_STUDIO_SPEC = {
+    "format": choice("docx", "pdf", "pptx", "xlsx", "csv", "txt", "md"),
+    "template": choice("essay", "notes", "report", "business", "presentation", "budget", "comparison", "schedule",
+                       "project_plan"),
+    "title": TEXT, "subtitle": TEXT, "author": TEXT, "date": TEXT, "language": choice("ru", "en"), "audience": TEXT,
+    "style": choice("light", "dark", "academic", "business", "tech", "jarvis"),
+    "page": {"type": "object", "properties": {"size": choice("A4", "A5", "A3", "Letter", "Legal"),
+                                              "orientation": choice("portrait", "landscape"), "margins_mm": ID}},
+    "title_page": FLAG, "toc": FLAG, "header": TEXT, "footer": TEXT, "page_numbers": FLAG,
+    "blocks": {"type": "array", "items": _BLOCK}, "slides": {"type": "array", "items": _SLIDE},
+    "sheets": {"type": "array", "items": _SHEET}, "references": {"type": "array", "items": _REFERENCE},
+    "research": TEXT, "send": FLAG}
+_MATERIAL = {"material": ID}
+
+
+def _studio_count(found: Any) -> dict[str, int]:
+    return {"материалов": len(found.get("materials", []))} if isinstance(found, dict) else {}
+
+
+def studio_tools(studio: Any) -> list[Tool]:
+    """JARVIS Studio: настоящие файлы из структуры, без выполнения кода модели. Создание — обычное обратимое действие
+    (новый файл под свободным именем, существующее не затирается): по прямой просьбе без кнопки (everyday)."""
+    return [
+        Tool("create_material", "Создать файл: документ Word (docx), PDF, презентацию (pptx), таблицу Excel (xlsx), "
+             "CSV, txt или md — когда пользователь просит сделать, подготовить, оформить. Передавай структуру, а не "
+             "код: документ — blocks (heading, paragraph, bullets, numbered, table, chart, diagram, image, quote, "
+             "note); презентация — slides с разными layout (title, section, bullets, two_column, cards, timeline, "
+             "table, chart, diagram, image, quote, summary, sources, closing) и notes — текстом для выступающего, "
+             "в слайде 3–6 коротких пунктов; таблица — sheets (columns с type: money, percent, date…, rows, формулы "
+             "=SUM(B2:B9) или {row} для строки, totals, conditional, chart). template — готовая структура (essay — "
+             "реферат, notes — конспект, report, business, presentation, budget, comparison, schedule, "
+             "project_plan). style — оформление. Графики и цифры — только из данных пользователя или источников, не "
+             "выдумывай. research — номер исследования, если материал по нему (список литературы подставится сам). "
+             "send=true — если просят сразу отправить на телефон. Путь файла тебе не нужен: ссылайся на номер "
+             "материала", studio.create_tool, _STUDIO_SPEC, ("format", "title"), permission="files", everyday=True,
+             verbs=command.CREATE, title="Создать файл", resource=FILES, render=_render_material,
+             describe=lambda args: f"Создать {args.get('format', '')}: «{args.get('title', '')}»",
+             journal=("format", "template", "style")),
+        Tool("update_material", "Изменить созданный материал по номеру: новая версия рядом, прежняя сохраняется. "
+             "Сначала get_material, затем пришли полную новую структуру с правками и note — что изменено",
+             studio.update_tool, {**_STUDIO_SPEC, **_MATERIAL, "note": TEXT}, ("material",), permission="files",
+             everyday=True, verbs=command.CREATE, title="Изменить материал", resource=FILES, render=_render_material,
+             journal=("material", "note")),
+        Tool("get_material", "Текущая структура материала Studio по номеру (для правки) и его версии",
+             studio.get_tool, {**_MATERIAL, "version": ID}, ("material",), permission="files", private=True,
+             safe=True, journal=("material", "version")),
+        Tool("list_materials", "Созданные материалы Studio (последние первыми): номер, название, формат, версия",
+             studio.list_tool, {"kind": choice("document", "presentation", "spreadsheet", "pdf", "text", "image"),
+                                "limit": ID}, permission="files", private=True, safe=True, journal=("kind",),
+             journal_counts=_studio_count),
+        Tool("export_material", "Тот же материал в другом формате: docx, pdf, pptx или md (отчёт — в презентацию, "
+             "документ — в PDF). send=true — сразу отправить на телефон", studio.export,
+             {**_MATERIAL, "fmt": choice("docx", "pdf", "pptx", "md", "txt"), "send": FLAG}, ("material", "fmt"),
+             permission="files", everyday=True, verbs=command.CREATE, title="Экспортировать материал",
+             resource=FILES, render=_render_material, journal=("material", "fmt")),
+        Tool("send_material", "Отправить материал Studio на телефон пользователя (карточка «Скачать»)",
+             studio.send_tool, _MATERIAL, ("material",), permission="files", everyday=True, verbs=command.SEND,
+             title="Отправить материал", gives_file=True, render=lambda file: f"Файл готов: {file['name']}",
+             journal=("material",)),
+        Tool("open_material", "Открыть материал Studio на этом ПК программой по умолчанию", studio.open_tool,
+             _MATERIAL, ("material",), permission="files", also_needs="apps", everyday=True, verbs=command.OPEN,
+             title="Открыть материал", resource=DESKTOP, journal=("material",)),
+        Tool("make_chart", "Отдельная картинка PNG или SVG: график (chart с categories и series — только настоящие "
+             "данные) или схема (items: шаги процесса, этапы, хронология)", studio.chart_tool,
+             {"chart": {"type": "object", "properties": {**_CHART["properties"], **_DIAGRAM["properties"]}},
+              "format": choice("png", "svg"), "title": TEXT, "style": choice("light", "dark", "academic", "business",
+                                                                             "tech", "jarvis"), "send": FLAG},
+             ("chart",), permission="files", everyday=True, verbs=command.CREATE, title="Построить график",
+             resource=FILES, render=_render_material, journal=("format",)),
+        Tool("edit_docx", "Изменить документ Word пользователя (путь из find_files): replacements — замены "
+             "{find, replace}, append — блоки в конец. Результат — копия «(изменено)», оригинал не меняется",
+             studio.edit_docx, {"path": TEXT, "replacements": {"type": "array", "items": {
+                 "type": "object", "properties": {"find": TEXT, "replace": TEXT}}},
+                 "append": {"type": "array", "items": _BLOCK}, "style": TEXT}, ("path",), permission="files",
+             everyday=True, verbs=command.CREATE, title="Изменить документ (копия)", resource=FILES,
+             render=_render_material, journal=("path",)),
+        Tool("pdf_tools", "Работа с PDF пользователя (пути из find_files): merge — объединить, extract — выбрать "
+             "страницы (pages «1-3,5»), reorder — новый порядок (pages «3,1,2»), split — по every страниц, text — "
+             "извлечь текст, append — дописать в конец материал Studio в PDF (material). Исходные файлы не меняются",
+             studio.pdf_tool, {"action": choice("merge", "extract", "reorder", "split", "text", "append"),
+                               "paths": _TEXTS, "pages": TEXT, "every": ID, "material": ID}, ("action", "paths"),
+             permission="files", everyday=True, verbs=(*command.CREATE, *command.RETELL, "прочит", "текст"),
+             title="Работа с PDF", resource=FILES, render=_render_material,
+             journal=("action", "pages")),
+    ]
+
+
+def _render_material(result: Any) -> str:
+    if not isinstance(result, dict):
+        return str(result)
+    if "materials" in result:
+        return f"Готово файлов: {result.get('files', len(result['materials']))}"
+    if "title" in result:
+        return f"Готово: «{result['title']}» ({result.get('format', '')}, {result.get('size', '')})"
+    return "Готово."
+
+
+def research_tools(research: Any, studio: Any | None) -> list[Tool]:
+    """Инструменты исследования (core/research.py) — только внутри задачи-исследования (mode="research"). Источники
+    записывает код; модель лишь выбирает, что искать и читать, и пишет заметки по прочитанному."""
+    tools = [
+        Tool("research_search", "Найти источники по теме: source web — интернет, news — новости, scholar — научные "
+             "работы (OpenAlex), crossref — статьи с DOI, arxiv — препринты, pubmed — медицина, youtube — видео. "
+             "Найденное получает номер источника; пока он не прочитан — это только сниппет",
+             research.search, {"query": TEXT, "source": choice("web", "news", "scholar", "crossref", "arxiv",
+                                                               "pubmed", "youtube"), "period": choice("d", "w", "m",
+                                                                                                       "y")},
+             ("query",), untrusted=True, safe=True, mode="research", outbound=lambda args: [args.get("query", "")],
+             journal=("source",)),
+        Tool("research_read", "Прочитать источник по номеру (страницу, аннотацию или субтитры). Возвращает отрывок; "
+             "затем запиши факты research_note", research.read, {"source": ID}, ("source",), permission="browser",
+             untrusted=True, safe=True, mode="research", journal=("source",)),
+        Tool("research_note", "Записать проверяемые факты из прочитанного источника своими словами (3–8 коротких), "
+             "question — к какому вопросу плана, evidence — сила данных. Только то, что есть в источнике",
+             research.note, {"source": ID, "facts": _TEXTS, "question": TEXT,
+                             "evidence": choice("strong", "moderate", "weak", "opinion", "unknown")},
+             ("source", "facts"), safe=True, mode="research", journal=("source", "evidence")),
+    ]
+    if research._read_text is not None:
+        tools.append(Tool("research_local", "Добавить в исследование файл пользователя (путь из find_files или "
+                          "received_files): PDF, Word, текст, таблица", research.local, {"path": TEXT}, ("path",),
+                          permission="files", untrusted=True, private=True, safe=True, mode="research",
+                          journal=("path",)))
+    if studio is not None:
+        def report(**args: Any) -> Any:
+            return research.report(**args, studio=studio)
+
+        tools.append(Tool("research_report", "Итоговый отчёт исследования: summary — краткое резюме, goal, findings "
+                          "— главные выводы, sections — {heading, text, bullets, table} с анализом, сравнением и "
+                          "противоречиями, tables, limitations — чего не удалось выяснить, recommendations. После "
+                          "каждого утверждения — номер источника в квадратных скобках [3]; только изученные "
+                          "источники. Отчёт сохраняется как материал Studio", report,
+                          {"title": TEXT, "summary": TEXT, "goal": TEXT, "findings": _TEXTS,
+                           "sections": {"type": "array", "items": {"type": "object", "properties": {
+                               "heading": TEXT, "text": TEXT, "bullets": _TEXTS, "table": _TABLE}}},
+                           "tables": {"type": "array", "items": _TABLE}, "limitations": _TEXTS,
+                           "recommendations": _TEXTS}, ("title", "summary", "findings", "sections"),
+                          permission="files", everyday=True, verbs=(*command.RESEARCH, *command.CREATE),
+                          mode="research", title="Сохранить отчёт", resource=FILES, render=_render_material,
+                          journal=()))
+    return tools
+
+
+def research_start_tool(tasks: Any) -> Tool:
+    """start_research — как start_task: модель предлагает по явной просьбе, задачу заводит сервер."""
+    return Tool("start_research", "Начать глубокое исследование — только если пользователь прямо просит "
+                "исследовать, изучить по источникам, сделать обзор литературы, «глубокое исследование». Обычные "
+                "вопросы — web_search или ответ сразу. Вызывай первым и единственным действием. topic — тема словами "
+                "пользователя; depth — quick (5–8 источников), detailed (15–25), deep (30–50); output — если просит "
+                "по итогам файл: pptx, docx, pdf, xlsx; style — оформление", tasks.research_tool,
+                {"topic": TEXT, "depth": choice("quick", "detailed", "deep"),
+                 "output": choice("pptx", "docx", "pdf", "xlsx", "md"),
+                 "style": choice("light", "dark", "academic", "business", "tech", "jarvis")}, ("topic",),
+                safe=True, mode="chat", starts_task=True, title="Начать исследование",
+                describe=lambda args: f"Начать исследование: «{args.get('topic', '')}»", render=tasks.render_research)

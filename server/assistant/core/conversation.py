@@ -100,6 +100,8 @@ class Conversation:
             result["search"] = info["search"]
         if info.get("files"):  # карточки файлов на телефон (server/FILES.md), как после кнопки
             result["files"] = info["files"]
+        if info.get("studio"):  # карточки созданных материалов (server/STUDIO.md)
+            result["studio"] = info["studio"]
         if info.get("open_on_phone"):  # «открой на телефоне»: клиент телефона открывает адрес сам
             result["open_on_phone"] = info["open_on_phone"]
         if info.get("task") and self.tasks:  # необязательные поля: старые клиенты их не читают
@@ -261,6 +263,8 @@ class Conversation:
             extra["search"] = info["search"]
         if info.get("files"):  # карточка файла: в истории, пока ссылка действует (api/sync.py)
             extra["files"] = info["files"]
+        if info.get("studio"):  # карточка материала Studio: в истории чата (кнопки открывают его по номеру)
+            extra["studio"] = info["studio"]
         said = self._chats.add(chat_id, "user", text, {"images": [_brief(i) for i in attached]} if attached else None)
         self._chats.add(chat_id, "assistant", reply, extra)
         for note in shown:  # обычный note: в контекст модели его текст не попадает никогда
@@ -300,13 +304,15 @@ class Conversation:
             extra: dict[str, Any] = {"files": files} if files else {}
             if outcome.get("search"):
                 extra["search"] = outcome["search"]
+            if outcome.get("studio"):
+                extra["studio"] = outcome["studio"]
             if actions:
                 extra["actions"] = actions
             if outcome.get("task"):
                 extra["task"] = outcome["task"]
             await asyncio.to_thread(self._chats.add, chat, "note", reply, extra)
         result: dict[str, Any] = {"reply_text": reply, "files": files}
-        for field in ("search", "open_on_phone"):  # карточки и «открой на телефоне» — как в обычном ответе
+        for field in ("search", "open_on_phone", "studio"):  # карточки и «открой на телефоне» — как в ответе
             if outcome.get(field):
                 result[field] = outcome[field]
         if self.after_confirm is not None:  # кнопку показал разговор Live: он продолжается с итогом

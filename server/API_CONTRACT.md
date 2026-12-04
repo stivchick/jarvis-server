@@ -53,6 +53,8 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
   `kind`, `source: "pc"`, `transfer` (номер в истории передач); то же сохраняется в `messages[].files`;
   у кнопки задачи ещё `task_id` — задача после решения продолжается сама.
 - `GET /api/files/{id}` → файл. Ссылка одноразовая, действует 10 минут.
+- Новое поле `studio: [card]` (у `/api/chat`, `/api/voice`, `/api/confirm` и в `messages[].studio`) — карточки
+  созданных материалов (см. «JARVIS Studio» ниже). Старые клиенты поле не читают.
 
 ## JARVIS File Hub: `/api/files/…` (server/FILES.md)
 Нужны управление ПК и разрешение `files`; ошибки — 400 с `detail`, у прежнего сервера адресов нет (404).
@@ -479,8 +481,16 @@ INTELLIGENCE.md). У прежнего сервера полей нет.
   {"input_rate": 16000, "output_rate": 24000, "format": "pcm16le-mono"}, "permissions": {"live_audio",
   "live_camera", "live_screen"}, "monitors"}` (`monitors` — число мониторов, только окну на самом ПК, иначе 0).
 - `GET /api/live/settings` → `{"enabled", "model", "voice", "max_session_minutes", "max_daily_minutes",
-  "idle_timeout_seconds"}`; `PATCH` — `{"model"?, "voice"?, "max_session_minutes"?, "max_daily_minutes"?}` (минуты не
-  выше `.env`; неверное имя — 400).
+  "spend_cap_minutes", "effective_daily_minutes", "idle_timeout_seconds", "choices", "cost_note"}`; `PATCH` —
+  `{"model"?, "voice"?, "max_session_minutes"?, "max_daily_minutes"?, "idle_timeout_seconds"?}`. Значения — только из
+  `choices`: в день 30, 60, 120 (по умолчанию), 240, 480, 0 — без внутреннего ограничения; сессия 10, 30 (по
+  умолчанию), 60, 0 — длинная, с переподключением после GoAway; тишина 60, 180, 300, 600 с. Иное — 400.
+  `spend_cap_minutes` — предел администратора (`LIVE_SPEND_CAP_MINUTES` в `.env`, 0 — нет), действует отдельно от
+  выбора пользователя: `effective_daily_minutes` — меньший из двух ненулевых. `cost_note` — предупреждение о расходе.
+  В `/api/live/status` в `limits` новые `spend_cap_minutes`, `effective_daily_minutes`; новые `used_today_minutes`,
+  `cost_note`; `daily_left_seconds` = `null`, если предела нет. Событие `usage`: `session_left`/`daily_left` = `null`
+  без предела, новое `used_today`. Событие `error` — с `"fallback": "standard"`. Новое событие
+  `{"type":"studio","studio":[card],"chat_id"}` — созданный материал.
 - `GET /api/live/usage` → `{"today": {"sessions", "connect_seconds", "audio_in_ms", "audio_out_ms", "frames",
   "prompt_tokens", "response_tokens", "total_tokens", "errors", "tool_calls", "resumes"}, "days": [...], "daily_left_seconds",
   "note"}`.
@@ -492,6 +502,38 @@ INTELLIGENCE.md). У прежнего сервера полей нет.
 - `/api/vision/settings`: `settings.encrypted` — шифрует ли DPAPI; новое `settings.in_memory` — DPAPI нет, изображения
   только в памяти процесса. В `usage.days` новое поле `images_sent` — фактические передачи изображений в Gemini
   (включая повторы в цикле агента).
+
+## JARVIS Studio: `/api/studio` (server/STUDIO.md)
+
+Только с управлением ПК и правом «Файлы» (иначе 400). Путь на диске не отдаётся.
+
+- Карточка `card`: `{"id", "title", "name", "format", "kind", "type", "size", "size_text", "count", "count_text",
+  "version", "created", "updated", "exists", "research", "checked", "problems", "exports"}`.
+- `GET /api/studio?kind=&limit=` → `{"materials": [card], "research": [task view], "folder"}` (`kind`: document,
+  presentation, spreadsheet, pdf, text, image; `research` — идущие исследования; `folder` — имя папки Studio).
+- `GET /api/studio/templates` → `{"templates": [{"id","title","format","style","hint"}], "styles": [{"id","title","dark"}]}`.
+- `GET /api/studio/settings` → `{"folder", "style", "language"}`; `PUT` — `{"folder"?, "style"?, "language"?}`
+  (`folder` — `desktop`, `default` или путь разрешённой папки, только окно на самом ПК).
+- `GET /api/studio/{id}` → карточка и `versions: [{"version","note","size","created","name","exists"}]`, `preview`.
+- `POST /api/studio/{id}/link?version=` → `{"id","name","size",…}` — одноразовая ссылка, как у `/api/files/{id}`.
+- `POST /api/studio/{id}/export` `{"format": "docx|pdf|pptx|md|txt"}` → `{"material": card}` — новый материал.
+- `POST /api/studio/{id}/shelf` — во вкладку «Файлы». `POST /api/studio/{id}/open|reveal` — только окно на ПК и право
+  «Программы». `GET /api/studio/{id}/preview` — только PNG/SVG, иначе 400. `DELETE /api/studio/{id}` — убрать из
+  списка (файл на диске остаётся).
+- `/api/state`: новое `studio: {"enabled", "research"}`.
+
+## JARVIS Research: `/api/research` (server/RESEARCH.md)
+
+Исследование — обычная задача (`/api/tasks/{id}` и `pause|resume|cancel` работают как раньше); в её виде новое
+поле `research: {"depth", "depth_title", "stage", "stage_title", "output", "found", "read", "noted", "searches",
+"searches_max", "pages", "pages_max", "report", "materials", "findings", "sources": [{"n","title","url","kind","read",
+"date","org","notes"}]}`.
+
+- `POST /api/research` `{"topic", "depth": "quick|detailed|deep", "output": ""|"pptx|docx|pdf|xlsx|md", "style",
+  "session_id"}` → `{"chat", "task"}`; 409 — в чате уже идёт задача.
+- `GET /api/research/{task_id}?after=` → вид задачи (404 — не исследование).
+- `POST /api/research/{task_id}/continue` `{"question", "depth", "output"}` → `{"chat", "task"}`: изученные источники
+  переходят, бюджет новый; 409 — пока прежнее идёт.
 
 ## Повседневные поручения: поиск и автономность (server/AUTONOMY.md)
 - В ответе `/api/chat`, `/api/voice`, `/api/vision/chat` может быть `search` — карточки результатов поиска:

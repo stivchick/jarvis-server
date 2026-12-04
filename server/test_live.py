@@ -332,23 +332,56 @@ class LimitTests(Base):
         self.assertIn("Разрешение", self.until(ws, "closed")["reason"])
 
     def test_session_limit_ends(self):
-        LIVE.update({"max_session_minutes": 1})
+        LIVE.update({"max_session_minutes": 10})
         clock = [1000.0]
         LIVE.clock = lambda: clock[0]
         try:
             ws, _ = self.open()
-            clock[0] += 61
+            clock[0] += 601
             self.assertIn("истекло", self.until(ws, "closed")["reason"])
-            self.assertGreaterEqual(LIVE.usage.today()["connect_seconds"], 60)
+            self.assertGreaterEqual(LIVE.usage.today()["connect_seconds"], 600)
         finally:
             LIVE.clock = time.monotonic
 
     def test_daily_limit_survives_restart(self):
+        LIVE.update({"max_daily_minutes": 30})
         LIVE.usage.add("connect_seconds", 30 * 60)
         self.assertEqual(self.client.post("/api/live/ticket", headers=KEY).status_code, 400)
         again = LiveManager(LIVE.env, S.permissions, LIVE._db, S.agent, S.chats, LIVE.context, "", (10, 1000),
                             FakeLive)
         self.assertIn("лимит", again.unavailable())
+
+    def test_default_and_no_daily_limit(self):
+        with LIVE._db.connect() as db:
+            db.execute("DELETE FROM live_settings")
+        cfg = LIVE.config()
+        self.assertEqual((cfg["max_daily_minutes"], cfg["max_session_minutes"]), (120, 30))  # 2 часа по умолчанию
+        LIVE.usage.add("connect_seconds", 10 * 3600)
+        self.assertIn("лимит", LIVE.unavailable())
+        LIVE.update({"max_daily_minutes": 0, "max_session_minutes": 0})
+        self.assertEqual(LIVE.unavailable(), "")  # без внутреннего предела — доступен
+        status = LIVE.status()
+        self.assertIsNone(status["daily_left_seconds"])
+        self.assertTrue(status["cost_note"])  # предупреждение о расходах
+        self.assertEqual(live_module.resumes_for(0), live_module.EXTENDED_RESUMES)
+        self.assertGreater(live_module.resumes_for(60), live_module.resumes_for(10))
+        again = LiveManager(LIVE.env, S.permissions, LIVE._db, S.agent, S.chats, LIVE.context, "", (10, 1000),
+                            FakeLive)  # после перезапуска выбор тот же
+        self.assertEqual(again.config()["max_daily_minutes"], 0)
+
+    def test_spend_cap_is_separate(self):
+        LIVE.update({"max_daily_minutes": 0})
+        env = LIVE.env
+        try:
+            LIVE.env = type("Env", (), {**{k: getattr(env, k) for k in ("live_enabled", "live_model", "live_voice",
+                                                                         "live_idle_timeout_seconds")},
+                                        "live_spend_cap_minutes": 45})()
+            cfg = LIVE.config()
+            self.assertEqual((cfg["max_daily_minutes"], cfg["effective_daily_minutes"]), (0, 45))
+            LIVE.usage.add("connect_seconds", 46 * 60)
+            self.assertIn("лимит", LIVE.unavailable())
+        finally:
+            LIVE.env = env
 
     def test_audio_rate_and_queue_bounded(self):
         session = live_module.LiveSession(LIVE, None, False)
@@ -362,10 +395,13 @@ class LimitTests(Base):
     def test_usage_and_settings_api(self):
         self.assertEqual(self.client.patch("/api/live/settings", headers=KEY, json={"model": "bad name!"}).status_code,
                          400)
+        self.assertEqual(self.client.patch("/api/live/settings", headers=KEY,
+                                           json={"max_daily_minutes": 999}).status_code, 400)  # только из списка
         answer = self.client.patch("/api/live/settings", headers=KEY,
-                                   json={"voice": "Kore", "max_daily_minutes": 999})
+                                   json={"voice": "Kore", "max_daily_minutes": 480, "idle_timeout_seconds": 300})
         self.assertEqual(answer.json()["voice"], "Kore")
-        self.assertEqual(answer.json()["max_daily_minutes"], 30)  # выше .env не поднять
+        self.assertEqual(answer.json()["max_daily_minutes"], 480)  # больше прежних 30 минут .env
+        self.assertEqual(answer.json()["idle_timeout_seconds"], 300)
         usage = self.client.get("/api/live/usage", headers=KEY).json()
         self.assertIn("connect_seconds", usage["today"])
 

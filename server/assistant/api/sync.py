@@ -87,6 +87,9 @@ def state(request: Request, services: Services, chat: str = ""):
         # File Hub (server/FILES.md): есть ли рабочий стол и предел одного файла; старые клиенты поле не читают.
         "file_hub": {"desktop": services.pc.files.desktop is not None, "max_bytes": services.pc.files.max_send}
         if services.pc and services.pc.hub and services.permissions.allowed("files") else None,
+        # JARVIS Research & Studio (server/STUDIO.md, server/RESEARCH.md): что доступно; списки — /api/studio.
+        "studio": {"enabled": services.studio is not None and services.permissions.allowed("files"),
+                   "research": services.tasks.enabled},
     }
 
 

@@ -314,8 +314,12 @@ public final class LiveActivity extends Activity {
                 JSONArray items = m.optJSONArray("items");
                 for (int i = 0; items != null && i < items.length(); i++) confirms.addView(card(items.getJSONObject(i)));
             } else if (type.equals("usage")) {
-                meter.setText(clock(m.optInt("elapsed")) + " · до конца сессии " + clock(m.optInt("session_left"))
-                        + " · сегодня осталось " + m.optInt("daily_left") / 60 + " мин");
+                // null — внутреннего предела нет (без ограничения в день или длинная сессия)
+                meter.setText(clock(m.optInt("elapsed")) + " · "
+                        + (m.isNull("session_left") ? "сессия без ограничения" : "до конца сессии "
+                        + clock(m.optInt("session_left"))) + " · "
+                        + (m.isNull("daily_left") ? "сегодня " + m.optInt("used_today") / 60 + " мин"
+                        : "сегодня осталось " + m.optInt("daily_left") / 60 + " мин"));
             } else if (type.equals("warning") || type.equals("notice")) {
                 hint.setText(m.optString("message"));
             } else if (type.equals("task")) {
@@ -328,6 +332,14 @@ public final class LiveActivity extends Activity {
                                 hint.setText("Скажите «покажи ещё».");
                             }
                         })));
+            } else if (type.equals("studio")) { // созданный материал — карточкой, как в чате (server/STUDIO.md)
+                results.removeAllViews();
+                results.addView(saver.studio(new Api(prefs.getString("url", ""), prefs.getString("key", "")),
+                        m.optJSONArray("studio"), new Transfers.Done() {
+                            public void finished(String report) {
+                                hint.setText(report);
+                            }
+                        }));
             } else if (type.equals("files")) { // карточка файла с ПК, как в чате (server/FILES.md)
                 results.removeAllViews();
                 results.addView(saver.cards(m.optJSONArray("files")));

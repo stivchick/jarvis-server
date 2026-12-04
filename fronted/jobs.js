@@ -1,7 +1,7 @@
 // Карточка сложной задачи в чате. Всё берётся из /api/state (поле tasks, тот же опрос раз в 4 секунды): статус, шаги,
 // причина остановки, вопрос, доступные действия. Решает сервер: клиент шлёт только «пауза», «продолжить», «отменить»
 // и ответ на вопрос. Кнопки подтверждения действий — в самом чате, как и для обычных просьб.
-// app: api, button, explain, err, sync
+// app: api, button, explain, err, sync, research (ход исследования — studio.js)
 const TaskCard = (app) => {
   const MARKS = { done: '✓', failed: '✗', skipped: '–', pending: '·' };
   const LABELS = { pause: 'Пауза', resume: 'Продолжить', cancel: 'Отменить' };
@@ -54,6 +54,7 @@ const TaskCard = (app) => {
     } else if (!['completed', 'partial', 'failed', 'cancelled'].includes(task.status)) {
       box.append(el('p', 'muted taskcard-note', 'План ещё составляется.'));
     }
+    if (task.research && app.research) box.append(app.research(task.research)); // JARVIS Research
     if (task.stopping) box.append(el('p', 'muted taskcard-note', 'Начатое действие закончится, новых не будет.'));
     if (task.reason) box.append(el('p', 'taskcard-reason', task.reason));
     if (task.status === 'waiting_confirmation' && task.confirm.length) {

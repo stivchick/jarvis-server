@@ -99,7 +99,7 @@ header{flex:none;display:flex;align-items:center;gap:14px;min-height:72px;paddin
 #offline .btn{flex:none}
 
 .view{display:none;flex:1;min-height:0;flex-direction:column;padding-top:16px}
-body[data-view=home] .view[data-view=home],body[data-view=files] .view[data-view=files],body[data-view=chat] .view[data-view=chat],body[data-view=tasks] .view[data-view=tasks],body[data-view=memory] .view[data-view=memory],body[data-view=integrations] .view[data-view=integrations]{display:flex;animation:appear .2s ease-out}
+body[data-view=home] .view[data-view=home],body[data-view=files] .view[data-view=files],body[data-view=chat] .view[data-view=chat],body[data-view=tasks] .view[data-view=tasks],body[data-view=memory] .view[data-view=memory],body[data-view=integrations] .view[data-view=integrations],body[data-view=studio] .view[data-view=studio]{display:flex;animation:appear .2s ease-out}
 @keyframes appear{from{opacity:0;transform:translateY(6px)}}
 
 /* ---------- главная ---------- */
@@ -570,3 +570,12 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 #hubNotices .card.item{flex-wrap:wrap;gap:8px}
 #hubNotices .card.item .what{flex:1 1 calc(100% - 64px);min-width:0}
 #hubNotices .card.item .what .name{overflow-wrap:anywhere}
+/* JARVIS Studio и Research: карточки материалов, ход исследования (цвета — только переменные палитры) */
+.studio-cards{display:grid;gap:8px;margin-top:8px}
+.studio-card .btn,.studio-card select{flex:none}
+.studio-export{max-width:130px}
+.research-box{display:grid;gap:4px;margin:6px 0}
+.research-findings{margin:0;padding-left:18px;font-size:13px}
+.research-box details p a{color:var(--accent)}
+#researchDlg textarea{width:100%;resize:vertical}
+#liveSettings label.inline{display:flex;gap:8px;align-items:center;margin:4px 0}

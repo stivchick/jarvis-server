@@ -94,6 +94,17 @@ final class TaskCard {
         } else if (!finished(task.optString("status"))) {
             note(c, card, "План ещё составляется.");
         }
+        JSONObject research = task.optJSONObject("research");
+        if (research != null) { // JARVIS Research: этап и настоящие счётчики источников, без процентов
+            note(c, card, research.optString("depth_title") + " · " + research.optString("stage_title"));
+            note(c, card, "Источников найдено " + research.optInt("found") + ", изучено " + research.optInt("read")
+                    + ", с заметками " + research.optInt("noted") + " · поисков " + research.optInt("searches")
+                    + " из " + research.optInt("searches_max"));
+            JSONArray findings = research.optJSONArray("findings");
+            for (int i = 0; findings != null && i < findings.length(); i++) {
+                card.addView(Ui.text(c, "• " + findings.optString(i), 14, Palette.TEXT, false), Ui.spaced(c, -1, 4));
+            }
+        }
         if (!task.optString("stopping").isEmpty()) {
             note(c, card, "Начатое действие закончится, новых не будет.");
         }

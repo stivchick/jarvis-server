@@ -69,9 +69,11 @@ class Settings:
     live_enabled: bool = False
     live_model: str = ""
     live_voice: str = ""
-    live_max_session_minutes: int = 10
-    live_max_daily_minutes: int = 30
+    # Пределы Live выбирает пользователь в окне и на телефоне (core/live.py); здесь — тайм-аут бездействия по
+    # умолчанию и необязательный административный предел расходов, минут в день (0 — нет). Прежние
+    # LIVE_MAX_SESSION_MINUTES и LIVE_MAX_DAILY_MINUTES выбор пользователя больше не ограничивают и не читаются.
     live_idle_timeout_seconds: int = 60
+    live_spend_cap_minutes: int = 0
     # Поиск YouTube (tools/search.py): с ключом — официальный YouTube Data API v3, без него — страница поиска YouTube.
     youtube_api_key: str = field(default="", repr=False)
     # File Hub (server/FILES.md): предел одного файла в обе стороны и прямой доступ к файлам рабочего стола.
@@ -155,9 +157,8 @@ def get_settings() -> Settings:
         live_enabled=_text("LIVE_ENABLED", "0") == "1",
         live_model=_text("GEMINI_LIVE_MODEL"),
         live_voice=_text("GEMINI_LIVE_VOICE"),
-        live_max_session_minutes=max(1, min(60, _number("LIVE_MAX_SESSION_MINUTES", 10, int))),
-        live_max_daily_minutes=max(1, min(600, _number("LIVE_MAX_DAILY_MINUTES", 30, int))),
         live_idle_timeout_seconds=max(15, min(600, _number("LIVE_IDLE_TIMEOUT_SECONDS", 60, int))),
+        live_spend_cap_minutes=max(0, min(1440, _number("LIVE_SPEND_CAP_MINUTES", 0, int))),
         youtube_api_key=_text("YOUTUBE_API_KEY"),
         transfer_max_mb=max(1, min(20_000, _number("TRANSFER_MAX_MB", 1024, int))),
         desktop_files=_text("DESKTOP_FILES", "1") != "0",

@@ -92,7 +92,7 @@
   }
 
   // Разделы
-  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память', integrations: 'Интеграции' };
+  const TITLES = { home: 'J.a.r.v.i.s.', files: 'Файлы', chat: 'Чат', tasks: 'Задачи', memory: 'Память', integrations: 'Интеграции', studio: 'Материалы' };
   const TAB_TITLES = { reminders: 'Задачи', automations: 'Автоматизации', inbox: 'Уведомления' };
   const wide = matchMedia('(min-width: 721px)');
   // В рельсе у «Задач» три пункта (вкладки раздела), в нижнем меню — один.
@@ -116,6 +116,7 @@
     if (view === 'integrations') integrations.open();
     else integrations.close();
     if (view === 'tasks') auto.open();
+    if (view === 'studio') studio.open();
     if (view === 'chat' && !$('oldChats')) $('feed').lastElementChild?.scrollIntoView({ block: 'end' });
   }
   document.querySelectorAll('#menu button[data-view]').forEach((b) => {
@@ -589,6 +590,7 @@
       if (m.search?.items?.length) box.append(searchCards(m.search));
       (m.confirm || []).forEach((item) => askConfirm(item, box));
       (m.files || []).forEach((file) => offerFile(file, box));
+      if (m.studio?.length) box.append(studio.cards(m.studio)); // созданные материалы (server/STUDIO.md)
     }
     const job = jobs.render(tasks, messages); // карточка сложной задачи — под её сообщениями
     if (job) { $('empty')?.remove(); $('feed').append(job); }
@@ -929,7 +931,7 @@
   }
 
   const talk = Voice({
-    api, explain, sessionId, sync, cards: searchCards, files: (list) => hub.fileCards(list),
+    api, explain, sessionId, sync, cards: searchCards, files: (list) => hub.fileCards(list), studio: (list) => studio.cards(list),
     rate: () => voice.rate,
     isLocal: () => state?.local === true,
     began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
@@ -947,14 +949,16 @@
   const memory = MemoryView({ api, explain, button, card, toast });
   const integrations = IntegrationsView({ api, explain, button, toast });
   $('openInteg').onclick = () => { $('dlg').close(); show('integrations'); };
-  const jobs = TaskCard({ api, button, explain, err, sync });
+  const jobs = TaskCard({ api, button, explain, err, sync, research: (r) => studio.progress(r) });
   // Служебный чат автоматизации: в списке чатов его нет, но открыть его можно из карточки или уведомления.
   const showChat = (id) => { if (occupied()) return; show('chat'); openChat(id); };
+  const studio = StudioView({ api, explain, button, card, size: fileSize, toast, saveFile, getState: () => state, show,
+    openChat: (id) => showChat(id), chatId: () => chatId, sync });
   const auto = Automations({ api, button, explain, err, toast, openChat: showChat, store, show, marked: () => markNav() });
 
   // Настройки
   const dlg = $('dlg');
-  function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); if (state) vision.settings(); }
+  function openSettings() { $('url').value = serverUrl(); $('key').value = store.get('apiKey'); dlg.showModal(); if (state) { vision.settings(); live.settings(); } }
   $('clock').onclick = newChat;
   $('newChat').onclick = newChat;
   $('chatFind').oninput = renderChatList;
@@ -1005,6 +1009,7 @@
   };
   // Режим выбирает пользователь: Live сам не включается, Standard — по умолчанию.
   const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, cards: searchCards, files: (list) => hub.fileCards(list),
+    studio: (list) => studio.cards(list), toast,
     isLocal: () => state?.local === true,
     standard: () => talk.open() });
   $('voiceMode').onclick = () => { talk.close(); store.set('voiceMode', 'live'); live.open(); };

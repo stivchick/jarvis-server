@@ -153,7 +153,9 @@ PERSONAL_RULES = (
     "сохранённых результатов, received_files и show_results; если такого нет — спроси, не угадывай. "
     "Файлы: «отправь/скинь/пришли мне файл» — send_file (оригинал на телефон пользователя карточкой; это не почта и "
     "не публикация), не пересказывай и не читай файл без просьбы. Рабочий стол открыт сам по себе (только файлы "
-    "прямо на нём): desktop_files, find_files с place=desktop. Нашлось несколько похожих — перечисли по номерам и "
+    "прямо на нём): desktop_files, find_files с place=desktop. Документ, презентацию, таблицу, PDF по просьбе — "
+    "create_material (настоящий файл; «и отправь мне» — send=true), правка — get_material и update_material, другой "
+    "формат — export_material; прямую просьбу исследовать тему по источникам — start_research. Нашлось несколько похожих — перечисли по номерам и "
     "спроси; ровно один — действуй. «Файл, который я отправил с телефона» — received_files."
 )
 
@@ -187,7 +189,7 @@ class Agent:
             raise ToolError("Такого инструмента нет (или его сервис отключён).")
         return tool
 
-    def _declared(self, task: bool) -> list[Tool]:
+    def _declared(self, task: Any) -> list[Tool]:
         tools = [t for t in self.tools.values() if self._visible(t, task)]
         if self.extra is not None:
             shown = self.extra.visible()
@@ -275,7 +277,10 @@ class Agent:
             raise ToolError(f"Действие не выполнено: {exc}") from exc
 
     @staticmethod
-    def _visible(tool: Tool, task: bool) -> bool:
+    def _visible(tool: Tool, task: Any) -> bool:
+        """task — отрезок задачи (или True/False). Инструменты исследования видны только в задаче-исследовании."""
+        if tool.mode == "research":
+            return bool(getattr(task, "research", False))
         return tool.mode == "" or tool.mode == ("task" if task else "chat")
 
     async def run(self, generate: Generate, contents: list[types.Content], system: str, trust: Trust,
@@ -287,7 +292,7 @@ class Agent:
         (тексты только для пользователя: модели они не передаются) и results (что сохранить для следующих
         сообщений чата). task — отрезок сложной задачи: тот же цикл, но лимиты, отмену и итог ведёт задача, а ошибка
         Gemini не скрывается. info получает {"task": id}, если ответ завёл задачу."""
-        declared = self._declared(task is not None)
+        declared = self._declared(task)
         config = types.GenerateContentConfig(
             system_instruction=self.instructions(system),
             tools=[types.Tool(function_declarations=[t.declaration() for t in declared])],
@@ -417,7 +422,7 @@ class Agent:
 
     async def _handle(self, name: str, args: Args, turn: _Turn) -> dict[str, Any]:
         tool = self._tool(name)
-        if not self._visible(tool, turn.task is not None) or (turn.names is not None and name not in turn.names):
+        if not self._visible(tool, turn.task) or (turn.names is not None and name not in turn.names):
             raise ToolError("Такого инструмента нет.")
         if turn.task and (why := await turn.task.check_tool(tool)):
             raise ToolError(f"Не выполнено: {why}")
@@ -483,6 +488,14 @@ class Agent:
                 turn.info["search"] = output.pop("_cards")
             if "_phone_url" in output:
                 turn.info["open_on_phone"] = output.pop("_phone_url")
+        if isinstance(output, dict) and ("_studio" in output or "_file" in output):
+            # JARVIS Studio: карточка материала (и по просьбе — карточка «Скачать») — клиенту, мимо модели и журнала.
+            output = dict(output)
+            turn.info.setdefault("studio", []).extend(output.pop("_studio", []))
+            if "_file" in output:
+                turn.info.setdefault("files", []).append(output.pop("_file"))
+                output["sent"] = ("карточка с кнопкой «Скачать» показана пользователю; сохранён ли файл на телефоне, "
+                                  "станет известно только после скачивания")
         if tool.gives_file and isinstance(output, dict) and "id" in output:
             # Карточка файла — клиенту (кнопка «Скачать»), модели — без одноразовой ссылки: файл ещё не на телефоне.
             turn.info.setdefault("files", []).append(output)
@@ -636,13 +649,18 @@ class Agent:
             result = dict(result)  # карточки и адрес для телефона — клиенту, как в обычном ответе
             report["search"] = result.pop("_cards", None)
             report["open_on_phone"] = result.pop("_phone_url", None)
+        files: list[dict[str, Any]] = [result] if tool.gives_file else []
+        if isinstance(result, dict) and ("_studio" in result or "_file" in result):
+            result = dict(result)  # карточка материала Studio и «Скачать» — клиенту, как в обычном ответе
+            report["studio"] = result.pop("_studio", None)
+            files = [result.pop("_file")] if "_file" in result else files
         status = journal.STARTED if tool.unfinished(result) else journal.DONE
         self._record(log_to, action.tool, action.args, status)
         report.update(status=status, untrusted=tool.untrusted or tool.foreign_result(result))
         text = tool.render(result) if tool.render is not str else readable(result)
         if gate:
             await gate.end(tool, action.args, status, result, text)
-        return text, [result] if tool.gives_file else [], action.chat
+        return text, files, action.chat
 
     async def _confirm_steps(self, tool: Tool, action: PendingAction,
                              log_to: list[journal.Entry] | None) -> tuple[str, list[dict[str, Any]], str]:

@@ -46,6 +46,7 @@ const Live = (app) => {
     try {
       const status = await (await app.api('/api/live/status')).json();
       if (!status.available) return fallback(status.reason);
+      $('liveMeter').textContent = status.cost_note || ''; // длинные сессии дороже: предупреждение до начала
       const count = app.isLocal() ? status.monitors || 0 : 0;
       $('liveMonitor').replaceChildren(...Array.from({ length: count }, (_, i) =>
         Object.assign(document.createElement('option'), { value: i + 1, textContent: 'Монитор ' + (i + 1) })));
@@ -157,6 +158,8 @@ const Live = (app) => {
     } else if (m.type === 'task') $('liveHint').textContent = 'Задача запущена. Результат появится в чате.';
     else if (m.type === 'files') { // карточка «Скачать», как в чате; файл ещё не на устройстве
       if (app.files) $('liveResults').replaceChildren(app.files(m.files));
+    } else if (m.type === 'studio') { // созданный материал — карточкой, как в чате
+      if (app.studio) $('liveResults').replaceChildren(app.studio(m.studio));
     } else if (m.type === 'search') { // те же карточки, что в чате; список живёт до нового поиска
       if (app.cards) $('liveResults').replaceChildren(app.cards(m.search, () => { $('liveHint').textContent = 'Скажите «покажи ещё».'; }));
     } else if (m.type === 'confirmed') { // кнопку нажали здесь или на другом устройстве: итог озвучит модель
@@ -169,8 +172,11 @@ const Live = (app) => {
 
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   function meter(m) {
-    $('liveMeter').textContent = `${clock(m.elapsed)} · до конца сессии ${clock(m.session_left)} · `
-      + `сегодня осталось ${Math.floor(m.daily_left / 60)} мин`;
+    // null — внутреннего предела нет (выбран «без ограничения» или «длинная сессия»)
+    $('liveMeter').textContent = [clock(m.elapsed),
+      m.session_left == null ? 'сессия без ограничения' : `до конца сессии ${clock(m.session_left)}`,
+      m.daily_left == null ? `сегодня ${Math.round((m.used_today || 0) / 60)} мин` : `сегодня осталось ${Math.floor(m.daily_left / 60)} мин`]
+      .join(' · ');
   }
 
   function ask(item) {
@@ -240,5 +246,53 @@ const Live = (app) => {
     app.sync();
   }
 
-  return { open, close, get active() { return L.open; } };
+  // ---------- настройки пределов (окно «Настройки») ----------
+  const MINUTES = (v) => (v === 0 ? 'без внутреннего ограничения' : v < 60 ? `${v} мин` : `${v / 60} ч`);
+  async function settings() {
+    const box = $('liveSettings');
+    let data;
+    try { data = await (await app.api('/api/live/settings', { signal: AbortSignal.timeout(10000) })).json(); }
+    catch (e) {
+      box.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint',
+        textContent: e?.status === 404 ? 'Сервер не поддерживает Live.' : app.explain(e) }));
+      return;
+    }
+    if (!data.choices) { // прежний сервер: пределы задаются только в .env
+      box.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Обновите сервер, чтобы менять пределы Live.' }));
+      return;
+    }
+    const hint = (text) => Object.assign(document.createElement('p'), { className: 'hint', textContent: text });
+    const note = hint(data.cost_note || '');
+    const select = (key, label, title) => {
+      const wrap = document.createElement('label');
+      wrap.className = 'inline';
+      const s = document.createElement('select');
+      data.choices[key].forEach((v) => s.append(new Option(title(v), v, false, v === data[key])));
+      s.onchange = async () => {
+        try {
+          const r = await (await app.api('/api/live/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ [key]: Number(s.value) }) })).json();
+          Object.assign(data, r);
+          note.textContent = r.cost_note || '';
+        } catch (e) { app.toast?.(app.explain(e)); }
+      };
+      wrap.append(label + ' ', s);
+      return wrap;
+    };
+    let used = '';
+    try {
+      const u = await (await app.api('/api/live/usage', { signal: AbortSignal.timeout(10000) })).json();
+      used = `Сегодня в Live: ${Math.round((u.today?.connect_seconds || 0) / 60)} мин.`;
+    } catch {}
+    box.replaceChildren(
+      select('max_daily_minutes', 'В день', MINUTES),
+      select('max_session_minutes', 'Одна сессия', (v) => (v === 0 ? 'длинная (с переподключением)' : `${v} мин`)),
+      select('idle_timeout_seconds', 'Завершать при тишине через', (v) => `${v / 60} мин`),
+      hint((data.spend_cap_minutes ? `Предел расходов администратора: ${MINUTES(data.spend_cap_minutes)} в день. ` : '')
+        + 'Соединение Gemini Live длится около 10 минут и продлевается само; закрытая вами сессия сама не возобновляется. ' + used),
+      note,
+    );
+  }
+
+  return { open, close, settings, get active() { return L.open; } };
 };

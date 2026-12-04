@@ -22,7 +22,7 @@ from typing import Any
 
 from google.genai import types
 
-from assistant.core import journal
+from assistant.core import journal, research as research_mode
 from assistant.core.agent import UNKNOWN, Agent, GateBusy
 from assistant.core.command import Command
 from assistant.core.context import ContextBuilder
@@ -68,6 +68,18 @@ PAUSE = ("пауз", "приостанов", "pause")
 RESUME = ("продолж", "возобнов", "continue", "resume")
 TASK_WORD = ("задач", "task")
 EXPLICIT = ("задача:", "task:")  # «Задача: …» — явный запуск расширенного режима
+# «Исследование: …» — явный запуск JARVIS Research (голосом годится и запятая).
+RESEARCH_EXPLICIT = ("глубокое исследование:", "глубокое исследование,", "исследование:", "исследование,",
+                     "research:")
+OUTPUTS = {"pptx": "презентацию", "docx": "документ Word", "pdf": "PDF", "xlsx": "таблицу Excel", "md": "отчёт"}
+OUTPUT_WORDS = (("pptx", ("презентац", "слайд", "powerpoint", "pptx")), ("xlsx", ("excel", "эксель", "xlsx",
+                "таблиц")), ("pdf", ("pdf", "пдф")), ("docx", ("word", "ворд", "docx", "документ", "реферат")))
+
+
+def output_of(text: str) -> str:
+    """Какой файл пользователь просит по итогам исследования (по его словам), иначе пусто."""
+    low = (text or "").lower()
+    return next((fmt for fmt, words in OUTPUT_WORDS if any(w in low for w in words)), "")
 # Ответ на вопрос задачи текстом или голосом — только явно: «Ответ задаче: …», «Ответ на вопрос задачи — …». Голосовая
 # расшифровка ставит запятую или точку вместо двоеточия, поэтому годится любой из этих знаков или пробел.
 ANSWER = re.compile(r"^\s*ответ(?:\s+на\s+вопрос)?\s+задач[аеиуы]\s*[:,.;—–-]?\s*(.*)$", re.IGNORECASE | re.DOTALL)
@@ -159,6 +171,14 @@ def _key(tool: Tool, args: Args) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
 
+def budget_max(state: dict[str, Any], key: str) -> int:
+    """Предел бюджета задачи: у исследования — по его глубине (core/research.py), у остальных — общий."""
+    found = research_mode.limits(state)
+    if found:
+        return found[key]
+    return {"model": MAX_MODEL_CALLS, "tools": MAX_TOOL_CALLS, "seconds": MAX_SECONDS}[key]
+
+
 def _label(tool: Tool) -> str:
     return tool.title or tool.name
 
@@ -183,6 +203,12 @@ class _Run:
         # Запуск автоматизации: пользователя сейчас нет в разговоре. Его согласие — только на цель автоматизации, а не
         # свежая команда: Agent берёт пустой Command, и всё, что что-то меняет, спрашивает кнопку.
         self.automated = bool(self.state.get("automation"))
+        # Исследование (core/research.py): отрезки короче — между ними модель видит компактную запись источников, а
+        # не тексты страниц. pending_read — прочитанное ещё не записано в заметки: отрезок тогда не обрывается.
+        self.research = bool(self.state.get("research"))
+        self.pending_read = False
+        self.segment_calls = 0
+        self.info: dict[str, Any] = {}  # карточки материалов Studio и файлов этого отрезка — в чат с итогом
         self._started = time.monotonic()
         self._base_seconds = float(self.state["budget"].get("seconds", 0))
 
@@ -219,10 +245,15 @@ class _Run:
     async def check_model(self) -> str:
         budget = self.state["budget"]
         why = self._requested()
-        if not why and budget["model"] >= MAX_MODEL_CALLS:
-            why = self._limit(f"исчерпан лимит обращений к модели ({MAX_MODEL_CALLS})")
-        if not why and self.seconds() >= MAX_SECONDS:
-            why = self._limit(f"исчерпано время работы ({MAX_SECONDS} с)")
+        if not why and budget["model"] >= budget_max(self.state, "model"):
+            why = self._limit(f"исчерпан лимит обращений к модели ({budget_max(self.state, 'model')})")
+        if not why and self.seconds() >= budget_max(self.state, "seconds"):
+            why = self._limit(f"исчерпано время работы ({budget_max(self.state, 'seconds')} с)")
+        if not why and self.research and self.state["steps"] and not self.state.get("pending") and (
+                self.segment_calls >= research_mode.SEGMENT_HARD or
+                self.segment_calls >= research_mode.SEGMENT_CALLS and not self.pending_read):
+            self.stop = "segment"  # новый отрезок соберёт запрос заново: заметки вместо прочитанных страниц
+            return "следующий отрезок исследования"
         if not why and self.automated:
             # Автоматизация та же (не изменена, не удалена) и общий суточный бюджет Gemini не исчерпан. Обращение
             # резервируется в базе до запроса: несколько задач вместе предел не превысят.
@@ -233,6 +264,7 @@ class _Run:
         if why:
             return why
         budget["model"] += 1  # считается до запроса: сбой посреди него квоту всё равно потратил
+        self.segment_calls += 1
         await self.checkpoint()
         return ""
 
@@ -256,10 +288,10 @@ class _Run:
             reason = await asyncio.to_thread(alive, self.state) if alive else "автоматизации выключены"
             if reason:
                 return self._limit(reason)
-        if self.state["budget"]["tools"] >= MAX_TOOL_CALLS:
-            return self._limit(f"исчерпан лимит действий ({MAX_TOOL_CALLS})")
-        if self.seconds() >= MAX_SECONDS:
-            return self._limit(f"исчерпано время работы ({MAX_SECONDS} с)")
+        if self.state["budget"]["tools"] >= budget_max(self.state, "tools"):
+            return self._limit(f"исчерпан лимит действий ({budget_max(self.state, 'tools')})")
+        if self.seconds() >= budget_max(self.state, "seconds"):
+            return self._limit(f"исчерпано время работы ({budget_max(self.state, 'seconds')} с)")
         self.state["budget"]["tools"] += 1
         return ""
 
@@ -416,6 +448,7 @@ def _run() -> _Run:
 
 class TaskRuntime:
     vision: Any = None  # VisionStore (JARVIS Vision): задаёт container
+    on_research_end: Any = None  # (id, chat, статус, state) -> None: уведомление; задаёт container
 
     def __init__(self, store: TaskStore, chats: ChatStore, enabled: bool = True) -> None:
         self.store = store
@@ -526,7 +559,8 @@ class TaskRuntime:
                 "inputs": [], "question": "", "reason": "", "result": "", "finish": None}
 
     def create(self, chat_id: str, request: str, plan: Args | None = None, task_id: str = "",
-               automation: dict[str, Any] | None = None, images: tuple[str, ...] = ()) -> dict[str, Any]:
+               automation: dict[str, Any] | None = None, images: tuple[str, ...] = (),
+               research: dict[str, Any] | None = None) -> dict[str, Any]:
         """Задача из слов пользователя. plan — из первого ответа модели (start_task); без него план составит первый
         отрезок. Чат создаётся, если его ещё нет: задача должна где-то показывать ход.
 
@@ -541,7 +575,11 @@ class TaskRuntime:
         state = self._state(title, _text(request, GOAL_CHARS))
         if automation is not None:
             state["automation"] = automation
-        elif images:  # только id вложений этого чата (не байты): оригиналы — в VisionStore, пока не истёк срок
+        if research is not None and automation is None:  # исследование: свой бюджет и инструменты (research.py)
+            state["research"] = research
+            if research.get("topic"):
+                state["title"] = _text(research["topic"], TITLE_CHARS) or title
+        if images and automation is None:  # только id вложений этого чата (не байты): оригиналы — в VisionStore
             state["images"] = list(images)[:4]
         events = [("created", "Задача создана")]
         if plan is not None:
@@ -563,6 +601,39 @@ class TaskRuntime:
             self.vision.link_task(chat_id, state["images"], task["id"])
         self._poke()
         return task
+
+    def create_research(self, chat_id: str, topic: str, depth: str = "detailed", output: str = "", style: str = "",
+                        request: str = "", previous: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Исследование — обычная задача со state["research"]. request — слова пользователя; если исследование
+        начато кнопкой, его просьба — «Глубокое исследование: тема» (и «сделай …», если выбран файл)."""
+        output = output if output in OUTPUTS else ""
+        words = request.strip() or ("Глубокое исследование: " + topic.strip() +
+                                    (f". Сделай по итогам {OUTPUTS[output]}." if output else ""))
+        state = research_mode.continued(previous, depth, output, style, topic) if previous else             research_mode.new_state(depth, output, style, topic)
+        return self.create(chat_id, words, research=state)
+
+    def research_tool(self, **args: Any) -> dict[str, Any]:
+        """start_research: модель предлагает по явной просьбе, сервер заводит задачу. request — слова пользователя."""
+        chat = current_chat.get()
+        if not chat:
+            raise ToolError("Исследование ведётся только в чате.")
+        topic = _text(args.get("topic"), GOAL_CHARS)
+        if not topic:
+            raise ToolError("Нужна тема исследования (topic).")
+        request = str(args.get("request", ""))
+        depth = args.get("depth") if args.get("depth") in research_mode.DEPTHS else research_mode.depth_of(request)
+        try:
+            task = self.create_research(chat, topic, depth, str(args.get("output") or output_of(request)),
+                                        str(args.get("style") or ""), request)
+        except TaskError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"id": task["id"], "title": task["state"]["title"], "depth": depth}
+
+    @staticmethod
+    def render_research(result: dict[str, Any]) -> str:
+        title = result.get("title") or result.get("state", {}).get("title", "")
+        return (f"Начал исследование «{title}». Готовый отчёт появится в чате, ход — в карточке исследования; "
+                "остановить — там же или словами «отмени задачу».")
 
     def start_tool(self, **args: Any) -> dict[str, Any]:
         """start_task: модель предлагает, сервер решает. Слова пользователя (request) подставляет Agent."""
@@ -642,9 +713,10 @@ class TaskRuntime:
         text, failure = "", ""
         try:
             contents = await self._contents(task, run, trust)
-            system = self._system + "\n" + RULES + ("" if run.state["steps"] else PLAN_FIRST)
+            system = self._system + "\n" + RULES + ("" if run.state["steps"] else PLAN_FIRST) + (
+                research_mode.RULES + f" Id этой задачи: {run.id}." if run.research else "")
             text, _ = await self.agent.run(self._generate, contents, system, trust, chat, actions, shown, results,
-                                           task=run)
+                                           task=run, info=run.info)
         except asyncio.CancelledError:
             await asyncio.to_thread(self._interrupted, run, "Сервер остановлен посреди задачи.")
             raise
@@ -733,8 +805,11 @@ class TaskRuntime:
         if state["question"]:
             lines.append(f"Задача спросила пользователя: {state['question']} Его ответ — в конце его просьбы.")
         budget = state["budget"]
-        lines.append(f"Осталось: обращений к модели {MAX_MODEL_CALLS - budget['model']}, действий "
-                     f"{MAX_TOOL_CALLS - budget['tools']}, секунд {max(0, int(MAX_SECONDS - seconds))}.")
+        lines.append(f"Осталось: обращений к модели {budget_max(state, 'model') - budget['model']}, действий "
+                     f"{budget_max(state, 'tools') - budget['tools']}, секунд "
+                     f"{max(0, int(budget_max(state, 'seconds') - seconds))}.")
+        if state.get("research"):
+            lines.append(research_mode.note_text(state["research"]))
         return "\n".join(lines)
 
     def _interrupted(self, run: _Run, why: str) -> None:
@@ -772,7 +847,14 @@ class TaskRuntime:
         for item in shown:
             self.chats.add(chat, "note", item)
         extra: dict[str, Any] = {"task": run.id, **({"actions": actions} if actions else {})}
+        cards = {key: run.info[key] for key in ("studio", "files") if run.info.get(key)}
         title = state["title"]
+        if cards and (run.stop == "segment" or early and not run.stop and not state["pending"]):
+            # Отрезок без итогового сообщения: созданный файл пользователь видит сразу, отдельной карточкой.
+            names = ", ".join(c.get("title", "") for c in cards.get("studio", [])) or "файл"
+            self.chats.add(chat, "note", f"Готов материал: {names}.", {"task": run.id, **cards})
+        else:
+            extra.update(cards)
         unknown = state["unknown"] and run.stop == "unknown"
         if unknown:
             why = (f"Действие «{state['unknown'][-1]['tool']}» не ответило вовремя: выполнено ли оно, неизвестно. "
@@ -794,6 +876,8 @@ class TaskRuntime:
         elif state["pending"]:
             extra["confirm"] = list(state["pending"])
             self._close(run, WAITING_CONFIRMATION, "", f"Задача «{title}» ждёт подтверждения.", "note", extra)
+        elif run.stop == "segment":  # исследование: следующий отрезок с компактной записью, без сообщения в чат
+            self.store.update(run.id, state, to=QUEUED, expect=ACTIVE, events=[(QUEUED, "Следующий этап исследования")])
         elif early and not run.stop:  # все кнопки отрезка уже решены: следующий отрезок, без сообщения в чат
             self.store.update(run.id, state, to=QUEUED, expect=ACTIVE, events=[(QUEUED, "Решения по кнопкам получены")])
         elif run.stop == "ask":
@@ -856,6 +940,11 @@ class TaskRuntime:
         # статус меняет только исполнитель, поэтому переход ниже не сорвётся (разве что чат удалён — тогда и сообщения нет).
         self.chats.add(run.chat, role, message, extra)
         self.store.update(run.id, run.state, to=to, expect=ACTIVE, events=events)
+        if run.state.get("research") and self.on_research_end is not None:
+            try:  # уведомление о готовом исследовании (server/RESEARCH.md): сбой записи не меняет итог задачи
+                self.on_research_end(run.id, run.chat, to, run.state)
+            except Exception:
+                log.exception("Уведомление об исследовании не записано")
 
     # ---------- кнопки ----------
 
@@ -1130,6 +1219,17 @@ class TaskRuntime:
                 return str(exc), task["id"]
             return f"Принял ответ, продолжаю задачу «{task['state']['title']}».", task["id"]
         lowered = text.lstrip().lower()
+        study = next((p for p in RESEARCH_EXPLICIT if lowered.startswith(p)), "")
+        if study:
+            topic = text.lstrip()[len(study):].strip()
+            if not topic:
+                return "Скажите после «Исследование:», что изучить.", ""
+            try:
+                task = await asyncio.to_thread(self.create_research, chat_id, topic, research_mode.depth_of(
+                    lowered[:len(study)] + " " + topic), output_of(topic))
+            except TaskError as exc:
+                return str(exc), ""
+            return self.render_research(task), task["id"]
         prefix = next((p for p in EXPLICIT if lowered.startswith(p)), "")
         if prefix:
             request = text.lstrip()[len(prefix):].strip()
@@ -1191,9 +1291,12 @@ class TaskRuntime:
             "question": state["question"] if status == WAITING_INPUT else "",
             "question_id": state.get("question_id", 0) if status == WAITING_INPUT else 0, "confirm": pending,
             "actions": actions, "stopping": stopping,
-            "budget": {"model": budget["model"], "model_max": MAX_MODEL_CALLS, "tools": budget["tools"],
-                       "tools_max": MAX_TOOL_CALLS, "seconds": int(budget["seconds"]), "seconds_max": MAX_SECONDS},
+            "budget": {"model": budget["model"], "model_max": budget_max(state, "model"), "tools": budget["tools"],
+                       "tools_max": budget_max(state, "tools"), "seconds": int(budget["seconds"]),
+                       "seconds_max": budget_max(state, "seconds")},
         }
+        if state.get("research"):  # JARVIS Research: этап, счётчики источников, отчёт и файлы
+            view["research"] = research_mode.view(state, status)
         if after is not None:
             events = self.store.events(task["id"], after)
             view["events"] = events

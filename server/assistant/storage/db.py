@@ -132,6 +132,16 @@ SCHEMA = (
     # Счётчики поручений самому Джарвису (какие программы и сценарии он открывал): без текстов и наблюдения за ПК.
     "CREATE TABLE IF NOT EXISTS usage (tool TEXT NOT NULL, target TEXT NOT NULL, count INTEGER NOT NULL, "
     "last REAL NOT NULL, PRIMARY KEY (tool, target))",
+    # JARVIS Studio (server/STUDIO.md): созданные материалы и их версии. spec — проверенная спецификация (JSON), по
+    # ней материал правится и экспортируется без модели; path — файл на ПК (клиентам и модели не отдаётся).
+    "CREATE TABLE IF NOT EXISTS studio_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, "
+    "format TEXT NOT NULL, kind TEXT NOT NULL, chat_id TEXT NOT NULL DEFAULT '', research TEXT NOT NULL DEFAULT '', "
+    "parent INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1, path TEXT NOT NULL, size INTEGER NOT NULL, "
+    "count INTEGER NOT NULL DEFAULT 0, checks TEXT NOT NULL DEFAULT '{}', spec TEXT NOT NULL DEFAULT '{}', "
+    "created REAL NOT NULL, updated REAL NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS studio_versions (item INTEGER NOT NULL, version INTEGER NOT NULL, path TEXT NOT NULL, "
+    "size INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, spec TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', "
+    "created REAL NOT NULL, PRIMARY KEY (item, version))",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

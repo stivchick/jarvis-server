@@ -23,15 +23,21 @@ PREFS: dict[str, tuple[str, tuple[str, ...] | None]] = {
     "video_service": ("Видеосервис", None),
     "receive_folder": ("Куда сохранять файлы с телефона", None),
     "send_device": ("Куда отправлять файлы", ("phone",)),
-    "document_format": ("Формат новых документов", ("txt", "md", "docx", "csv")),
+    "document_format": ("Формат новых документов", ("txt", "md", "docx", "pdf", "csv", "xlsx", "pptx")),
     "answer_style": ("Стиль ответов", ("short", "normal", "detailed")),
     "voice_brevity": ("Голосовые ответы", ("short", "normal", "detailed")),
     "voice_mode": ("Голосовой режим", ("standard", "live")),
     "language": ("Язык общения", ("ru", "en")),
+    # JARVIS Studio (server/STUDIO.md): куда сохранять материалы и как их оформлять по умолчанию.
+    "studio_folder": ("Куда сохранять материалы Studio", None),
+    "presentation_style": ("Стиль презентаций", ("light", "dark", "academic", "business", "tech", "jarvis")),
+    "document_language": ("Язык документов", ("ru", "en")),
 }
 VALUE_TITLES = {"ru": "русский", "en": "английский", "any": "любой", "short": "коротко", "normal": "обычно",
                 "detailed": "подробно", "standard": "обычный голос", "live": "Live", "phone": "телефон",
-                "desktop": "рабочий стол"}
+                "desktop": "рабочий стол",
+                "light": "светлый", "dark": "тёмный", "academic": "академический", "business": "деловой",
+                "tech": "технологичный", "jarvis": "JARVIS"}
 ALIAS_KINDS = {"app": "программа", "folder": "папка", "file": "файл", "site": "сайт", "project": "проект",
                "scenario": "сценарий"}
 QUICK_ACTIONS = {  # что делает быстрое действие; всё — существующими инструментами и экранами клиентов

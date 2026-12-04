@@ -4,6 +4,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from assistant.config import PcConfig, Settings, check_access_key, load_pc_config
 from assistant.core.agent import Agent
@@ -12,7 +13,8 @@ from assistant.core.conversation import Conversation
 from assistant.core.pending import PendingActions
 from assistant.core.policy import Policy
 from assistant.core.proactive import Proactive
-from assistant.core.tasks import TaskRuntime
+from assistant.core.research import Research
+from assistant.core.tasks import TaskRuntime, _run as current_run
 from assistant.core.tool import current_chat
 from assistant.integrations.credentials import SecretStore, WindowsCredentials
 from assistant.integrations.github import GitHub
@@ -42,12 +44,14 @@ from assistant.storage.memory import MemoryStore
 from assistant.storage.notes import NoteStore, ReminderStore
 from assistant.storage.notifications import Notifications
 from assistant.core.live import LiveManager
-from assistant.errors import ApiError
+from assistant.errors import ApiError, ToolError
 from assistant.services.live import GeminiLive
 from assistant.storage.permissions import Permissions
 from assistant.storage.rules import RuleStore
 from assistant.storage.scenarios import ScenarioStore
 from assistant.storage.shelf import ShelfStore
+from assistant.storage.studio import StudioStore
+from assistant.studio.artifacts import Studio
 from assistant.storage.tasks import TaskStore
 from assistant.storage.vectors import VectorStore
 from assistant.tools.apps import AppCatalog, AppTools
@@ -55,7 +59,9 @@ from assistant.tools.browse import FolderBrowser
 from assistant.storage.searches import SearchStore
 from assistant.tools.search import SearchTools
 from assistant.tools.catalog import (automation_tools, base_tools, hub_tools, memory_tools, pc_tools, profile_tools,
-                                     scenario_tools, search_tools, task_tools, trigger_tools, vision_tools)
+                                     research_start_tool, research_tools, scenario_tools, search_tools, studio_tools,
+                                     task_tools, trigger_tools, vision_tools)
+from assistant.tools.youtube import youtube_transcript
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
@@ -129,6 +135,8 @@ class Container:
     live: LiveManager | None = None
     searches: SearchStore | None = None
     profile: ProfileTools | None = None
+    studio: Studio | None = None
+    research: Research | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -274,7 +282,24 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         else:
             alert()
 
-    proactive = Proactive(AutomationStore(db), Notifications(db), tasks, chats, settings.proactive_enabled, deliver)
+    notifications = Notifications(db)
+    proactive = Proactive(AutomationStore(db), notifications, tasks, chats, settings.proactive_enabled, deliver)
+
+    def research_end(task_id: str, chat: str, status: str, state: dict[str, Any]) -> None:
+        """Готовое исследование — уведомлением на ПК и телефоне (server/RESEARCH.md). Ожидание ответа — тоже."""
+        from assistant.core.tasks import COMPLETED, FAILED, PARTIAL, STATUS_TITLES, WAITING_INPUT
+
+        if status not in (COMPLETED, PARTIAL, FAILED, WAITING_INPUT):
+            return
+        done = status in (COMPLETED, PARTIAL)
+        title = {COMPLETED: "Исследование готово", PARTIAL: "Исследование готово частично",
+                 FAILED: "Исследование не удалось", WAITING_INPUT: "Исследованию нужен ваш ответ"}[status]
+        notifications.add(f"research:{task_id}:{status}:{len(state.get('research', {}).get('materials', []))}",
+                          "result" if done else ("input" if status == WAITING_INPUT else "error"),
+                          f"{title}: {state.get('title', '')}", "Отчёт — в чате." if done else
+                          STATUS_TITLES[status], "info" if done else "warning", task=task_id, chat=chat)
+
+    tasks.on_research_end = research_end
     if settings.proactive_enabled:
         tools += automation_tools(proactive)
     pc = None
@@ -289,6 +314,11 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         search.opener = pc.apps.open_url  # результат открывается в браузере ПК и выводит его на передний план
     tools += search_tools(search, pc is not None)
     tools += vision_tools(VisionTools(vision, permissions, pc.files.safe_file if pc else None))
+    studio, research = _studio(db, pc, profile, vision, tasks)
+    if studio is not None:
+        tools += studio_tools(studio)
+    if settings.tasks_enabled:
+        tools += [research_start_tool(tasks), *research_tools(research, studio)]
 
     integrations = google_auth = None
     secrets = secrets if secrets is not None else WindowsCredentials()
@@ -327,7 +357,41 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
         tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
-        vision=vision, live=live, searches=searches, profile=profile)
+        vision=vision, live=live, searches=searches, profile=profile, studio=studio, research=research)
+
+
+def _studio(db: Database, pc: PcControl | None, profile: ProfileTools, vision: VisionStore,
+            tasks: TaskRuntime) -> tuple[Studio | None, Research]:
+    """JARVIS Studio (server/STUDIO.md) — только с управлением ПК: файлы пишутся в папки пользователя. Research
+    (server/RESEARCH.md) — инструменты задачи-исследования; файлы пользователя — через safe_file."""
+    from assistant.tools.files import ANY_TYPE, READ_TYPES
+
+    def transcript(url: str) -> str:
+        found = youtube_transcript(url)
+        return found.get("text", "") if isinstance(found, dict) else str(found)
+
+    if pc is None:
+        return None, Research(current_run, None, transcript)
+    files = pc.files
+    studio = Studio(StudioStore(db), files.folders, lambda path: files.link(files.safe_file(str(path), ANY_TYPE)),
+                    profile.store.pref,
+                    pc.fileops.open_file, lambda path: files.safe_file(path, ANY_TYPE), vision,
+                    ShelfStore(db).remember)  # во вкладку «Файлы»: оттуда материал скачивает телефон
+
+    def read_text(path: str) -> tuple[str, str]:
+        file = files.safe_file(path, READ_TYPES | {".pdf", ".docx", ".doc", ".txt", ".md", ".csv"})
+        if file.stat().st_size > 30 * 1024 * 1024:
+            raise ToolError("Файл слишком большой для исследования.")
+        return file.name, files.text(file)
+
+    def references(task_id: str) -> list[dict[str, Any]]:
+        from assistant.core.research import references as refs
+
+        task = tasks.store.get(task_id)
+        return refs(task["state"]["research"]) if task and task["state"].get("research") else []
+
+    studio.research_refs = references
+    return studio, Research(current_run, read_text, transcript)
 
 
 def _short(folder: Path) -> str:

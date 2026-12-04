@@ -313,17 +313,31 @@ final class Transfers {
                         Palette.MUTED, false));
                 card.addView(Ui.pill(owner, "Скачать", true, new View.OnClickListener() {
                     public void onClick(View v) {
-                        pending = file;
-                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                        intent.addCategory(Intent.CATEGORY_OPENABLE);
-                        intent.setType("application/octet-stream");
-                        intent.putExtra(Intent.EXTRA_TITLE, file.optString("name"));
-                        owner.startActivityForResult(intent, code);
+                        save(file);
                     }
                 }), Ui.spaced(owner, -2, 10));
                 box.addView(card, Ui.spaced(owner, -1, 8));
             }
             return box;
+        }
+
+        /** Выбор места для файла по одноразовой ссылке (карточка файла или материал Studio). */
+        void save(JSONObject file) {
+            pending = file;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/octet-stream");
+            intent.putExtra(Intent.EXTRA_TITLE, file.optString("name"));
+            owner.startActivityForResult(intent, code);
+        }
+
+        /** Карточки материалов Studio в голосе и Live: «Скачать» — через этот же выбор места. */
+        View studio(Api api, JSONArray items, Done say) {
+            return Studio.cards(owner, api, items, new Studio.Saver() {
+                public void save(JSONObject file) {
+                    Saver.this.save(file);
+                }
+            }, say);
         }
 
         /** true — ответ был для «Скачать». done получает итог для показа. */

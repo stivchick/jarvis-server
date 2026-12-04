@@ -501,6 +501,17 @@ public class VoiceActivity extends Activity {
     }
 
     /** Карточки файлов с ПК («Скачать»); в чате они остаются тоже. */
+    /** Созданный материал (server/STUDIO.md) — карточкой под ответом, как в чате. */
+    private void studio(JSONArray items) {
+        if (items != null && items.length() > 0) {
+            results.addView(saver.studio(api(), items, new Transfers.Done() {
+                public void finished(String report) {
+                    hint.setText(report);
+                }
+            }));
+        }
+    }
+
     private void files(JSONArray files) {
         if (files != null && files.length() > 0) {
             results.removeAllViews();
@@ -602,6 +613,7 @@ public class VoiceActivity extends Activity {
                 confirms.removeAllViews();
                 results(data.optJSONObject("search"));
                 files(data.optJSONArray("files"));
+                studio(data.optJSONArray("studio"));
                 show(data.optString("reply_text"));
                 if (!data.optString("open_on_phone").isEmpty()) { // «открой на телефоне»: обычный Intent
                     SearchCards.openHere(VoiceActivity.this, data.optString("open_on_phone"));
@@ -659,6 +671,7 @@ public class VoiceActivity extends Activity {
                         JSONArray files = data.optJSONArray("files");
                         results(data.optJSONObject("search"));
                         files(files);
+                        studio(data.optJSONArray("studio"));
                         show(reply);
                     }
                 });

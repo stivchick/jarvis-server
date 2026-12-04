@@ -27,6 +27,7 @@ class LiveSettings(BaseModel):
     voice: str | None = None
     max_session_minutes: int | None = None
     max_daily_minutes: int | None = None
+    idle_timeout_seconds: int | None = None
 
 
 def _live(services: Services):
@@ -61,7 +62,7 @@ def live_update(body: LiveSettings, services: Services):
 def live_usage(services: Services):
     live = _live(services)
     return {"today": live.usage.today(), "days": live.usage.days(7),
-            "daily_left_seconds": max(0, int(live.daily_left())),
+            "daily_left_seconds": None if live.daily_left() == float("inf") else max(0, int(live.daily_left())),
             "note": "Секунды и токены — учёт Джарвиса, а не счёт Google: точную стоимость показывает Google AI Studio."}
 
 

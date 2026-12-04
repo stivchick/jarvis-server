@@ -23,6 +23,7 @@ import java.util.Iterator;
 public class SettingsActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout rights;
+    private LinearLayout liveLimits;
     private TextView info;
     private boolean applying;
 
@@ -89,6 +90,10 @@ public class SettingsActivity extends Activity {
         LinearLayout phone = section(page, "Телефон");
         phone.addView(voice);
         phone.addView(barge);
+
+        LinearLayout live = section(page, "JARVIS Live");
+        liveLimits = Ui.column(this);
+        live.addView(liveLimits, Ui.spaced(this, -1, 6));
 
         LinearLayout access = section(page, "Разрешения на ПК");
         rights = Ui.column(this);
@@ -159,6 +164,7 @@ public class SettingsActivity extends Activity {
 
     private void show(JSONObject data) {
         rights.removeAllViews();
+        LiveLimits.fill(this, api(), liveLimits); // пределы Live (server/LIVE.md)
         autonomy(data.optJSONObject("autonomy_levels"), data.optString("autonomy"));
         JSONObject titles = data.optJSONObject("permission_titles");
         JSONObject values = data.optJSONObject("permissions");

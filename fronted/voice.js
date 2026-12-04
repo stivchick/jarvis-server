@@ -389,6 +389,7 @@ const Voice = (app) => {
       $('voiceAsk').replaceChildren(...(data.confirm || []).map(ask));
       results(data.search);
       if (data.files?.length && app.files) $('voiceResults').replaceChildren(app.files(data.files)); // «Скачать»
+      if (data.studio?.length && app.studio) $('voiceResults').append(app.studio(data.studio)); // созданный файл
       answer(data.reply_text, asked);
       $('voiceAsk').lastElementChild?.scrollIntoView({ block: 'nearest' }); // кнопки видны и под длинным ответом
     });
@@ -429,6 +430,7 @@ const Voice = (app) => {
           results(data.search);
           answer(data.reply_text, asked);
           if (data.files?.length && app.files) $('voiceResults').replaceChildren(app.files(data.files));
+          if (data.studio?.length && app.studio) $('voiceResults').append(app.studio(data.studio));
         });
       };
       row.append(b);

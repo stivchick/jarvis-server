@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from assistant.api import (actions, automations, browse, chat, hub, integrations, memory, profile, screen, share, shelf,
-                           speech, sync, tasks, vision, wake, live, search)
+                           speech, sync, tasks, vision, wake, live, search, studio, research)
 from assistant.tools.hub import MAX_CHUNK_BYTES
 from assistant.vision.images import MAX_BYTES as IMAGE_BYTES
 from assistant.config import PROJECT_DIR
@@ -102,7 +102,7 @@ def create_app(container: Container) -> FastAPI:
 
     # hub — раньше actions: его /api/files/desktop и др. не должны попасть в /api/files/{token}.
     for module in (hub, profile, sync, actions, screen, speech, chat, share, shelf, browse, wake, memory, tasks,
-                   automations, integrations, vision, live, search):
+                   automations, integrations, vision, live, search, studio, research):
         app.include_router(module.router)
     _mount_client(app)
     return app

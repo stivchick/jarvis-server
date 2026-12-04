@@ -284,6 +284,26 @@ public class MainActivity extends Activity {
         }.start();
     }
 
+    /** Материал Studio: ссылка получена — выбор места, как у карточки файла. */
+    private final Studio.Saver studioSaver = new Studio.Saver() {
+        public void save(JSONObject file) {
+            saveFile(file);
+        }
+    };
+    private final Transfers.Done studioSay = new Transfers.Done() {
+        public void finished(String report) {
+            Toast.makeText(MainActivity.this, report, Toast.LENGTH_LONG).show();
+        }
+    };
+
+    private void research() {
+        Studio.research(this, api(), chatId(), new Studio.Started() {
+            public void started(String chat) {
+                openChat(chat);
+            }
+        }, studioSay);
+    }
+
     /** Служебный чат автоматизации: в списке чатов его нет, открывается из её карточки или уведомления. */
     void openChat(String id) {
         setChat(id);
@@ -728,6 +748,10 @@ public class MainActivity extends Activity {
             JSONArray files = message.optJSONArray("files");
             for (int j = 0; files != null && j < files.length(); j++) {
                 offerFile(files.optJSONObject(j));
+            }
+            JSONArray studio = message.optJSONArray("studio"); // созданные материалы (server/STUDIO.md)
+            if (studio != null && studio.length() > 0) {
+                feed.addView(Studio.cards(this, api(), studio, studioSaver, studioSay), spaced(-1, 8));
             }
         }
         View task = TaskCard.build(this, tasks, messages, taskActions);
@@ -2559,6 +2583,11 @@ public class MainActivity extends Activity {
                 addFile();
             }
         }), spaced(-1, 16));
+        box.addView(pill("Материалы: документы, презентации, таблицы", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                Studio.materials(MainActivity.this, api(), studioSaver, studioSay);
+            }
+        }), spaced(-1, 8));
         filesList = column();
         box.addView(filesList, spaced(-1, 2));
         recent = scrolling(box);
@@ -2826,6 +2855,16 @@ public class MainActivity extends Activity {
         chips.setPadding(dp(16), 0, dp(8), dp(10));
         userQuick = row();
         chips.addView(userQuick);
+        chips.addView(chip("Исследование", new View.OnClickListener() {
+            public void onClick(View v) {
+                research();
+            }
+        }), gapRight());
+        chips.addView(chip("Материалы", new View.OnClickListener() {
+            public void onClick(View v) {
+                Studio.materials(MainActivity.this, api(), studioSaver, studioSay);
+            }
+        }), gapRight());
         chips.addView(chip("Покажи экран", new View.OnClickListener() {
             public void onClick(View v) {
                 askMonitors();

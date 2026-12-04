@@ -5,7 +5,7 @@
 `server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live,hub}.py` — **отдельными процессами**, квоту, данные
+- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live,hub,studio}.py` — **отдельными процессами**, квоту, данные
   и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision,live}.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
@@ -19,6 +19,7 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     policy.py        Trust и Policy: права, когда нужна кнопка; command.py — что пользователь велел сам (глагол и цель)
     agent.py         цикл модель -> инструмент, выполнение по кнопке; pending.py — кнопки; share.py — пересказ присланного
     tasks.py         сложные задачи (`server/TASKS.md`): исполнитель отрезками поверх Agent.run, бюджет, восстановление
+    research.py      исследование (`server/RESEARCH.md`): задача со state.research, источники пишет код, научные API, отчёт
     proactive.py     автоматизации (`server/PROACTIVE.md`): тик, резерв запуска, мониторинг, уведомления; schedule.py — сроки
     live.py          JARVIS Live (`server/LIVE.md`): WebSocket-сессия Gemini Live, лимиты, учёт; инструменты — Agent.live_call
     (повседневное — `server/AUTONOMY.md`: уровни автономности, Tool.everyday/critical в policy.py)
@@ -27,11 +28,12 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
                      activation (окна на передний план), search (YouTube, результаты по номеру),
                      files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), hub (приём, `FILES.md`), profile (`INTELLIGENCE.md`), info,
                      web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
+  studio/            JARVIS Studio (`server/STUDIO.md`): spec (проверка структуры, формулы), documents, presentations, spreadsheets, pdf, text, charts, themes, check, artifacts (файлы, версии, карточки)
   vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
   services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
-  storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches, profile, transfers
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, hub, profile, deps
+  storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches, profile, transfers, studio
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, hub, profile, studio, research, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -86,5 +88,7 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
   `live_usage`; возобновление — только после GoAway, не больше `MAX_RESUMES`, вызовы не повторяются. Инструменты — только `Agent.live_call` (набор `LIVE_TOOLS`), Command — лишь
   транскрипция речи пользователя; права `live_audio`/`live_camera`/`live_screen` раздельны; звук и кадры не хранятся.
   Vision: без DPAPI — только память; право `vision` проверяется перед каждой отправкой (`GeminiClient.before_send`).
+- Studio и Research: модель даёт только структуру (`studio/spec.py`), код не выполняется, формулы — белый список; файл —
+  свободное имя, `guard.check_change`, без затирания, путь наружу не отдаётся. Источники исследования пишет код (`core/research.py`).
 - Автоматизация — только согласием (кнопка `create_automation` с конфигурацией или форма после предпросмотра), правка — новое. В запуске
   `Command` пустой, `Tool.changes` — свежей кнопкой; без `start_task` и автоматизаций; событие — данные; `fire_key` в транзакции; бюджет Gemini.

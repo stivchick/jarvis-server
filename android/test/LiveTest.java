@@ -12,6 +12,10 @@ public final class LiveTest {
         check("переподключение", LiveActivity.look("reconnecting") == Emblem.IDLE);
         check("надпись", LiveActivity.titleOf("waiting_confirmation").equals("Жду кнопку"));
         check("время", LiveActivity.clock(125).equals("2:05"));
+        check("предел без ограничения", LiveLimits.title("max_daily_minutes", 0).equals("без внутреннего ограничения"));
+        check("предел в часах", LiveLimits.title("max_daily_minutes", 480).equals("8 ч"));
+        check("длинная сессия", LiveLimits.title("max_session_minutes", 0).startsWith("длинная"));
+        check("тишина", LiveLimits.title("idle_timeout_seconds", 300).equals("5 мин"));
         check("тишина", LiveActivity.loudness(new byte[3200], 3200) == 0f);
         byte[] loud = new byte[3200];
         for (int i = 0; i < loud.length; i += 2) loud[i + 1] = (byte) 0x40;

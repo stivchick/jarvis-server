@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 os.environ.update(GEMINI_API_KEY="fake", API_ACCESS_KEY="secret", HISTORY_MAX_MESSAGES="4",
                   MAX_AUDIO_MB="2", TUNNEL="0",  # не зависеть от настоящего .env
                   ASSISTANT_PERMISSIONS=os.path.join(tempfile.mkdtemp(), "permissions.json"),
-                  ASSISTANT_CONFIG="no-config.json",
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG="no-config.json",
                   ASSISTANT_DB=os.path.join(tempfile.mkdtemp(), "data.db"))
 
 import httpx2

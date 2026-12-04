@@ -41,7 +41,8 @@ public final class LiveActivity extends Activity {
     static final int IN_RATE = 16000, OUT_RATE = 24000;
     static final int CHUNK = IN_RATE / 10 * 2;    // 100 мс PCM16
     static final int OUT_QUEUE = 100;             // фрагментов ответа в очереди, не больше
-    private static final int ASK_MIC = 41, PICK = 42, SHOOT = 43;
+    private static final int ASK_MIC = 41, PICK = 42, SHOOT = 43, SAVE = 44;
+    private final Transfers.Saver saver = new Transfers.Saver(this, SAVE);
 
     private SharedPreferences prefs;
     private AudioManager audio;
@@ -327,6 +328,9 @@ public final class LiveActivity extends Activity {
                                 hint.setText("Скажите «покажи ещё».");
                             }
                         })));
+            } else if (type.equals("files")) { // карточка файла с ПК, как в чате (server/FILES.md)
+                results.removeAllViews();
+                results.addView(saver.cards(m.optJSONArray("files")));
             } else if (type.equals("confirmed")) { // кнопку нажали здесь или на другом устройстве; итог скажет модель
                 confirms.removeAllViews();
                 answer.setText(m.optString("text"));
@@ -562,6 +566,14 @@ public final class LiveActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (saver.result(code, result, data, new Api(prefs.getString("url", ""), prefs.getString("key", "")),
+                new Transfers.Done() {
+                    public void finished(String report) {
+                        hint.setText(report);
+                    }
+                })) {
+            return;
+        }
         if (result != RESULT_OK || data == null || !running) return;
         byte[] bytes = null;
         try {

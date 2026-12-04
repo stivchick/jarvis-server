@@ -43,7 +43,7 @@ for folder in (ALLOWED, SECOND, OUTSIDE, FAKE_SYSTEM):
                   "folder": str(ALLOWED / "Загрузки"), "max_mb": 1, "extra_types": ["exe", ".bat"]},
 }), encoding="utf-8")
 os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, TTS_RATE="", SEMANTIC_MODEL="off",
-                  ASSISTANT_CONFIG=str(HOME / "config.json"), ASSISTANT_DB=str(HOME / "data.db"),
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(HOME / "config.json"), ASSISTANT_DB=str(HOME / "data.db"),
                   ASSISTANT_PERMISSIONS=str(HOME / "permissions.json"))
 
 import httpx2
@@ -620,6 +620,10 @@ class DirectActionTests(unittest.TestCase):
         self.assertEqual(len(asked), 2)
 
     def test_sending_and_typing_still_need_a_button(self):
+        # Отправка файла на свой телефон — по прямой просьбе без кнопки (File Hub); «Осторожный» — кнопкой.
+        self.assertFalse(self.say("отправь план", ("send_file", {"path": str(ALLOWED / "план.txt")})))
+        PERMISSIONS.set_autonomy("cautious")
+        self.addCleanup(PERMISSIONS.set_autonomy, "personal")
         self.assertTrue(self.say("отправь план", ("send_file", {"path": str(ALLOWED / "план.txt")})))
         self.assertTrue(self.say("напиши в блокнот", ("type_text", {"name": "блокнот", "text": "x"})))
         self.assertTrue(self.say("нажми", ("press_keys", {"name": "блокнот", "keys": ["enter"]})))
@@ -734,6 +738,8 @@ class JournalTests(unittest.TestCase):
         self.assertNotIn(self.SECRET, text)
 
     def test_every_button_outcome(self):
+        PERMISSIONS.set_autonomy("cautious")  # отправка файла — кнопкой только в «Осторожном» (server/FILES.md)
+        self.addCleanup(PERMISSIONS.set_autonomy, "personal")
         args = {"path": str(ALLOWED / "план.txt")}
         waiting = self.line("send_file", args, journal.WAITING)
         button = self.say("отправь план", ("send_file", args))[0]
@@ -839,6 +845,8 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.context()[1], [self.line("make_folder", {"path": "d"}, journal.DONE)])
 
     def test_clients_do_not_see_journal(self):
+        PERMISSIONS.set_autonomy("cautious")
+        self.addCleanup(PERMISSIONS.set_autonomy, "personal")
         self.press(self.say("отправь план", ("send_file", {"path": str(ALLOWED / "план.txt")}))[0])
         messages = self.client.get("/api/state", headers=KEY, params={"chat": "j"}).json()["messages"]
         self.assertEqual([m["role"] for m in messages], ["user", "assistant", "note"])
@@ -1396,7 +1404,7 @@ class BrowseTests(unittest.TestCase):
         self.assertEqual((page["total"], page["next"], page["path"]), (2, None, ""))
         self.assertEqual(page["entries"][1]["size"], len("план".encode()))
         self.assertAlmostEqual(page["entries"][1]["modified"], time.time(), delta=120)
-        self.assertEqual(set(page["entries"][1]), {"name", "folder", "size", "modified", "sendable"})
+        self.assertEqual(set(page["entries"][1]), {"name", "folder", "size", "modified", "sendable", "kind"})
         self.assertEqual(self.shown("Отчёты/2026"), ["итог.pdf"])
         self.assertEqual(len(S.downloads), links)  # от просмотра ссылок на файлы не появляется
         link = self.get_link("Отчёты/2026/итог.pdf").json()
@@ -1404,14 +1412,16 @@ class BrowseTests(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/files/{link['id']}", headers=KEY).content, b"pdf")
 
     def test_hidden_secret_and_other_types_are_neither_shown_nor_opened(self):
-        closed_files = ["пароли.txt", "Мой пароль.txt", "список паролей.csv", "id_rsa.txt", "my-token.csv", ".скрытый.txt", "run.bat", "app.exe", "key.pem",
-                        "без-расширения"]
+        closed_files = ["пароли.txt", "Мой пароль.txt", "список паролей.csv", "id_rsa.txt", "my-token.csv", ".скрытый.txt", "run.bat", "key.pem",
+                        "ярлык.lnk", "vault.kdbx"]
         closed_folders = [".git/a.txt", "passwords/a.txt", "AppData/a.txt", "node_modules/a.txt"]
-        self.make(*closed_files, *closed_folders, "тайный/a.txt", "невидимый.txt", "системный.txt")
+        self.make(*closed_files, *closed_folders, "тайный/a.txt", "невидимый.txt", "системный.txt", "app.exe",
+                  "без-расширения")
         self.attribute(ALLOWED / "тайный", 0x2)
         self.attribute(ALLOWED / "невидимый.txt", 0x2)
         self.attribute(ALLOWED / "системный.txt", 0x4)
-        self.assertEqual(self.shown(), ["Отчёты", "план.txt"])
+        # File Hub: обычный файл любого типа передаётся как есть (не запускается); ключи, команды и скрытое — нет.
+        self.assertEqual(self.shown(), ["Отчёты", "app.exe", "без-расширения", "план.txt"])
         for path in closed_files + closed_folders + ["тайный/a.txt", "невидимый.txt", "системный.txt"]:
             self.assertEqual(self.get_link(path).status_code, 400, path)
         for folder in (".git", "passwords", "AppData", "node_modules", "тайный"):
@@ -1469,7 +1479,7 @@ class BrowseTests(unittest.TestCase):
         self.assertEqual(self.shown("много", query="нет такого"), [])
 
     def test_big_file_is_marked_and_not_sent(self):
-        with patch("assistant.tools.browse.MAX_SEND_BYTES", 3), patch("assistant.tools.files.MAX_SEND_BYTES", 3):
+        with patch.object(S.pc.files, "_max_send", 3):
             self.assertFalse(self.browse().json()["entries"][1]["sendable"])
             self.assertEqual(self.get_link("план.txt").status_code, 400)
 
@@ -1531,15 +1541,19 @@ class BrowseOpenTests(BrowseTests):
     def test_this_window_sees_openable_types_and_phone_does_not(self):
         self.make("фильм.mkv", "архив.rar", "таблица.xlsm", "документ.docm", "run.bat", "app.exe", "ярлык.lnk")
         page = {e["name"]: e for e in self.browse().json()["entries"]}
-        self.assertEqual(set(page), {"Отчёты", "план.txt", "фильм.mkv", "архив.rar"})
-        self.assertEqual([page["фильм.mkv"][k] for k in ("openable", "sendable")], [True, False])
+        self.assertEqual(set(page), {"Отчёты", "план.txt", "фильм.mkv", "архив.rar", "таблица.xlsm", "документ.docm",
+                                     "app.exe"})
+        self.assertEqual([page["фильм.mkv"][k] for k in ("openable", "sendable")], [True, True])
+        self.assertEqual([page["app.exe"][k] for k in ("openable", "sendable")], [False, True])  # не запускается
+        self.assertEqual([page["таблица.xlsm"][k] for k in ("openable", "sendable")], [False, True])  # макросы
         self.assertEqual([page["план.txt"][k] for k in ("openable", "sendable")], [True, True])
         self.assertFalse(page["Отчёты"]["openable"])
-        self.assertEqual(self.get_link("фильм.mkv").status_code, 400)
+        self.assertEqual(self.get_link("фильм.mkv").status_code, 200)
+        self.assertEqual(self.act("open", "app.exe").status_code, 400)
         for client in (TestClient(main.app), local_client("http://abc.trycloudflare.com")):
             phone = client.get("/api/browse", headers=KEY, params={"root": 0}).json()["entries"]
-            self.assertEqual([e["name"] for e in phone], ["Отчёты", "план.txt"])
-            self.assertEqual(set(phone[0]), {"name", "folder", "size", "modified", "sendable"})
+            self.assertNotIn("openable", phone[0])
+            self.assertEqual(set(phone[0]), {"name", "folder", "size", "modified", "sendable", "kind"})
 
     def test_only_this_computer(self):
         for client, headers in ((TestClient(main.app), KEY), (local_client("http://abc.trycloudflare.com"), KEY),
@@ -2710,12 +2724,16 @@ class SemanticSearchTests(unittest.TestCase):
         self.assertEqual(actions, [{"tool": "search_files_by_meaning", "args": {"найдено": 1},
                                     "status": journal.DONE}])
 
-    def test_sending_found_file_still_needs_button(self):
+    def test_sending_found_file_only_when_asked(self):
         file = self.put("a.txt", "аренда")
         self.search.refresh()
         answer, _ = self.ask("найди про аренду и отправь", reply(call=("search_files_by_meaning", {"query": "аренда"})),
-                             reply(call=("send_file", {"path": str(file)})), reply("Нажмите"))
-        self.assertEqual(len(answer["confirm"]), 1)
+                             reply(call=("send_file", {"path": str(file)})), reply("Готово"))
+        self.assertNotIn("confirm", answer)  # пользователь сам сказал «отправь»: карточка сразу
+        self.assertEqual(answer["files"][0]["name"], "a.txt")
+        answer, _ = self.ask("найди про аренду", reply(call=("search_files_by_meaning", {"query": "аренда"})),
+                             reply(call=("send_file", {"path": str(file)})), reply("Нажмите"), chat="sem2")
+        self.assertEqual(len(answer["confirm"]), 1)  # после найденного без просьбы отправить — кнопкой
 
     def test_text_goes_only_to_this_computer(self):
         for url in ("http://example.com:11434", "https://127.0.0.1:11434", "http://127.0.0.1.evil.com", "http://10.0.0.2",
@@ -3224,7 +3242,7 @@ class HiddenPartsTests(unittest.TestCase):
                 with self.assertRaises(ToolError, msg=(path, function)):
                     function(str(path))
         self.assertEqual(PC.files.read_file(str(ALLOWED / "открытый банк.txt")), "ok")
-        self.assertEqual(PC.files.find_files("банк"), [str(ALLOWED / "открытый банк.txt")])
+        self.assertEqual([f["path"] for f in PC.files.find_files("банк")], [str(ALLOWED / "открытый банк.txt")])
         with self.assertRaises(ToolError):  # и новое туда не положить
             OPS.write_file(str(ALLOWED / "Архив" / "новый.txt"), "x")
 

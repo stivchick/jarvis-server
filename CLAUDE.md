@@ -5,7 +5,7 @@
 `server/browser-profile/` (профиль Edge), `.venv/`, `models/`, `*.log`, `backup_*/`, `android/jarvis.keystore`. Значения ключей не печатать.
 ## Запуск (из `server/`)
 - Окно: `start.bat` или `pythonw app.pyw` (так же ярлык автозапуска, не перемещать). Сервер: `.venv\Scripts\python -m uvicorn main:app`
-- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live}.py` — **отдельными процессами**, квоту, данные
+- Тесты: `test_{server,agent,features,memory,tasks,proactive,integrations,mcp,vision,live,hub}.py` — **отдельными процессами**, квоту, данные
   и настоящие сервисы не трогают. `smoke_{tasks,proactive,vision,live}.py` — настоящий Gemini: только с согласия пользователя.
 - APK (только с разрешения пользователя, нужен ключ): `wsl -d Ubuntu -- sh android/build.sh`. Без ключа — тесты
   `wsl -d Ubuntu -- sh android/test/run.sh` (сборка, правила, экраны). Вид — `DESIGN.md`, цвета только в `Palette` и `style.css`.
@@ -25,13 +25,13 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
     conversation.py  чат (создаётся с первым ответом), голос; context.py — что видит модель: сводка, реплики, результаты, память
   tools/             catalog.py (список), guard.py (системные пути, запрещённые программы), apps, windows (+клавиатура), win32,
                      activation (окна на передний план), search (YouTube, результаты по номеру),
-                     files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), info,
+                     files (папки, чтение), fileops (изменение), recycle, download (белый список), shelf и browse («Файлы»), hub (приём, `FILES.md`), profile (`INTELLIGENCE.md`), info,
                      web, youtube, hardware, volume, semantic, triggers, scenarios, memory, automations, monitor, integrations, vision
   vision/            JARVIS Vision (`server/VISION.md`): images (проверка, нормализация), store (черновики, сроки, DPAPI), context (что видит модель)
   integrations/      сервисы (`INTEGRATIONS.md`, `MCP.md`): models, registry (права, лимиты), oauth, credentials, http, google/, github, mcp_servers
   services/          gemini, live (транспорт Gemini Live), tunnel (cloudflared+gist), wake (Vosk), endpoint, speech (голос ПК), scheduler, triggers, ollama, power, child_process, screen
-  storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches
-  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, deps
+  storage/           db, chats, notes (+напоминания), permissions (+уровень автономности), shelf, vectors, rules, scenarios, context (результаты, сводки), memory, tasks (состояния), automations, notifications, searches, profile, transfers
+  api/               app, chat, share, shelf, browse, sync (/api/state), actions, screen, speech, wake, local, memory, tasks, automations, integrations, vision, live, search, hub, profile, deps
 ```
 ## Как добавить (зависимости: `api → container → core/tools/services → storage → config`)
 - **Инструмент:** функция в `tools/`, `Tool` в `tools/catalog.py` (флаги — `core/tool.py`): `verbs`+`targets` — что должно
@@ -50,7 +50,7 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
 - Файлы — только через `Folders.locate` (скрытое и секретное — в каждой части пути), программы — только через `AppCatalog.get`. Из `folders` ничего не запускается.
 - Удаление и замена — только `recycle.to_bin`, существующее молча не затирается. Скачивание — только `download.py`: https, белый список на каждом редиректе, проверка до и во время загрузки.
 - Без кнопки: программы из `config.json`, файлы в `folders`, белый список; повседневное (`everyday`) — по прямой просьбе и после чужого текста
-  (уровень «Персональный»). Удаление и перезапись (`critical`) — кнопкой на любом уровне. Окна — только через `activation.py`. Ввод текста, отправка файлов, закрытие чужих окон — кнопка всегда. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
+  (уровень «Персональный»). Удаление и перезапись (`critical`) — кнопкой на любом уровне. Окна — только через `activation.py`. Ввод текста, письма, закрытие чужих окон — кнопка всегда; `send_file` на свой телефон — `everyday`, файл уходит лишь по «Скачать» на карточке. После чужого текста без кнопки — лишь названное пользователем (`Command`, `outbound`).
 - Триггер только говорит и уведомляет (создание — кнопка), сводка — из `safe`. Сценарий: шаги лишь из `STEP_TOOLS`, без
   кнопки — только названный в этой фразе (`must_be_named`), каждый шаг — через `Policy`/`Trust`.
 - Журнал действий собирает код: без результатов (кроме `journal_counts`), текстов ошибок и файлов, запросов и заголовков окон.
@@ -59,6 +59,8 @@ main.py, app.pyw     тонкие входы: сервер и окно; всё �
   кнопка) и вкладка; забыть несколько — кнопка с замороженным списком. Не в `system_instruction`. Отметки увиденных записей (`Trust.personal`, `command.personal_marks`) наружу — лишь названные пользователем без запрета.
 - `Trust.observe()` — ДО выполнения. Право проверяется при вызове и ещё раз при нажатии «Разрешить». Обрезка и сводка
   `Trust` не трогают (сводка наследует `tainted`); без ответа новый чат создаётся, только если есть отметки.
+- Рабочий стол без `folders` — только файлы прямо на нём (текст и настоящий путь), папки — лишь из `folders`. Приём с телефона —
+  `FileHub`: `clean_name`, без программ, скрытый `.part`, без затирания. Профиль не расширяет права; привычки только предлагают.
 - «Файлы» — не инструмент: `api/shelf.py`, `api/browse.py` по действию пользователя; `safe_file` (и заново для списка),
   `download.py`. Проводник: клиент шлёт номер папки и путь внутри; скрытое и секретное проверяется на каждой части.
   «Открыть» и «Показать в папке» — только `require_open` (этот ПК, права `files` и `apps`), типы `OPEN_TYPES`.

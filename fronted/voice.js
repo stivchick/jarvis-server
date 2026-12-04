@@ -388,6 +388,7 @@ const Voice = (app) => {
       $('voiceSaid').textContent = data.transcript;
       $('voiceAsk').replaceChildren(...(data.confirm || []).map(ask));
       results(data.search);
+      if (data.files?.length && app.files) $('voiceResults').replaceChildren(app.files(data.files)); // «Скачать»
       answer(data.reply_text, asked);
       $('voiceAsk').lastElementChild?.scrollIntoView({ block: 'nearest' }); // кнопки видны и под длинным ответом
     });
@@ -427,9 +428,7 @@ const Voice = (app) => {
         }, (data, asked) => {
           results(data.search);
           answer(data.reply_text, asked);
-          if (data.files?.length) {
-            $('voiceAnswer').append(Object.assign(document.createElement('div'), { textContent: 'Сохранить файл можно в чате.' }));
-          }
+          if (data.files?.length && app.files) $('voiceResults').replaceChildren(app.files(data.files));
         });
       };
       row.append(b);

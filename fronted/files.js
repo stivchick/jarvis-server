@@ -6,8 +6,11 @@ const Files = (app) => {
   const $ = (id) => document.getElementById(id);
   const MAX_SELECTED = 50;
   const MAX_OPEN = 5;
-  const MAX_BYTES = 50 * 1024 * 1024; // больше сервер не отдаёт
-  const B = { root: null, rootName: '', path: '', query: '', entries: [], next: null, total: 0, roots: [], run: 0, loaded: false, busy: false };
+  // Больше сервер не отдаёт: предел File Hub из /api/state (у прежнего сервера — 50 МБ).
+  const maxBytes = () => app.getState()?.file_hub?.max_bytes || 50 * 1024 * 1024;
+  const KINDS = { pdf: 'PDF', document: 'документ', table: 'таблица', presentation: 'презентация', image: 'изображение',
+    video: 'видео', audio: 'аудио', archive: 'архив', other: '' };
+  const B = { root: null, rootName: '', path: '', query: '', sort: 'name', entries: [], next: null, total: 0, roots: [], run: 0, loaded: false, busy: false };
   const selected = new Map(); // путь -> файл; только в открытой папке
   let local = false;
   let work = null; // идущее скачивание
@@ -30,6 +33,7 @@ const Files = (app) => {
       query.set('root', B.root);
       query.set('path', B.path);
       if (B.query) query.set('query', B.query);
+      if (B.sort !== 'name') query.set('sort', B.sort);
       if (more) query.set('offset', B.next);
     }
     crumbs();
@@ -76,6 +80,7 @@ const Files = (app) => {
     }));
     $('crumbs').scrollLeft = $('crumbs').scrollWidth;
     $('find').hidden = B.root === null;
+    $('sort').hidden = B.root === null;
     $('up').hidden = B.root === null;
   }
 
@@ -87,7 +92,13 @@ const Files = (app) => {
         : [note('Папок нет: укажите folders в config.json на компьютере.')]));
       return picked();
     }
-    const rows = B.entries.map((e) => (e.folder ? folder(e.name, date(e.modified), () => go(B.root, join(e.name)), e) : file(e)));
+    const rows = B.entries.map((e) => {
+      if (!e.folder) return file(e);
+      // Вложенная папка рабочего стола: закрыта, пока её нет в folders; разрешённая открывается по своему месту.
+      if (e.locked) return app.card('folder', e.name, 'нет доступа: добавьте папку в folders в config.json');
+      if (e.root !== undefined && B.root === -1) return folder(e.name, date(e.modified), () => go(e.root, e.path, e.name), e);
+      return folder(e.name, date(e.modified), () => go(B.root, join(e.name)), e);
+    });
     if (!rows.length) rows.push(note(B.query ? 'В этой папке ничего не нашлось.' : 'Папка пуста, или её файлы закрыты.'));
     if (B.next !== null) {
       const more = app.button(`Показать ещё (${B.entries.length} из ${B.total})`, () => { more.disabled = true; load(true).finally(() => { more.disabled = false; }); });
@@ -115,7 +126,8 @@ const Files = (app) => {
 
   function file(e) {
     const path = join(e.name);
-    const about = `${app.size(e.size)} · ${date(e.modified)}${can(e) ? '' : local ? ' · не открывается' : ' · только на ПК'}`;
+    const kind = KINDS[e.kind] ? ` · ${KINDS[e.kind]}` : '';
+    const about = `${app.size(e.size)}${kind} · ${date(e.modified)}${can(e) ? '' : local ? ' · не открывается' : ' · только на ПК'}`;
     const buttons = [];
     if (local) {
       buttons.push(small('Показать в папке', () => act('reveal', path)));
@@ -233,7 +245,7 @@ const Files = (app) => {
       if (done) break;
       parts.push(value);
       got += value.length;
-      if (got > MAX_BYTES) { reader.cancel(); throw { text: 'файл больше 50 МБ' }; }
+      if (got > maxBytes()) { reader.cancel(); throw { text: 'файл больше предела передачи' }; }
       progress(got);
     }
     if (got !== size) throw { text: 'файл пришёл не целиком' };
@@ -251,13 +263,15 @@ const Files = (app) => {
       load();
     }, 400);
   };
+  $('sort').onchange = () => { B.sort = $('sort').value; load(); };
   $('up').onclick = () => (B.path ? go(B.root, B.path.split('/').slice(0, -1).join('/')) : go(null, ''));
   $('reload').onclick = () => { selected.clear(); load(); };
   document.querySelectorAll('#fileTabs button').forEach((b) => {
     b.onclick = () => {
-      document.querySelectorAll('#fileTabs button').forEach((x) => x.setAttribute('aria-pressed', x === b));
-      $('explorer').hidden = b.dataset.tab !== 'explorer';
-      $('shelf').hidden = b.dataset.tab === 'explorer';
+      if (!b.dataset.tab) return; // «Отправить файл на ПК» — своя кнопка
+      document.querySelectorAll('#fileTabs button[data-tab]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+      for (const name of ['explorer', 'shelf', 'transfers']) $(name).hidden = b.dataset.tab !== name;
+      if (b.dataset.tab === 'transfers') app.onTransfers?.();
       if ($('explorer').hidden) $('picked').hidden = true;
       else picked();
     };
@@ -270,6 +284,8 @@ const Files = (app) => {
       const rights = app.getState()?.permissions?.files;
       if (rights !== B.rights) { B.rights = rights; load(); }
     },
+    // Раздел «Рабочий стол» (место -1): быстрые кнопки и ссылки ведут сразу сюда.
+    desktop() { document.querySelector('#fileTabs button[data-tab="explorer"]')?.click(); go(-1, '', 'Рабочий стол'); },
     why, small, post,
   };
 };

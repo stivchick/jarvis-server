@@ -41,6 +41,8 @@ public class VoiceActivity extends Activity {
     static volatile boolean open;
 
     private static final int ASK_MIC = 1;
+    private static final int SAVE = 2;
+    private final Transfers.Saver saver = new Transfers.Saver(this, SAVE);
     private static final int FIRST_SECONDS = 30;   // сколько ждать первой фразы
     private static final int FOLLOW_SECONDS = 8;   // после ответа, если компьютер числа не сообщил
     private static final int MAX_UNHEARD = 3;
@@ -498,6 +500,24 @@ public class VoiceActivity extends Activity {
         })));
     }
 
+    /** Карточки файлов с ПК («Скачать»); в чате они остаются тоже. */
+    private void files(JSONArray files) {
+        if (files != null && files.length() > 0) {
+            results.removeAllViews();
+            results.addView(saver.cards(files));
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        saver.result(code, result, data, api(), new Transfers.Done() {
+            public void finished(String report) {
+                hint.setText(report);
+            }
+        });
+    }
+
     private Api api() {
         return new Api(prefs.getString("url", ""), prefs.getString("key", ""));
     }
@@ -581,6 +601,7 @@ public class VoiceActivity extends Activity {
                 youSaid.setText(heard);
                 confirms.removeAllViews();
                 results(data.optJSONObject("search"));
+                files(data.optJSONArray("files"));
                 show(data.optString("reply_text"));
                 if (!data.optString("open_on_phone").isEmpty()) { // «открой на телефоне»: обычный Intent
                     SearchCards.openHere(VoiceActivity.this, data.optString("open_on_phone"));
@@ -637,10 +658,8 @@ public class VoiceActivity extends Activity {
                         String reply = data.optString("reply_text");
                         JSONArray files = data.optJSONArray("files");
                         results(data.optJSONObject("search"));
+                        files(files);
                         show(reply);
-                        if (files != null && files.length() > 0) {
-                            answer.append("\n\nСохранить файл можно в чате.");
-                        }
                     }
                 });
             }

@@ -119,6 +119,19 @@ SCHEMA = (
     # Последние результаты поиска чата (storage/searches.py): «открой второе» — по сохранённому списку.
     "CREATE TABLE IF NOT EXISTS search_results (id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, "
     "query TEXT NOT NULL, source TEXT NOT NULL, items TEXT NOT NULL, shown INTEGER NOT NULL, created REAL NOT NULL)",
+    # File Hub (server/FILES.md): история передач ПК <-> телефон, только метаданные. upload — секретный номер
+    # незавершённой загрузки с телефона, temp — её временный файл (удаляется при отмене, ошибке и по сроку).
+    "CREATE TABLE IF NOT EXISTS transfers (id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, "
+    "name TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, "
+    "path TEXT NOT NULL DEFAULT '', created REAL NOT NULL, updated REAL NOT NULL, upload TEXT NOT NULL DEFAULT '', "
+    "temp TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '')",
+    "CREATE INDEX IF NOT EXISTS transfers_upload ON transfers (upload)",
+    # Персональный профиль (server/INTELLIGENCE.md): pref, alias, project, quick. value — JSON.
+    "CREATE TABLE IF NOT EXISTS profile (kind TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+    "position INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL, PRIMARY KEY (kind, key))",
+    # Счётчики поручений самому Джарвису (какие программы и сценарии он открывал): без текстов и наблюдения за ПК.
+    "CREATE TABLE IF NOT EXISTS usage (tool TEXT NOT NULL, target TEXT NOT NULL, count INTEGER NOT NULL, "
+    "last REAL NOT NULL, PRIMARY KEY (tool, target))",
 )
 
 # Колонки, появившиеся после первой версии: CREATE TABLE IF NOT EXISTS старую таблицу не меняет. Только

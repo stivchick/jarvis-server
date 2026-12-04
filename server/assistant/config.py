@@ -74,6 +74,11 @@ class Settings:
     live_idle_timeout_seconds: int = 60
     # Поиск YouTube (tools/search.py): с ключом — официальный YouTube Data API v3, без него — страница поиска YouTube.
     youtube_api_key: str = field(default="", repr=False)
+    # File Hub (server/FILES.md): предел одного файла в обе стороны и прямой доступ к файлам рабочего стола.
+    transfer_max_mb: int = 1024
+    desktop_files: bool = True
+    # Другая папка вместо настоящего рабочего стола (тесты): путь или off. Пусто — рабочий стол Windows.
+    desktop_override: str = ""
 
     @property
     def max_audio_bytes(self) -> int:
@@ -154,6 +159,9 @@ def get_settings() -> Settings:
         live_max_daily_minutes=max(1, min(600, _number("LIVE_MAX_DAILY_MINUTES", 30, int))),
         live_idle_timeout_seconds=max(15, min(600, _number("LIVE_IDLE_TIMEOUT_SECONDS", 60, int))),
         youtube_api_key=_text("YOUTUBE_API_KEY"),
+        transfer_max_mb=max(1, min(20_000, _number("TRANSFER_MAX_MB", 1024, int))),
+        desktop_files=_text("DESKTOP_FILES", "1") != "0",
+        desktop_override=os.getenv("ASSISTANT_DESKTOP", ""),
     )
     # Чтобы ключи не получали запускаемые программы и cloudflared.
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "API_ACCESS_KEY", "GITHUB_GIST_TOKEN", "GOOGLE_CLIENT_SECRET",

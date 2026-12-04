@@ -82,6 +82,11 @@ def state(request: Request, services: Services, chat: str = ""):
         "proactive": services.proactive.summary(),
         # Внешние сервисы — только счётчики (подключено, нужен вход); сами карточки — /api/integrations.
         "integrations": services.integrations.summary() if services.integrations else None,
+        # Быстрые кнопки главного экрана (server/INTELLIGENCE.md) — одни на ПК и Android.
+        "quick": services.profile.store.quick() if services.profile else [],
+        # File Hub (server/FILES.md): есть ли рабочий стол и предел одного файла; старые клиенты поле не читают.
+        "file_hub": {"desktop": services.pc.files.desktop is not None, "max_bytes": services.pc.files.max_send}
+        if services.pc and services.pc.hub and services.permissions.allowed("files") else None,
     }
 
 

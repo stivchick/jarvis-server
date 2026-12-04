@@ -50,6 +50,8 @@
     <button type="button" class="btn primary" id="retry">Повторить</button>
   </section>
 
+  <div id="hubNotices" aria-live="polite"></div>
+
   <section class="view" data-view="home">
     <div class="hero">
       <button type="button" id="talk" aria-label="Говорить с Jarvis" title="Нажмите, чтобы говорить"></button>
@@ -70,17 +72,25 @@
     <div class="bar" id="fileTabs" role="group" aria-label="Что показать">
       <button type="button" class="chip" data-tab="explorer" aria-pressed="true">Проводник</button>
       <button type="button" class="chip" data-tab="shelf" aria-pressed="false">Недавние</button>
+      <button type="button" class="chip" data-tab="transfers" aria-pressed="false">Передачи</button>
+      <button type="button" class="btn primary" id="hubSend" data-icon="download">Отправить файл на ПК</button>
+      <input type="file" id="hubPick" multiple hidden>
     </div>
     <div id="explorer">
       <div class="bar">
         <button type="button" class="chip" id="up" data-icon="back" aria-label="Назад" title="На папку выше"></button>
         <div id="crumbs"></div>
         <input type="text" id="find" maxlength="200" placeholder="Найти в этой папке" aria-label="Поиск в этой папке" autocomplete="off">
+        <select id="sort" aria-label="Порядок">
+          <option value="name">По имени</option><option value="date">По дате</option>
+          <option value="size">По размеру</option><option value="type">По типу</option>
+        </select>
         <button type="button" class="chip" id="reload" data-icon="refresh" aria-label="Обновить" title="Обновить"></button>
       </div>
       <div class="list" tabindex="-1"><div id="entries"></div></div>
     </div>
     <div class="list" id="shelf" hidden></div>
+    <div class="list" id="transfers" hidden></div>
     <div class="card" id="downloads" aria-live="polite" hidden></div>
     <div class="card" id="picked" hidden></div>
   </section>
@@ -125,6 +135,11 @@
   </section>
 
   <section class="view" data-view="memory">
+    <div class="bar" id="memoryTabs" role="group" aria-label="Что показать">
+      <button type="button" class="chip" data-tab="records" aria-pressed="true">Записи</button>
+      <button type="button" class="chip" data-tab="profile" aria-pressed="false">Профиль</button>
+    </div>
+    <div class="list" id="profileBox" hidden></div>
     <div class="bar" id="memoryBar">
       <input type="text" id="memoryFind" maxlength="200" placeholder="Найти по смыслу" aria-label="Поиск в памяти" autocomplete="off">
       <select id="memoryCategory" aria-label="Категория"></select>
@@ -242,14 +257,16 @@
 <script src="icons.js?v=21"></script>
 <script src="markup.js?v=20"></script>
 <script src="vad.js?v=10"></script>
-<script src="voice.js?v=20"></script>
-<script src="files.js?v=20"></script>
+<script src="voice.js?v=21"></script>
+<script src="files.js?v=21"></script>
+<script src="hub.js?v=1"></script>
+<script src="profile.js?v=1"></script>
 <script src="memory.js?v=20"></script>
 <script src="integrations.js?v=21"></script>
 <script src="jobs.js?v=20"></script>
 <script src="auto.js?v=20"></script>
 <script src="vision.js?v=1"></script>
-<script src="live.js?v=2"></script>
-<script src="app.js?v=21"></script>
+<script src="live.js?v=3"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>

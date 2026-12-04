@@ -108,6 +108,11 @@ final class MemoryTab {
             }
         }), gap);
         box.addView(buttons, Ui.spaced(owner, -1, 10));
+        box.addView(Ui.pill(owner, "Профиль: мои слова, проекты, быстрые кнопки", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                new ProfileDialog(owner).show();
+            }
+        }), Ui.spaced(owner, -1, 8));
 
         details = Ui.text(owner, "", 13, Palette.MUTED, false);
         box.addView(details, Ui.spaced(owner, -1, 10));

@@ -65,7 +65,12 @@ final class FilesBrowser {
     private final Handler handler = new Handler();
 
     // где мы
-    private int root = -1; // -1 — список папок из config.json
+    static final int ROOTS = Integer.MIN_VALUE; // список папок; -1 у сервера — рабочий стол
+    private static final String[] SORTS = {"name", "date", "size", "type"};
+    private static final String[] SORT_TITLES = {"по имени", "новые", "большие", "по типу"};
+    private int root = ROOTS;
+    private int sort;
+    private TextView sortPill;
     private String path = "";
     private String query = "";
     private String rootName = "";
@@ -96,7 +101,7 @@ final class FilesBrowser {
 
     private final Runnable find = new Runnable() {
         public void run() {
-            if (root < 0) {
+            if (root == ROOTS) {
                 draw();
             } else {
                 load(0);
@@ -166,6 +171,33 @@ final class FilesBrowser {
         place.addView(details);
         place.setMinimumHeight(dp(36));
         box.addView(place, Ui.spaced(owner, -1, 10));
+        LinearLayout tools = Ui.row(owner);
+        tools.addView(Ui.pill(owner, "Отправить файл на ПК", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                owner.sendToPc();
+            }
+        }));
+        sortPill = (TextView) Ui.pill(owner, "Сортировка: " + SORT_TITLES[sort], false, new View.OnClickListener() {
+            public void onClick(View v) {
+                sort = (sort + 1) % SORTS.length;
+                sortPill.setText("Сортировка: " + SORT_TITLES[sort]);
+                if (root != ROOTS) {
+                    load(0);
+                }
+            }
+        });
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+        gap.leftMargin = dp(8);
+        tools.addView(sortPill, gap);
+        tools.addView(Ui.pill(owner, "Передачи", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                owner.showTransfers();
+            }
+        }), gap);
+        android.widget.HorizontalScrollView strip = new android.widget.HorizontalScrollView(owner);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.addView(tools);
+        box.addView(strip, Ui.spaced(owner, -1, 10));
         list = Ui.column(owner);
         box.addView(list);
         draw();
@@ -184,11 +216,11 @@ final class FilesBrowser {
     }
 
     private void draw() {
-        back.setVisibility(root < 0 ? View.GONE : View.VISIBLE);
+        back.setVisibility(root == ROOTS ? View.GONE : View.VISIBLE);
         List<JSONObject> shown = visible();
-        where.setText(root < 0 ? "Папки" : rootName + (path.isEmpty() ? "" : " / " + path.replace("/", " / ")));
+        where.setText(root == ROOTS ? "Папки" : rootName + (path.isEmpty() ? "" : " / " + path.replace("/", " / ")));
         details.setText(loading ? "Загружаю…" : !problem.isEmpty() || !loaded ? ""
-                : root < 0 ? When.folders(shown.size()) : (query.isEmpty() ? "Всего: " : "Найдено: ") + total);
+                : root == ROOTS ? When.folders(shown.size()) : (query.isEmpty() ? "Всего: " : "Найдено: ") + total);
         list.removeAllViews();
         if (!problem.isEmpty()) {
             LinearLayout box = Ui.card(owner);
@@ -201,7 +233,7 @@ final class FilesBrowser {
             list.addView(box, Ui.spaced(owner, -1, Ui.GAP));
         } else if (loaded && !loading && shown.isEmpty()) {
             TextView nothing = Ui.text(owner, !query.isEmpty() ? "В этой папке ничего не найдено."
-                    : root < 0 ? "В config.json на компьютере нет доступных папок."
+                    : root == ROOTS ? "В config.json на компьютере нет доступных папок."
                     : "Здесь нет файлов, которые можно получить на телефон.", 14, Palette.MUTED, false);
             nothing.setPadding(0, dp(20), 0, 0);
             list.addView(nothing);
@@ -227,7 +259,7 @@ final class FilesBrowser {
 
     /** Список самих папок короткий и уже получен: поиск по нему запроса не требует. */
     private List<JSONObject> visible() {
-        if (root >= 0 || query.isEmpty()) {
+        if (root != ROOTS || query.isEmpty()) {
             return entries;
         }
         List<JSONObject> found = new ArrayList<JSONObject>();
@@ -259,12 +291,14 @@ final class FilesBrowser {
         title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         words.addView(title);
         String note;
-        if (root < 0) {
+        if (root == ROOTS) {
             note = entry.optString("hint");
         } else {
             note = date(entry.optLong("modified"));
             if (!folder) {
                 note = size(entry.optLong("size")) + " · " + note + (sendable ? "" : " · только на ПК");
+            } else if (entry.optBoolean("locked")) {
+                note = "закрыта для Jarvis";
             }
         }
         if (!note.isEmpty()) {
@@ -284,7 +318,7 @@ final class FilesBrowser {
                 if (folder) {
                     enter(entry);
                 } else if (!sendable) {
-                    owner.notice("Файл больше 50 МБ: на телефон он не передаётся.");
+                    owner.notice("Этот файл на телефон не передаётся: он больше предела или это программа.");
                 } else {
                     mark(entry);
                 }
@@ -312,6 +346,14 @@ final class FilesBrowser {
         return firstFolder;
     }
 
+    /** Быстрая кнопка «Рабочий стол»: сразу в корень рабочего стола компьютера. */
+    void desktop() {
+        root = -1;
+        rootName = "Рабочий стол";
+        path = "";
+        moved();
+    }
+
     /** Связь вернулась: то, что не загрузилось, загружается снова. */
     void reconnected() {
         if (!problem.isEmpty()) {
@@ -321,11 +363,11 @@ final class FilesBrowser {
 
     /** На уровень выше. false — выше уже некуда. */
     boolean up() {
-        if (root < 0) {
+        if (root == ROOTS) {
             return false;
         }
         if (path.isEmpty()) {
-            root = -1;
+            root = ROOTS;
         } else {
             path = path.substring(0, Math.max(0, path.lastIndexOf('/')));
         }
@@ -334,10 +376,14 @@ final class FilesBrowser {
     }
 
     private void enter(JSONObject entry) {
-        if (root < 0) {
-            root = entry.optInt("root");
+        if (entry.optBoolean("locked")) {
+            owner.notice("Эта папка на рабочем столе не открыта для Jarvis: добавьте её в folders в config.json.");
+            return;
+        }
+        if (root == ROOTS || entry.has("root")) { // папка рабочего стола, открытая в folders, ведёт в свой корень
             rootName = entry.optString("name");
-            path = "";
+            path = root == ROOTS ? "" : entry.optString("path");
+            root = entry.optInt("root");
         } else {
             path = join(path, entry.optString("name"));
         }
@@ -373,8 +419,8 @@ final class FilesBrowser {
         draw();
         final Api api = owner.api();
         final int folder = root;
-        final String url = folder < 0 ? "/api/browse" : "/api/browse?root=" + folder + "&path=" + Uri.encode(path)
-                + "&query=" + Uri.encode(query) + "&offset=" + offset;
+        final String url = folder == ROOTS ? "/api/browse" : "/api/browse?root=" + folder + "&path=" + Uri.encode(path)
+                + "&query=" + Uri.encode(query) + "&offset=" + offset + "&sort=" + SORTS[sort];
         new Thread() {
             public void run() {
                 JSONObject data = null;
@@ -417,10 +463,10 @@ final class FilesBrowser {
 
     private void take(int folder, JSONObject data) {
         loaded = true;
-        JSONArray found = data.optJSONArray(folder < 0 ? "roots" : "entries");
+        JSONArray found = data.optJSONArray(folder == ROOTS ? "roots" : "entries");
         for (int i = 0; found != null && i < found.length(); i++) {
             JSONObject item = found.optJSONObject(i);
-            if (folder < 0) {
+            if (folder == ROOTS) {
                 try {
                     item.put("hint", item.optString("folder")).put("folder", true);
                 } catch (org.json.JSONException ignored) {
@@ -429,10 +475,10 @@ final class FilesBrowser {
             }
             entries.add(item);
         }
-        if (folder < 0) {
+        if (folder == ROOTS) {
             firstFolder = entries.isEmpty() ? "" : entries.get(0).optString("name");
         }
-        total = folder < 0 ? entries.size() : data.optInt("total");
+        total = folder == ROOTS ? entries.size() : data.optInt("total");
         next = data.isNull("next") ? -1 : data.optInt("next", -1);
     }
 
@@ -709,7 +755,7 @@ final class FilesBrowser {
         return type == null ? "application/octet-stream" : type;
     }
 
-    private static String size(long bytes) {
+    static String size(long bytes) {
         if (bytes < 1024) {
             return bytes + " Б";
         }

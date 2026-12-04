@@ -175,12 +175,16 @@ class SearchTools:
         self._store = store
         self._key = youtube_key
         self.opener = opener  # AppTools.open_url (с выводом браузера на передний план); нет ПК — None
+        self.language = lambda: ""  # язык поиска YouTube по умолчанию из профиля; язык в команде важнее
 
     def youtube_search(self, query: str, count: int = SHOW, order: str = "relevance", duration: str = "",
                        period: str = "", language: str = "", shorts: bool = False) -> dict[str, Any]:
         query = " ".join(str(query).split())[:200]
         if not query:
             raise ToolError("Пустой запрос.")
+        if not language:
+            preferred = self.language()
+            language = preferred if preferred in ("ru", "en") else ""
         items, source, failures = [], "", []
         providers = ([("youtube_api", lambda: _from_api(self._key, query, order, duration, period, language))]
                      if self._key else [])

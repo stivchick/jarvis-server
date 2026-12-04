@@ -155,7 +155,9 @@ const Live = (app) => {
       $('liveScreen').textContent = L.screen ? 'Остановить показ' : 'Показать экран';
       $('liveVideo').hidden = m.source === 'off';
     } else if (m.type === 'task') $('liveHint').textContent = 'Задача запущена. Результат появится в чате.';
-    else if (m.type === 'search') { // те же карточки, что в чате; список живёт до нового поиска
+    else if (m.type === 'files') { // карточка «Скачать», как в чате; файл ещё не на устройстве
+      if (app.files) $('liveResults').replaceChildren(app.files(m.files));
+    } else if (m.type === 'search') { // те же карточки, что в чате; список живёт до нового поиска
       if (app.cards) $('liveResults').replaceChildren(app.cards(m.search, () => { $('liveHint').textContent = 'Скажите «покажи ещё».'; }));
     } else if (m.type === 'confirmed') { // кнопку нажали здесь или на другом устройстве: итог озвучит модель
       $('liveAsk').replaceChildren();

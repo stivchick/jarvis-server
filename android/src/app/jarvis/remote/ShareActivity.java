@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
  * в поле ввода чата не попадает, и без нажатия кнопки с ним ничего не происходит.
  * Изображения (JARVIS Vision): только просмотр и кнопка «Прикрепить в чат» — тогда они копируются в кэш приложения
  * и становятся вложениями поля ввода; в Gemini уходят лишь с сообщением, которое пользователь напишет сам.
+ * Файлы любого типа (JARVIS File Hub): только кнопка «Отправить на ПК» — байты уходят на компьютер частями, без Gemini.
  */
 public class ShareActivity extends Activity {
     private static final int MAX_CHARS = 20000; // как на сервере
@@ -41,6 +42,7 @@ public class ShareActivity extends Activity {
     private TextView result;
     private final List<View> buttons = new ArrayList<View>();
     private final List<Uri> images = new ArrayList<Uri>();
+    private final List<Uri> streams = new ArrayList<Uri>(); // любые присланные файлы — для «Отправить на ПК»
 
     /** Папка кэша для передачи картинок в MainActivity (там они читаются и сразу удаляются). */
     static File folder(Context context) {
@@ -68,8 +70,11 @@ public class ShareActivity extends Activity {
                 : "Изображение для вопроса J.a.r.v.i.s."));
         if (!images.isEmpty()) {
             imageActions(box);
+            sendAction(box);
+        } else if (!streams.isEmpty()) {
+            fileActions(box);
         } else if (shared.isEmpty()) {
-            box.addView(text("Принять можно только текст или ссылку.", 15, Palette.MUTED, false), spaced(12));
+            box.addView(text("Принять можно текст, ссылку или файл.", 15, Palette.MUTED, false), spaced(12));
         } else {
             TextView preview = text(shared.length() > PREVIEW_CHARS
                     ? shared.substring(0, PREVIEW_CHARS) + "…" : shared, 14, Palette.MUTED, false);
@@ -111,9 +116,7 @@ public class ShareActivity extends Activity {
     /** Только content:// (http и file: — нет): чужое приложение выдало право на чтение именно этого. */
     private void collectImages(Intent intent) {
         String type = intent.getType();
-        if (type == null || !type.startsWith("image/")) {
-            return;
-        }
+        boolean pictures = type != null && type.startsWith("image/");
         List<Uri> found = new ArrayList<Uri>();
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             Uri one = intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -127,7 +130,13 @@ public class ShareActivity extends Activity {
             }
         }
         for (Uri uri : found) {
-            if (uri != null && "content".equals(uri.getScheme()) && images.size() < Attachments.MAX) {
+            if (uri == null || !"content".equals(uri.getScheme())) {
+                continue;
+            }
+            if (streams.size() < Transfers.MAX_FILES) {
+                streams.add(uri);
+            }
+            if (pictures && images.size() < Attachments.MAX) {
                 images.add(uri);
             }
         }
@@ -182,6 +191,38 @@ public class ShareActivity extends Activity {
         });
         buttons.add(attach);
         box.addView(attach, spaced(14));
+    }
+
+    /** Присланные файлы (не изображения): только отправка на ПК. */
+    private void fileActions(LinearLayout box) {
+        box.addView(text(streams.size() == 1 ? "1 файл" : "Файлов: " + streams.size(), 15, Palette.TEXT, true),
+                spaced(14));
+        box.addView(text("Файл сохранится на рабочем столе компьютера (или в папке приёма из настроек на ПК); "
+                + "существующий файл не затирается. Чтобы разобрать документ, после отправки попросите Jarvis "
+                + "в чате: «разбери последний полученный файл».", 13, Palette.MUTED, false), spaced(8));
+        sendAction(box);
+    }
+
+    private void sendAction(LinearLayout box) {
+        if (prefs.getString("key", "").isEmpty()) {
+            if (images.isEmpty()) {
+                box.addView(text("Сначала настройте подключение к компьютеру.", 15, Palette.TEXT, false), spaced(12));
+            }
+            return;
+        }
+        View send = Ui.pill(this, "Отправить на ПК", images.isEmpty(), new View.OnClickListener() {
+            public void onClick(View v) {
+                enable(false);
+                Api api = new Api(prefs.getString("url", ""), prefs.getString("key", ""));
+                new Transfers(ShareActivity.this, api).send(streams, new Transfers.Done() {
+                    public void finished(String report) {
+                        show(report, Palette.GLASS);
+                    }
+                });
+            }
+        });
+        buttons.add(send);
+        box.addView(send, spaced(10));
     }
 
     /** Копия в кэш приложения (права на чужой Uri у MainActivity нет), затем — поле ввода чата. */

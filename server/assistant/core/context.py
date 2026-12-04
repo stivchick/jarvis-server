@@ -173,6 +173,8 @@ class ContextBuilder:
         self._generate = generate
         self._summaries = summaries
         self._resting: dict[str, float] = {}  # чат -> когда снова пробовать сжать после сбоя
+        # Персональный профиль (tools/profile.py): одна выжимка для чата, голоса, задач и Live, без запросов к LLM.
+        self.profile = None
 
     # ---------- чтение ----------
 
@@ -271,6 +273,12 @@ class ContextBuilder:
             if any(entry["category"] not in STYLE for entry in memories):
                 trust.private = True  # сведения о человеке: страницы в таком чате открываются по кнопке
             _as_model(contents, memory_note(memories))
+        personal = await self._profile(text)
+        if personal[0]:
+            if personal[1]:  # проект — сведения о человеке, как записи памяти
+                trust.reveal(personal[1])
+                trust.private = True
+            _as_model(contents, personal[0])
         if note:
             _as_model(contents, note)
         if image_note:
@@ -280,6 +288,15 @@ class ContextBuilder:
             last.parts.extend(images)
         contents.append(last)
         return contents
+
+    async def _profile(self, text: str) -> tuple[str, list[str]]:
+        if self.profile is None:
+            return "", []
+        try:
+            return await asyncio.to_thread(self.profile.note, text)
+        except Exception:
+            log.exception("Профиль не прочитан")
+            return "", []
 
     async def _relevant(self, text: str) -> list[dict[str, Any]]:
         if self._memory is None:

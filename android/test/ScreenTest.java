@@ -450,7 +450,7 @@ public class ScreenTest {
         assertEquals("", edit("Найти файл или папку").getText().toString());
         click("кино.mp4");
         assertFalse(shown("Скачать"));
-        assertTrue(ShadowToast.getTextOfLatestToast().contains("50 МБ"));
+        assertTrue(ShadowToast.getTextOfLatestToast().contains("не передаётся"));
         click("план.pdf");
         assertTrue(shown("Скачать"));
         shot(main, "files-folder");

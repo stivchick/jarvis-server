@@ -16,7 +16,7 @@ TMP = Path(tempfile.mkdtemp()).resolve()
 (TMP / "config.json").write_text(json.dumps({"folders": [], "apps": {}}), encoding="utf-8")
 os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off",
                   LIVE_ENABLED="1", GEMINI_LIVE_MODEL="fake-live", LIVE_IDLE_TIMEOUT_SECONDS="600",
-                  ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"), ASSISTANT_MCP_CONFIG=str(TMP / "mcp.json"))
 
 from fastapi.testclient import TestClient  # noqa: E402

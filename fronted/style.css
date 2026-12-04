@@ -553,3 +553,20 @@ input[type=checkbox]{flex:none;width:20px;height:20px;accent-color:var(--accent)
 @media (max-width:720px){.result{flex-direction:column}.result img{width:100%;height:auto;aspect-ratio:16/9}}
 .results-pane{width:100%;max-height:42vh;overflow:auto;text-align:left}
 .results-pane:empty{display:none}
+/* File Hub и профиль (server/FILES.md, server/INTELLIGENCE.md) */
+.file-cards{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.file-cards .card.item{margin:0}
+#hubNotices{position:fixed;right:20px;bottom:20px;z-index:30;display:flex;flex-direction:column;gap:8px;max-width:min(440px,calc(100vw - 40px))}
+#hubNotices .card{box-shadow:0 14px 40px rgba(0,0,0,.35)}
+.hub-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.hub-head input{flex:1;min-width:220px}
+#fileTabs #hubSend{margin-left:auto}
+#profileBox h2{font-size:16px;margin:18px 0 6px}
+#profileBox .pref select,#profileBox .pref input{min-width:180px;max-width:320px}
+#profileBox form.bar{flex-wrap:wrap}
+#profileBox form.bar input{flex:1;min-width:160px}
+.project-edit{display:flex;flex-direction:column;gap:8px}
+.qcard.mine>.icon{background:rgba(48,213,200,.16)}
+#hubNotices .card.item{flex-wrap:wrap;gap:8px}
+#hubNotices .card.item .what{flex:1 1 calc(100% - 64px);min-width:0}
+#hubNotices .card.item .what .name{overflow-wrap:anywhere}

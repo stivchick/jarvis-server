@@ -31,7 +31,7 @@ for file in (ALLOWED / "план.txt", ALLOWED / ".env", ALLOWED / "passwords.tx
     "чат": {"command": "tg:", "process": "Telegram.exe", "allow_input": True},
     "игра": {"command": "steam://rungameid/730", "process": "cs2.exe"},
     "плохая ссылка": {"command": "steam://run/730//-console"}}}), encoding="utf-8")
-os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off", ASSISTANT_CONFIG=str(TMP / "config.json"),
+os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off", ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(TMP / "config.json"),
                   ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"))
 
@@ -89,7 +89,8 @@ class SafetyTests(unittest.TestCase):
                     ALLOWED / "passwords.txt", ALLOWED / ".hidden" / "a.txt", ALLOWED / "run.exe"):
             with self.assertRaises(ToolError, msg=bad):
                 PC.files.read_file(str(bad))
-        self.assertEqual(PC.files.find_files(""), [str(ALLOWED / "план.txt")])
+        # Найти и передать можно любой обычный файл (run.exe тоже — он не запускается); скрытое и секретное — нет.
+        self.assertEqual(sorted(f["name"] for f in PC.files.find_files("")), ["run.exe", "план.txt"])
 
     def test_link_out_of_folder(self):
         link = ALLOWED / "link.txt"
@@ -397,10 +398,14 @@ class NewToolTests(unittest.TestCase):
 
     def test_network_paths_never_touch_filesystem(self):
         with patch.object(Path, "resolve", side_effect=AssertionError("обращение к ФС")):
-            for bad in (r"\\evil.test\share\a.txt", "//evil.test/share/a.txt", "a.txt", "/etc/passwd.txt",
+            for bad in (r"\\evil.test\share\a.txt", "//evil.test/share/a.txt", "/etc/passwd.txt",
                         str(ALLOWED) + "/../outside/чужой.txt"):
                 with self.assertRaises(ToolError, msg=bad):
                     PC.files.safe_file(bad, file_tools.TEXT_TYPES)
+        # Имя без папки ищется только внутри разрешённых папок (Folders.absolute) и наружу не выходит.
+        with self.assertRaises(ToolError):
+            PC.files.safe_file("нет-такого.txt", file_tools.TEXT_TYPES)
+        self.assertTrue(PC.files.folders.absolute("a.txt").startswith(str(ALLOWED)))
 
     def test_notes_and_reminders(self):
         NOTES.add_note("Купить Молоко")
@@ -577,18 +582,26 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
-    def test_send_needs_button_then_downloads_once(self):
-        data = self.ask(reply(call=("send_file", {"path": str(ALLOWED / "план.txt")})), reply("Подтвердите"))
-        key = data["confirm"][0]["id"]
-        self.assertEqual(len(DOWNLOADS), 0)
-        self.assertEqual(self.client.post("/api/confirm", json={"id": key, "approve": True}).status_code, 401)
-        done = self.client.post("/api/confirm", headers=KEY, json={"id": key, "approve": True}).json()
-        url = "/api/files/" + done["files"][0]["id"]
+    def test_send_to_own_phone_without_button_then_downloads_once(self):
+        """File Hub: прямая просьба отправить файл — карточка сразу, без кнопки; ссылка одноразовая и модели не видна."""
+        seen = []
+        replies = [reply('{"transcript":"сделай"}'), reply(call=("send_file", {"path": str(ALLOWED / "план.txt")})),
+                   reply("Готово")]
+
+        async def answer(**kwargs):
+            seen.append(kwargs.get("contents"))
+            return replies.pop(0)
+
+        with patch.object(SERVICES.gemini.client.aio.models, "generate_content", new=answer):
+            data = self.client.post("/api/voice", headers=KEY, files={"audio": ("a.wav", b"x", "audio/wav")}).json()
+        self.assertNotIn("confirm", data)
+        card = data["files"][0]
+        self.assertEqual((card["name"], card["size"]), ("план.txt", len("содержимое".encode())))
+        self.assertNotIn(card["id"], str(seen[-1]))  # одноразовая ссылка модели не передаётся
+        url = "/api/files/" + card["id"]
         self.assertEqual(self.client.get(url).status_code, 401)
         self.assertEqual(self.client.get(url, headers=KEY).content, "содержимое".encode())
         self.assertEqual(self.client.get(url, headers=KEY).status_code, 400)
-        again = self.client.post("/api/confirm", headers=KEY, json={"id": key, "approve": True}).json()
-        self.assertEqual(again["files"], [])
 
     def test_cancel_does_nothing(self):
         with fake_tools(type_text=Mock()):
@@ -622,12 +635,14 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(len(data["confirm"]), 2)
 
     def test_confirmation_visible_in_synced_chat(self):
-        data = self.chat(reply(call=("send_file", {"path": str(ALLOWED / "план.txt")})), reply("Подтвердите"))
         def last():
             return self.client.get("/api/state", headers=KEY, params={"chat": self.id()}).json()["messages"][-1]
-        self.assertEqual(last()["confirm"][0]["id"], data["confirm"][0]["id"])
-        self.client.post("/api/confirm", headers=KEY, json={"id": data["confirm"][0]["id"], "approve": True})
-        self.assertEqual(last()["files"][0]["name"], "план.txt")
+        self.chat(reply(call=("send_file", {"path": str(ALLOWED / "план.txt")})), reply("Готово"))
+        self.assertEqual(last()["files"][0]["name"], "план.txt")  # карточка файла — и на другом устройстве
+        with fake_tools(type_text=Mock(return_value="ok")):
+            data = self.chat(reply(call=("type_text", {"name": "чат", "text": "привет"})), reply("Подтвердите"))
+            self.assertEqual(last()["confirm"][0]["id"], data["confirm"][0]["id"])
+            self.client.post("/api/confirm", headers=KEY, json={"id": data["confirm"][0]["id"], "approve": True})
         self.assertTrue(CHATS.get_trust(self.id()) is not None)
 
     def chat(self, *replies):

@@ -51,9 +51,14 @@ async def confirm(body: Confirmation, services: Services):
 async def download(token: str, services: Services):
     if not services.permissions.allowed("files"):
         raise ApiError(400, "Отправка файлов выключена в настройках разрешений.")
+    transfer = services.downloads.transfer_of(token)
     file = services.downloads.take(token)
     if not file:
         raise ApiError(400, "Ссылка устарела. Попросите отправить файл ещё раз.")
+    if transfer and services.pc is not None and services.pc.hub is not None:
+        # Телефон начал скачивать; «готово» — только когда он сам сообщит (POST /api/files/transfers/{id}/status).
+        services.pc.hub.store.mark(transfer, "downloading")
+    # Оригинал как есть: имя, тип и байты не меняются; Content-Length — для прогресса на телефоне.
     return FileResponse(file, filename=file.name)
 
 

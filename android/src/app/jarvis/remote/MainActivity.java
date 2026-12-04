@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
     private static final int PICK_FOLDER = 5;
     private static final int PICK_IMAGES = 6;
     private static final int TAKE_PHOTO = 7;
+    private static final int SEND_TO_PC = 8;
     static final String SHARED_IMAGES = "shared_images"; // ShareActivity: картинки лежат в кэше, в extras — только флаг
     private static final int POLL_MS = 4000;
 
@@ -88,6 +89,7 @@ public class MainActivity extends Activity {
     private long startedAt;
     private boolean busy;
     private String pendingFileId;
+    private int pendingTransfer;
     private boolean ttsReady;
     private boolean ttsChecked;
     private long askedAt;         // когда отправлен текущий запрос
@@ -162,6 +164,8 @@ public class MainActivity extends Activity {
 
     // Файлы и задачи
     private FilesBrowser browser;
+    private LinearLayout userQuick;
+    private String quickSignature = "";
     private View explorer;       // раздел «Проводник»
     private View recent;         // раздел «Недавние»
     private View browserPanel;   // выбор и скачивание в проводнике
@@ -182,6 +186,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         if (state != null) {
             pendingFileId = state.getString("file");
+            pendingTransfer = state.getInt("transfer");
         } else {
             PhotoProvider.file(this).delete(); // снимок камеры, оставшийся от прерванного запуска
         }
@@ -408,6 +413,7 @@ public class MainActivity extends Activity {
             setStatus("Готов");
         }
         noticeStop(data.optJSONObject("speech"));
+        drawQuick(data.optJSONArray("quick"));
         JSONObject voice = data.optJSONObject("voice");
         if (voice != null && voice.optInt("follow_up") != prefs.getInt("followUp", 0)) {
             prefs.edit().putInt("followUp", voice.optInt("follow_up")).apply();
@@ -1840,7 +1846,8 @@ public class MainActivity extends Activity {
     }
 
     private void offerFile(final JSONObject file) {
-        add(pill("Сохранить: " + file.optString("name"), false, new View.OnClickListener() {
+        String size = file.has("size") ? " · " + FilesBrowser.size(file.optLong("size")) : "";
+        add(pill("Скачать: " + file.optString("name") + size, false, new View.OnClickListener() {
             public void onClick(View v) {
                 saveFile(file);
             }
@@ -1849,6 +1856,7 @@ public class MainActivity extends Activity {
 
     private void saveFile(JSONObject file) {
         pendingFileId = file.optString("id");
+        pendingTransfer = file.optInt("transfer");
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
@@ -1872,6 +1880,12 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (code == SEND_TO_PC) {
+            if (result == RESULT_OK) {
+                sendFiles(Transfers.chosen(data));
+            }
+            return;
+        }
         if (code == PICK_FOLDER) {
             if (result == RESULT_OK && data != null) {
                 browser.folderChosen(data.getData());
@@ -1887,14 +1901,21 @@ public class MainActivity extends Activity {
         }
         final Uri target = data.getData();
         final String id = pendingFileId;
+        final int transfer = pendingTransfer;
         request("Скачиваю...", new Job() {
             public Api.Reply call(Api api) throws Exception {
+                Api.Reply failed;
                 try (OutputStream out = getContentResolver().openOutputStream(target)) {
-                    return api.download(id, out);
+                    failed = api.download(id, out);
                 }
+                if (failed == null) {
+                    Transfers.downloaded(api, transfer); // история передач: файл на телефоне
+                }
+                return failed;
             }
         }, new Done() {
             public void ok(JSONObject ignored) {
+                notice("Файл сохранён на телефоне.");
             }
         });
     }
@@ -1903,6 +1924,7 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("file", pendingFileId);
+        state.putInt("transfer", pendingTransfer);
         state.putInt("tab", tab);
     }
 
@@ -2449,6 +2471,39 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
+    /** «Отправить файл на ПК»: системный выбор файлов (любые, несколько). */
+    void sendToPc() {
+        if (prefs.getString("key", "").isEmpty()) {
+            notice("Сначала настройте подключение к компьютеру.");
+            return;
+        }
+        Transfers.pick(this, SEND_TO_PC);
+    }
+
+    void sendFiles(java.util.List<Uri> files) {
+        if (files.isEmpty()) {
+            return;
+        }
+        new Transfers(this, api()).send(files, new Transfers.Done() {
+            public void finished(String report) {
+                new android.app.AlertDialog.Builder(MainActivity.this).setTitle("Передача на ПК")
+                        .setMessage(report).setPositiveButton("Готово", null).show();
+                if (tab == FILES && exploring) {
+                    browser.refreshList();
+                }
+            }
+        });
+    }
+
+    /** История передач файлов в обе стороны. */
+    void showTransfers() {
+        if (prefs.getString("key", "").isEmpty()) {
+            notice("Сначала настройте подключение к компьютеру.");
+            return;
+        }
+        new Transfers(this, api()).history();
+    }
+
     void notice(String text) {
         Toast.makeText(this, text, Toast.LENGTH_LONG).show();
     }
@@ -2769,6 +2824,8 @@ public class MainActivity extends Activity {
     private View quickCommands() {
         LinearLayout chips = row();
         chips.setPadding(dp(16), 0, dp(8), dp(10));
+        userQuick = row();
+        chips.addView(userQuick);
         chips.addView(chip("Покажи экран", new View.OnClickListener() {
             public void onClick(View v) {
                 askMonitors();
@@ -2790,6 +2847,54 @@ public class MainActivity extends Activity {
         view.setHorizontalScrollBarEnabled(false);
         view.addView(chips);
         return view;
+    }
+
+    /** Быстрые кнопки пользователя (server/INTELLIGENCE.md): первыми, из /api/state; правка — в «Память → Профиль». */
+    private void drawQuick(JSONArray quick) {
+        String signature = String.valueOf(quick);
+        if (userQuick == null || signature.equals(quickSignature)) {
+            return;
+        }
+        quickSignature = signature;
+        userQuick.removeAllViews();
+        for (int i = 0; quick != null && i < quick.length(); i++) {
+            final JSONObject q = quick.optJSONObject(i);
+            if (q == null) {
+                continue;
+            }
+            userQuick.addView(chip(q.optString("label"), new View.OnClickListener() {
+                public void onClick(View v) {
+                    runQuick(q);
+                }
+            }), gapRight());
+        }
+    }
+
+    /** Фразу пользователь отправляет сам; программы и сайты открывает сервер с проверкой прав. */
+    private void runQuick(JSONObject q) {
+        final String id = q.optString("id");
+        request("Выполняю...", new Job() {
+            public Api.Reply call(Api api) throws Exception {
+                return api.send("POST", "/api/profile/quick/" + Uri.encode(id) + "/run", null);
+            }
+        }, new Done() {
+            public void ok(JSONObject r) {
+                if (!r.optString("say").isEmpty()) {
+                    compose(r.optString("say"), true);
+                } else if ("desktop".equals(r.optString("screen"))) {
+                    show(FILES);
+                    section(true);
+                    browser.desktop();
+                } else if ("recent".equals(r.optString("screen"))) {
+                    show(FILES);
+                    section(false);
+                } else if ("send_to_pc".equals(r.optString("screen"))) {
+                    sendToPc();
+                } else if (!r.optString("text").isEmpty()) {
+                    notice(r.optString("text"));
+                }
+            }
+        });
     }
 
     /** «Открой …» — первая папка проводника; пока он не открывался, кнопки нет. */

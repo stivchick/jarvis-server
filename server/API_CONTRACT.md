@@ -49,8 +49,33 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
 выполнится, с аргументами; если в них сведения из долговременной памяти, в конце отдельная строка об этом.
 
 - `POST /api/confirm`, JSON `{"id": "...", "approve": true}` → `{"reply_text": "...", "files": [{"id","name","size"}]}`;
+  у `/api/chat` и `/api/voice` тоже может быть `files` (`send_file` без кнопки, server/FILES.md): у записи ещё
+  `kind`, `source: "pc"`, `transfer` (номер в истории передач); то же сохраняется в `messages[].files`;
   у кнопки задачи ещё `task_id` — задача после решения продолжается сама.
 - `GET /api/files/{id}` → файл. Ссылка одноразовая, действует 10 минут.
+
+## JARVIS File Hub: `/api/files/…` (server/FILES.md)
+Нужны управление ПК и разрешение `files`; ошибки — 400 с `detail`, у прежнего сервера адресов нет (404).
+
+- `GET /api/files/desktop?sort=name|date|size|type&query=&offset=` — как `GET /api/browse?root=-1`.
+- `GET /api/files/recent?days=14&kind=&query=&limit=30` → `{"items": [{"name","size","modified","root","path",
+  "desktop","sendable"}]}`.
+- Телефон → ПК: `POST /api/files/upload` `{"name","size","root"?,"path"?}` → `{"upload","transfer","name","size",
+  "received":0,"chunk","folder"}`; `PUT /api/files/upload/{upload}?offset=N` (тело — байты, до 16 МБ, 413 больше) →
+  `{"received"}`; `GET /api/files/upload/{upload}` — сколько принято; `POST /api/files/upload/{upload}/finish`
+  `{"sha256"?}` → запись истории и `message` («Файл сохранён на рабочем столе компьютера: …»); `DELETE` — отмена.
+- `GET /api/files/transfers?limit=50` → `{"items": [{"id","direction":"to_phone|to_pc","name","saved_name","size",
+  "received","status":"ready|downloading|sending|done|cancelled|error","kind","folder","exists","created",
+  "updated"}], "chunk", "max_bytes", "max_text", "receive_folder"}`.
+- `POST /api/files/transfers/{id}/status` `{"status":"downloading|done|error"}` — клиент после скачивания.
+- `GET /api/files/received?since=UNIX` — полученные за 15 минут, для уведомления окна на ПК.
+- Только окно на ПК (`require_open`): `POST /api/files/transfers/{id}/open` и `/reveal`.
+- `PUT /api/files/settings` `{"receive_folder": "desktop|путь разрешённой папки"}` → `{"receive_folder","folder"}`.
+
+## Профиль: `/api/profile` (server/INTELLIGENCE.md)
+`GET /api/profile` → `{"prefs": [{"key","title","value","options","titles"}], "aliases": [{"alias","kind","target"}],
+"alias_kinds", "projects": [...], "project_fields", "quick": [{"id","label","action","target"}], "quick_actions",
+"suggestions": [{"label","action","target","count"}]}`. Изменения — см. INTELLIGENCE.md; ошибки — 400 с `detail`.
 
 ## Разметка ответов
 `reply_text` и `text` сообщений `assistant` и `note` могут содержать ограниченную разметку: `## заголовок`,
@@ -71,7 +96,7 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
   Точный файл добавляется в список. Если это слова из имени, приходит ещё `matches: ["полный путь"]` и ничего не
   добавляется: клиент повторяет запрос с выбранным путём. Ссылка скачивается на ПК по правилам белого списка и
   попадает в список после загрузки. Если загрузка дольше 40 секунд, ответ приходит раньше, а итог — сообщением
-  `note` в чат `session_id` (без него или если такого чата ещё нет — в последний). Файлы только из `folders`, типы как у отправки, до 50 МБ.
+  `note` в чат `session_id` (без него или если такого чата ещё нет — в последний). Файлы только из `folders`, типы как у отправки, до `TRANSFER_MAX_MB`.
 - `POST /api/shelf/{id}/open` и `/api/shelf/{id}/reveal` → `{"ok": true}` — открыть файл из списка или показать его в
   папке. Условия те же, что у `/api/browse/open`.
 - `POST /api/shelf/{id}/link` → `{"id": "...", "name": "...", "size": 0}` — новая одноразовая ссылка для
@@ -83,13 +108,16 @@ JSON `{"message": "до 4000 символов", "session_id": "..."}`. Отве�
 только номер папки `root` и путь внутри неё через `/`.
 
 - `GET /api/browse` → `{"roots": [{"root": 0, "name": "Assistant", "folder": "~\\Documents\\Assistant"}]}` — папки
-  из `folders`, которые есть и доступны.
+  из `folders`, которые есть и доступны. Первым может идти `{"root": -1, "name": "Рабочий стол", "desktop": true}`:
+  только файлы прямо на рабочем столе; папка на нём — с `root`/`path` разрешённой папки или с `locked: true`.
+  Параметр `sort` (`name`, `date`, `size`, `type`); у записей есть `kind` (pdf, document, table, image…).
+  `sendable` — тип и размер в пределе `TRANSFER_MAX_MB` (а не прежние 50 МБ); программы и секретные типы не видны.
 - `GET /api/browse?root=0&path=Отчёты/2026&query=итог&offset=0` →
   `{"root": 0, "path": "Отчёты/2026", "entries": [{"name": "итог.pdf", "folder": false, "size": 1024,
   "modified": 1764550000, "sendable": true}], "total": 1, "next": null}`. Сначала папки, потом файлы по названию, не
   больше 100; `next` — `offset` следующей части или `null`; `total` — сколько всего подошло. `query` — часть названия
   в этой папке, без вложенных, регистр не важен. `modified` — Unix-время в секундах; у папки `size` 0 и
-  `sendable` false. `sendable: false` у файла — больше 50 МБ. Отдаются только названия и свойства.
+  `sendable` false. `sendable: false` у файла — больше предела или программа. Отдаются только названия и свойства.
 - `POST /api/browse/link`, JSON `{"root": 0, "path": "Отчёты/2026/итог.pdf"}` →
   `{"id": "...", "name": "итог.pdf", "size": 1024}` — одноразовая ссылка для `GET /api/files/{id}`. Путь проверяется
   заново. В список `shelf` файл не добавляется.
@@ -199,7 +227,9 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
   "speech": {"rate": 1.4, "stop_id": 1764550000000, "stopped_ago": 2.5},
   "voice": {"follow_up": 8},
   "alerts": [{"id": 1764550000000, "text": "Температура видеокарты 85°.", "at": 1764550000}],
-  "system": {"cpu_percent": 42.0, "ram_percent": 68.0, "disk_percent": 72.0}
+  "system": {"cpu_percent": 42.0, "ram_percent": 68.0, "disk_percent": 72.0},
+  "quick": [{"id": "...", "label": "Телеграм", "action": "app", "target": "telegram"}],
+  "file_hub": {"desktop": true, "max_bytes": 1073741824}
 }
 ```
 `reminders.upcoming` идёт по времени: ближайший раз каждого напоминания (не больше 20 напоминаний) и
@@ -213,6 +243,9 @@ JSON `{"action": "summarize|translate|note|open", "text": "до 20000 симво
 `voice.follow_up` — сколько секунд после ответа разговор ждёт продолжения. `alerts` — сработавшие триггеры за сутки, не
 больше 20; `id` только растёт, в том числе после перезапуска. Клиент показывает каждое один раз и голосом не читает: это
 делает компьютер. У прежнего сервера этих полей нет.
+
+`quick` — быстрые кнопки пользователя, `file_hub` — есть ли рабочий стол и предел файла (server/FILES.md,
+INTELLIGENCE.md). У прежнего сервера полей нет.
 
 `system` — нагрузка ПК для главного экрана; `disk_percent` — системный диск, `null`, если не прочитан.
 

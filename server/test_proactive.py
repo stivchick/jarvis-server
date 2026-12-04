@@ -21,7 +21,7 @@ ALLOWED.mkdir()
 (TMP / "config.json").write_text(json.dumps({"folders": [str(ALLOWED)], "apps": {
     "блокнот": {"command": "notepad.exe", "process": "notepad.exe"}}}), encoding="utf-8")
 os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off",
-                  ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"))
 
 from fastapi.testclient import TestClient

@@ -221,6 +221,24 @@ public final class Api {
         }
     }
 
+    /** Часть файла для отправки на ПК (PUT, сырые байты, первые length из data). */
+    public Reply putBytes(String path, byte[] data, int length) throws IOException {
+        HttpURLConnection c = open(path);
+        try {
+            c.setRequestMethod("PUT");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/octet-stream");
+            c.setFixedLengthStreamingMode(length);
+            try (OutputStream out = c.getOutputStream()) {
+                out.write(data, 0, length);
+            }
+            int status = c.getResponseCode();
+            return new Reply(status, text(status < 400 ? c.getInputStream() : c.getErrorStream()));
+        } finally {
+            c.disconnect();
+        }
+    }
+
     /** Снимок монитора ПК. Картинка пишется в out, и возвращается null; при ошибке — ответ сервера. */
     public Reply screenshot(int monitor, OutputStream out) throws IOException {
         HttpURLConnection c = open("/api/screen");

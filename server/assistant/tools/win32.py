@@ -4,6 +4,7 @@ import ctypes
 import os
 import threading
 import time
+from pathlib import Path
 
 from assistant.errors import ToolError
 
@@ -250,3 +251,34 @@ def send_char(char: str) -> None:
             event.u.ki = KeyInput(0, unit, flags, 0, 0)
         if user32.SendInput(2, events, ctypes.sizeof(Input)) != 2:
             raise ToolError("Windows не приняла ввод (возможно, программа запущена от администратора).")
+
+
+def desktop_folder() -> Path | None:
+    """Настоящий рабочий стол текущего пользователя (FOLDERID_Desktop): с перенаправлением, OneDrive, другим диском и
+    кириллицей. None — не Windows или папки нет."""
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+
+    class Guid(ctypes.Structure):
+        _fields_ = [("data1", wintypes.DWORD), ("data2", wintypes.WORD), ("data3", wintypes.WORD),
+                    ("data4", ctypes.c_ubyte * 8)]
+
+    # {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+    folder_id = Guid(0xB4BFCC3A, 0xDB2C, 0x424C, (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41))
+    shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    shell.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(Guid), wintypes.DWORD, wintypes.HANDLE,
+                                           ctypes.POINTER(ctypes.c_wchar_p)]
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    found = ctypes.c_wchar_p()
+    try:
+        if shell.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(found)) != 0 or not found.value:
+            return None
+        place = Path(found.value)
+    finally:
+        ole.CoTaskMemFree(found)
+    try:
+        place = place.resolve()
+    except OSError:
+        return None
+    return place if place.is_dir() else None

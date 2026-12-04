@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 import webbrowser
+from typing import Any
 from urllib.parse import quote_plus, urlsplit
 
 from assistant.config import AppSpec, PcConfig
@@ -60,6 +61,9 @@ class AppCatalog:
 
     def __init__(self, config: PcConfig) -> None:
         self.config = config
+        # Персональный профиль (storage/profile.py): алиасы программ и браузер по умолчанию. Выбирает только среди
+        # программ из config.json — нового не разрешает.
+        self.profile: Any = None
 
     def names(self) -> list[str]:
         return list(self.config.apps)
@@ -67,10 +71,27 @@ class AppCatalog:
     def matches(self, name: str) -> list[tuple[str, AppSpec]]:
         """Подходящие программы: точное название или псевдоним, иначе — по разговорному названию (KNOWN), основе слова
         («телегу») и имени процесса или команды. Несколько — значит, нужен выбор."""
+        return self._matches(name, personal=True)
+
+    def _matches(self, name: str, personal: bool) -> list[tuple[str, AppSpec]]:
         wanted = _norm(name)
         if not wanted:
             return []
-        exact = [(key, app) for key, app in self.config.apps.items() if wanted == key or wanted in app.aliases]
+        # Порядок: точное название из config.json, алиас пользователя («работа» — VS Code), браузер по умолчанию,
+        # псевдонимы из config.json, разговорные названия. Явно названная программа всегда важнее предпочтения.
+        named = [(key, app) for key, app in self.config.apps.items() if wanted == key]
+        if named:
+            return named[:1]
+        if personal and self.profile is not None:
+            target = self.profile.alias_target(name, "app")
+            found = self._matches(target, personal=False) if target else []
+            if len(found) == 1:
+                return found
+            if wanted in ("браузер", "browser"):
+                preferred = self.preferred_browser()
+                if preferred:
+                    return [preferred]
+        exact = [(key, app) for key, app in self.config.apps.items() if wanted in app.aliases]
         if exact:
             return exact[:1]
         tokens = {wanted}
@@ -97,7 +118,20 @@ class AppCatalog:
             return []
         identity = _identity(*found)
         known = [v for canonical, variants in KNOWN.items() if canonical in identity for v in (canonical, *variants)]
-        return [found[0], *found[1].aliases, *known]
+        personal = []
+        if self.profile is not None:  # пользователь мог назвать программу своим словом
+            personal = [a["alias"] for a in self.profile.aliases("app")
+                        if (self._matches(a["target"], personal=False) or [(None,)])[0][0] == found[0]]
+            preferred = self.preferred_browser()
+            if preferred and preferred[0] == found[0]:
+                personal += ["браузер", "browser"]
+        return [found[0], *found[1].aliases, *known, *personal]
+
+    def preferred_browser(self) -> tuple[str, AppSpec] | None:
+        """Браузер из предпочтений, если это разрешённая программа-браузер."""
+        wanted = self.profile.pref("browser") if self.profile is not None else ""
+        found = self._matches(wanted, personal=False) if wanted else []
+        return found[0] if len(found) == 1 and self._browser(*found[0]) else None
 
     def get(self, name: str) -> AppSpec:
         """Разрешённая программа или отказ."""
@@ -253,9 +287,11 @@ class AppTools:
         if parts.scheme not in ("http", "https") or not parts.netloc or any(c.isspace() for c in url):
             raise ToolError("Можно открывать только адреса http и https.")
         web.check_public_name(url)  # браузер пользователя — с его входами в роутер и домашние сервисы
-        browser = self._catalog.config.apps.get(BROWSER_APP)
+        preferred = self._catalog.preferred_browser()  # браузер по умолчанию для Джарвиса, если задан
+        key = preferred[0] if preferred else BROWSER_APP
+        browser = self._catalog.config.apps.get(key)
         if browser and browser.command:
-            self._catalog.get(BROWSER_APP)  # проверка на запрещённые программы
+            self._catalog.get(key)  # проверка на запрещённые программы
             self._check_launch(browser)
             try:
                 subprocess.Popen([os.path.expandvars(browser.command), url])

@@ -2,8 +2,9 @@
 
 Это не инструмент модели: сюда ведут только действия пользователя (api/browse.py). Наружу уходят названия и
 свойства, а сам файл — лишь по ссылке на выбранный. Клиент не присылает полных путей: только номер папки из
-folders и путь внутри неё. Видно то, что можно получить на телефон: папки и файлы типов SEND_TYPES, а
-в окне на самом ПК (local) ещё и то, что можно открыть, — OPEN_TYPES. Скрытых
+folders и путь внутри неё (номер -1 — рабочий стол: только то, что лежит прямо на нём; вложенная папка открывается,
+лишь если она есть в folders, иначе видна с отметкой locked). Видно всё, что можно получить на телефон: папки и
+обычные файлы любых типов; открыть в окне на самом ПК (local) можно типы OPEN_TYPES. Скрытых
 (точка или атрибут Windows), секретных, системных и ведущих за пределы folders не видно, и по пути в них не зайти."""
 
 import os
@@ -16,9 +17,11 @@ from assistant.config import PROJECT_DIR
 from assistant.errors import ToolError
 from assistant.tools import guard
 from assistant.tools.fileops import FileOps
-from assistant.tools.files import MAX_SEND_BYTES, OPEN_TYPES, SEND_TYPES, SKIPPED_DIRS, Folders, FileTools, check_secret
+from assistant.tools.files import ANY_TYPE, OPEN_TYPES, SKIPPED_DIRS, Folders, FileTools, check_secret, kind_of
 
 PAGE = 100
+DESKTOP = -1  # номер «Рабочего стола» среди мест проводника
+SORTS = ("name", "date", "size", "type")
 MAX_PATH_CHARS = 1000
 MAX_QUERY_CHARS = 200
 HIDDEN = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2) | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0x4)
@@ -60,6 +63,8 @@ class FolderBrowser:
 
     def roots(self) -> list[dict[str, Any]]:
         found = []
+        if self._folders.desktop is not None:
+            found.append({"root": DESKTOP, "name": "Рабочий стол", "folder": "Рабочий стол", "desktop": True})
         for number, root in enumerate(self._folders.roots):
             try:
                 if self._locate(number, []).is_dir():
@@ -68,10 +73,22 @@ class FolderBrowser:
                 continue
         return found
 
+    def address(self, file: Path) -> tuple[int, str] | None:
+        """Где файл в проводнике: номер места и путь внутри — чтобы клиент мог скачать или открыть его."""
+        for number, root in enumerate(self._folders.roots):
+            if file.is_relative_to(root):
+                return number, file.relative_to(root).as_posix()
+        if self._folders.on_desktop(file):
+            return DESKTOP, file.name
+        return None
+
     def entries(self, number: int, path: str = "", query: str = "", offset: int = 0,
-                local: bool = False) -> dict[str, Any]:
-        """Сначала папки, потом файлы, по PAGE штук. query — часть названия в этой папке, без вложенных."""
+                local: bool = False, sort: str = "name") -> dict[str, Any]:
+        """Сначала папки, потом файлы, по PAGE штук. query — часть названия в этой папке, без вложенных.
+        sort: name, date (новые первыми), size (большие первыми), type."""
         parts = _split(path)
+        if number == DESKTOP and parts:
+            raise ToolError("Вложенные папки рабочего стола открываются, только если они добавлены в folders.")
         folder = self._locate(number, parts)
         if not folder.is_dir():
             raise ToolError(CLOSED)
@@ -90,7 +107,9 @@ class FolderBrowser:
                         found.append(entry)
         except OSError as exc:
             raise ToolError("Не удалось прочитать папку: нет доступа или она пропала.") from exc
-        found.sort(key=lambda e: (not e["folder"], e["name"].casefold(), e["name"]))
+        keys = {"date": lambda e: -e["modified"], "size": lambda e: -e["size"],
+                "type": lambda e: (e.get("kind", ""), e["name"].casefold())}
+        found.sort(key=lambda e: (not e["folder"], keys.get(sort, lambda x: ())(e), e["name"].casefold(), e["name"]))
         offset = max(0, offset)
         return {"root": number, "path": "/".join(parts), "entries": found[offset:offset + PAGE],
                 "total": len(found), "next": offset + PAGE if offset + PAGE < len(found) else None}
@@ -105,7 +124,7 @@ class FolderBrowser:
         if not parts:
             raise ToolError(CLOSED)
         file = self._locate(number, parts)
-        return self._files.link(self._files.safe_file(str(file), SEND_TYPES))
+        return self._files.link(self._files.safe_file(str(file), ANY_TYPE))
 
     def open(self, number: int, path: str) -> None:
         """Открыть файл программой по умолчанию. Только из окна на ПК."""
@@ -138,15 +157,21 @@ class FolderBrowser:
             return None
         is_folder = stat.S_ISDIR(info.st_mode)
         kinds = {target.suffix.lower(), Path(item.name).suffix.lower()}  # и настоящее имя, и имя ссылки
-        if not is_folder and not (stat.S_ISREG(info.st_mode) and kinds <= (OPEN_TYPES if local else SEND_TYPES)):
-            return None
+        if not is_folder and (not stat.S_ISREG(info.st_mode) or kinds & guard.SCRIPT_TYPES):
+            return None  # команды и сценарии (.bat, .lnk…) в проводнике не показываются
         entry = {"name": item.name, "folder": is_folder, "size": 0 if is_folder else info.st_size,
-                 "modified": int(info.st_mtime),
-                 "sendable": not is_folder and kinds <= SEND_TYPES and info.st_size <= MAX_SEND_BYTES}
-        return {**entry, "openable": not is_folder} if local else entry
+                 "modified": int(info.st_mtime), "kind": "folder" if is_folder else kind_of(item.name),
+                 "sendable": not is_folder and self._files.sendable(target, info.st_size)}
+        if is_folder and number == DESKTOP:
+            # Вложенная папка рабочего стола: внутрь — только по folders (там её номер и путь), иначе закрыта.
+            inside = self.address(target) if any(target.is_relative_to(r) for r in self._folders.roots) else None
+            entry.update({"root": inside[0], "path": inside[1]} if inside else {"locked": True})
+        return {**entry, "openable": not is_folder and kinds <= OPEN_TYPES} if local else entry
 
     def _locate(self, number: int, parts: list[str]) -> Path:
         """Настоящий путь: внутри folders, не системный, и на всём пути нет ничего скрытого и секретного."""
+        if number == DESKTOP and self._folders.desktop is not None and len(parts) <= 1:
+            return self._desktop_entry(parts)
         if not 0 <= number < len(self._folders.roots):
             raise ToolError("Такой папки нет. Обновите список.")
         written = self._folders.roots[number]
@@ -163,6 +188,22 @@ class FolderBrowser:
                 current = current / part
                 if not _visible(part, os.lstat(current)):
                     raise ToolError(CLOSED)
+        except (OSError, ValueError) as exc:
+            raise ToolError(CLOSED) from exc
+        return real
+
+    def _desktop_entry(self, parts: list[str]) -> Path:
+        """Сам рабочий стол или то, что лежит прямо на нём: те же проверки, что у Folders.locate."""
+        desktop = self._folders.desktop
+        if not parts:
+            return desktop
+        try:
+            if not _visible(parts[0], os.lstat(desktop / parts[0])):
+                raise ToolError(CLOSED)
+            real, _ = self._folders.locate(str(desktop / parts[0]))
+            real = guard.check(real)
+            if not _visible(real.name, os.lstat(real)):
+                raise ToolError(CLOSED)
         except (OSError, ValueError) as exc:
             raise ToolError(CLOSED) from exc
         return real

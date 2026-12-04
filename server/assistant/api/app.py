@@ -13,8 +13,9 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from assistant.api import (actions, automations, browse, chat, integrations, memory, screen, share, shelf, speech,
-                           sync, tasks, vision, wake, live, search)
+from assistant.api import (actions, automations, browse, chat, hub, integrations, memory, profile, screen, share, shelf,
+                           speech, sync, tasks, vision, wake, live, search)
+from assistant.tools.hub import MAX_CHUNK_BYTES
 from assistant.vision.images import MAX_BYTES as IMAGE_BYTES
 from assistant.config import PROJECT_DIR
 from assistant.container import Container
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 
 CLIENT_FOLDERS = ("fronted", "frontend")
 POLLED_PATHS = ("/api/reminders", "/api/state", "/api/tts/wait", "/api/wake/pause",
-                "/api/voice/pause", "/api/tasks", "/api/notifications")  # частый опрос не засоряет журнал
+                "/api/voice/pause", "/api/tasks", "/api/notifications", "/api/files/received")  # частый опрос не засоряет журнал
 FORM_OVERHEAD = 64 * 1024
 
 
@@ -58,6 +59,10 @@ def _reject(request: Request, container: Container) -> JSONResponse | None:
     if request.url.path == "/api/vision/attachments":  # изображение: свой предел, проверяется и при чтении
         if length.isdigit() and int(length) > IMAGE_BYTES:
             return _error(413, f"Изображение больше {IMAGE_BYTES // 1024 // 1024} МБ.")
+        return None
+    if request.url.path.startswith("/api/files/upload/") and request.method == "PUT":  # часть файла File Hub
+        if length.isdigit() and int(length) > MAX_CHUNK_BYTES:
+            return _error(413, f"Часть файла больше {MAX_CHUNK_BYTES // 1024 // 1024} МБ.")
         return None
     if length.isdigit() and int(length) > settings.max_audio_bytes + FORM_OVERHEAD:
         return _error(400, f"Файл слишком большой. Максимум {settings.max_audio_mb:g} МБ.")
@@ -95,8 +100,9 @@ def create_app(container: Container) -> FastAPI:
     async def validation_error(_: Request, exc: RequestValidationError):
         return _error(400, "Неверный запрос: для /api/voice нужен файл audio, для /api/chat — поле message.")
 
-    for module in (sync, actions, screen, speech, chat, share, shelf, browse, wake, memory, tasks, automations,
-                   integrations, vision, live, search):
+    # hub — раньше actions: его /api/files/desktop и др. не должны попасть в /api/files/{token}.
+    for module in (hub, profile, sync, actions, screen, speech, chat, share, shelf, browse, wake, memory, tasks,
+                   automations, integrations, vision, live, search):
         app.include_router(module.router)
     _mount_client(app)
     return app

@@ -17,7 +17,7 @@ from unittest.mock import patch
 TMP = Path(tempfile.mkdtemp()).resolve()
 (TMP / "config.json").write_text(json.dumps({"folders": [], "apps": {}}), encoding="utf-8")
 os.environ.update(TUNNEL="0", API_ACCESS_KEY="s" * 32, SEMANTIC_MODEL="off", HISTORY_SUMMARY="0",
-                  ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"))
 
 from fastapi.testclient import TestClient  # noqa: E402

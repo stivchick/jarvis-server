@@ -263,6 +263,8 @@
       renderTasks();
       auto.sync(data.proactive);
       renderShelf();
+      renderQuick();
+      hub.poll(); // «Получен файл» — только в окне на этом ПК
       if (document.body.dataset.view === 'files') files.refresh();
     } catch (e) {
       const same = serverUrl() === location.origin; // страницу отдал сам ассистент
@@ -631,6 +633,11 @@
     });
   }
   $('quick').replaceChildren(...quickCards());
+  // Свои быстрые кнопки пользователя (вкладка «Память» → «Профиль») — первыми, перед встроенными.
+  function renderQuick() {
+    if (!changed('quick', [state.quick || []])) return;
+    $('quick').replaceChildren(...hub.quickButtons(), ...quickCards());
+  }
   // Приветствие пустого чата: один элемент со своей сферой, вставляется заново при перерисовке ленты.
   let greeting = null;
   function welcome() {
@@ -821,12 +828,9 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
+  // Карточка файла (server/FILES.md): имя, размер, вид, «Скачать», на этом ПК — «Открыть на ПК».
   function offerFile(file, parent) {
-    const save = button('Скачать ' + file.name, async () => {
-      save.disabled = true;
-      try { await saveFile(file); } catch (e) { err(explain(e.status ? e : { network: true })); }
-    });
-    parent.append(document.createElement('br'), save);
+    parent.append(hub.fileCards([file]));
   }
 
   function send(blob, ext, ids = []) {
@@ -925,7 +929,7 @@
   }
 
   const talk = Voice({
-    api, explain, sessionId, sync, cards: searchCards,
+    api, explain, sessionId, sync, cards: searchCards, files: (list) => hub.fileCards(list),
     rate: () => voice.rate,
     isLocal: () => state?.local === true,
     began: (since) => { voice.since = since; }, // «стоп» отменяет лишь то, что запрошено до него
@@ -936,7 +940,10 @@
   });
 
   const vision = Vision({ api, explain, button, toast, sessionId, getState: () => state });
-  const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state });
+  const files = Files({ api, explain, button, card, size: fileSize, toast, saveBlob, getState: () => state,
+    onTransfers: () => hub.history() });
+  const hub = Hub({ api, explain, button, card, size: fileSize, toast, saveFile, getState: () => state, show, compose, files });
+  const profile = ProfileView({ api, explain, button, card, toast, sync });
   const memory = MemoryView({ api, explain, button, card, toast });
   const integrations = IntegrationsView({ api, explain, button, toast });
   $('openInteg').onclick = () => { $('dlg').close(); show('integrations'); };
@@ -997,7 +1004,8 @@
     store.get('voiceMode') === 'live' ? live.open() : talk.open();
   };
   // Режим выбирает пользователь: Live сам не включается, Standard — по умолчанию.
-  const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, cards: searchCards, isLocal: () => state?.local === true,
+  const live = Live({ api, explain, button, sync, store, serverUrl, sessionId, cards: searchCards, files: (list) => hub.fileCards(list),
+    isLocal: () => state?.local === true,
     standard: () => talk.open() });
   $('voiceMode').onclick = () => { talk.close(); store.set('voiceMode', 'live'); live.open(); };
   $('rec').onclick = () => { if (S.busy) return; S.recorder?.state === 'recording' ? stop() : start(); };

@@ -325,18 +325,36 @@ def pc_tools(catalog: AppCatalog, apps: AppTools, windows: WindowTools, keyboard
              {"name": TEXT, "keys": {"type": "array", "items": choice(*ALLOWED_KEYS)}}, ("name", "keys"),
              permission="apps", confirm=always, check=check_input, title="Нажать клавиши", journal=("name",),
              resource=DESKTOP),
-        Tool("find_files", "Найти файлы по словам из имени", files.find_files, {"query": TEXT}, ("query",),
-             permission="files", untrusted=True, private=True, safe=True, keep_result=True),
+        Tool("find_files", "Найти файлы в папках пользователя и на рабочем столе: query — слова из имени (точно, "
+             "частично, с опечаткой; можно пусто), kind — вид (pdf, document, table, presentation, image, video, "
+             "audio, archive), days — изменённые за столько дней («последние», «недавние» — 7), place=desktop — "
+             "только рабочий стол. Сначала лучшие совпадения, затем свежие", files.find_files,
+             {"query": TEXT, "kind": choice("pdf", "document", "table", "presentation", "image", "video", "audio",
+                                            "archive"), "days": ID, "place": choice("all", "desktop")},
+             permission="files", untrusted=True, private=True, safe=True, keep_result=True,
+             journal=("kind", "days", "place"), journal_counts=lambda found: {"найдено": len(found)}),
+        Tool("desktop_files", "Что лежит прямо на рабочем столе: файлы (имя, размер, вид, дата) и названия папок. "
+             "kind — только такой вид, sort — date (новые первыми), name, size, type", files.desktop_files,
+             {"kind": choice("pdf", "document", "table", "presentation", "image", "video", "audio", "archive"),
+              "sort": choice("date", "name", "size", "type")}, permission="files", untrusted=True, private=True,
+             safe=True, keep_result=True, journal=("kind", "sort"),
+             journal_counts=lambda found: {"файлов": found.get("total_files", 0)}),
         Tool("search_files_by_meaning", "Найти документы по смыслу написанного в них, а не по имени («где я писал "
              "про договор аренды»). Возвращает пути, подходящие для read_file и send_file. Отрывки пользователь видит "
              "сам под ответом, тебе они не даются: не пересказывай содержимое и не читай файл, если не просили",
              semantic.search_files_by_meaning, {"query": TEXT}, ("query",), permission="files", untrusted=True,
              private=True, safe=True, for_user=lambda found: ({"files": found["files"]}, found["shown"]),
              journal_counts=lambda found: {"найдено": len(found["files"])}, keep_result=True),
-        Tool("read_file", "Прочитать документ по пути из find_files", files.read_file, {"path": TEXT}, ("path",),
+        Tool("read_file", "Прочитать документ по пути из find_files (txt, md, csv, pdf, docx, xlsx, pptx, json, код) "
+             "— только если пользователь просит прочитать, пересказать или разобрать содержимое", files.read_file,
+             {"path": TEXT}, ("path",),
              permission="files", untrusted=True, private=True, safe=True, journal=("path",), keep_result=True),
-        Tool("send_file", "Отправить файл пользователю", files.send_file, {"path": TEXT}, ("path",),
-             permission="files", confirm=always, title="Отправить файл", gives_file=True,
+        # Оригинал файла на собственный телефон пользователя (карточка «Скачать»): по прямой просьбе — без кнопки,
+        # как повседневное действие; любой тип в пределах TRANSFER_MAX_MB. Это не почта и не публикация.
+        Tool("send_file", "Отправить пользователю файл как есть (оригинал, любой формат) — на его телефон или в чат: "
+             "«отправь мне», «скинь на телефон», «пришли презентацию». Не читай и не пересказывай файл вместо "
+             "отправки", files.send_file, {"path": TEXT}, ("path",), permission="files", everyday=True,
+             verbs=command.SEND, title="Отправить файл", gives_file=True,
              render=lambda file: f"Файл готов: {file['name']}", journal=("path",)),
         *_file_changes(fileops),
         Tool("download_file", "Скачать файл по прямой ссылке https из белого списка пользователя; folder — папка "
@@ -504,4 +522,63 @@ def vision_tools(vision: Any) -> list[Tool]:
         Tool("analyze_image_file", "Посмотреть изображение (JPEG, PNG, WebP) из папки пользователя по пути",
              vision.analyze_image_file, {"path": TEXT}, ("path",), permission="files", also_needs="vision",
              untrusted=True, private=True, safe=True, journal=("path",)),
+    ]
+
+
+def profile_tools(profile: Any) -> list[Tool]:
+    """Персональный профиль (server/INTELLIGENCE.md): постоянные правила пользователя. Запись — только его словами в
+    последнем сообщении с глаголом правила («когда я говорю…», «по умолчанию…», «запомни…»), иначе кнопка. Прав
+    профиль не меняет: алиас программы указывает лишь на уже разрешённую."""
+    from assistant.storage.profile import ALIAS_KINDS, PREFS
+
+    texts = {"type": "array", "items": TEXT}
+    return [
+        Tool("set_preference", "Сохранить постоянное значение по умолчанию, когда пользователь сам задаёт правило "
+             "(«открывай сайты в Chrome», «ищи на YouTube на русском», «отвечай короче», «файлы с телефона "
+             "сохраняй в папку X»). key: browser — программа-браузер, search_language и youtube_language — ru/en/any, "
+             "music_service, video_service, receive_folder — desktop или путь разрешённой папки, send_device — phone, "
+             "document_format — txt/md/docx/csv, answer_style и voice_brevity — short/normal/detailed, voice_mode — "
+             "standard/live, language — ru/en. Пустой value — сбросить. Разовую поправку не сохраняй",
+             profile.set_preference, {"key": choice(*PREFS), "value": TEXT}, ("key",), verbs=command.TEACH,
+             needs_order=True, title="Запомнить настройку",
+             describe=lambda args: f"Запомнить настройку: {PREFS.get(args.get('key', ''), ('?',))[0]} — "
+                                   f"{args.get('value') or 'сбросить'}", journal=("key",)),
+        Tool("set_alias", "Сохранить слово пользователя для программы, папки, файла, сайта, проекта или сценария, "
+             "когда он сам так говорит («телега — это Telegram», «когда я говорю работа, открывай VS Code», «мои "
+             "конспекты — эта папка»). alias — его слово, target — точное название программы, путь, адрес https, "
+             "проект или сценарий", profile.set_alias,
+             {"alias": TEXT, "kind": choice(*ALIAS_KINDS), "target": TEXT}, ("alias", "kind", "target"),
+             verbs=command.TEACH, needs_order=True, must_say=lambda args: str(args.get("alias", "")),
+             targets=lambda args: [[str(args.get("alias", ""))]], title="Запомнить слово",
+             describe=lambda args: f"Запомнить: «{args.get('alias')}» — {ALIAS_KINDS.get(args.get('kind', ''), '')} "
+                                   f"{args.get('target')}", journal=("kind",)),
+        Tool("remove_alias", "Удалить сохранённое слово пользователя (алиас)", profile.remove_alias,
+             {"alias": TEXT}, ("alias",), verbs=command.FORGET, needs_order=True,
+             must_say=lambda args: str(args.get("alias", "")), targets=lambda args: [[str(args.get("alias", ""))]],
+             title="Удалить алиас", journal=()),
+        Tool("get_profile", "Персональный профиль: значения по умолчанию, алиасы, проекты, быстрые кнопки",
+             profile.get_profile, private=True, safe=True),
+        Tool("get_project", "Карточка проекта пользователя (описание, цель, этап, следующее, репозиторий, папки, "
+             "файлы) — для «продолжим работу над X»; без name — список проектов", profile.get_project,
+             {"name": TEXT}, private=True, safe=True, journal=("name",),
+             reveals=lambda found: [str(v) for k, v in found.items() if k not in ("found",) and v]),
+        Tool("save_project", "Сохранить или дополнить проект, когда пользователь просит запомнить проект или его "
+             "этап: name, description, goal, stage, next — что дальше, repo, folders, files, notes. Только то, что он "
+             "сам сказал; исходный код и содержимое файлов не сохранять", profile.save_project,
+             {"name": TEXT, "description": TEXT, "goal": TEXT, "stage": TEXT, "next": TEXT, "repo": TEXT,
+              "folders": texts, "files": texts, "notes": TEXT}, ("name",), verbs=command.TEACH, needs_order=True,
+             must_say=lambda args: str(args.get("name", "")), targets=lambda args: [[str(args.get("name", ""))]],
+             title="Сохранить проект", describe=lambda args: "Сохранить проект: " + "; ".join(
+                 f"{k}: {v}" for k, v in args.items() if v), journal=("name",)),
+    ]
+
+
+def hub_tools(hub: Any) -> list[Tool]:
+    """File Hub (server/FILES.md): что пришло с телефона. Имена файлов — от самого пользователя."""
+    return [
+        Tool("received_files", "Файлы, полученные с телефона пользователя (первый — последний): имя, размер, папка, "
+             "путь для open_file и send_file, либо пометка, что файл перемещён или удалён. Для «открой файл, который "
+             "я только что отправил», «куда ты сохранил фото с телефона»", hub.received_files, {"limit": ID},
+             permission="files", private=True, safe=True, keep_result=True,
+             journal_counts=lambda found: {"найдено": len(found.get("files", []))}),
     ]

@@ -24,7 +24,7 @@ ALLOWED.mkdir()
     "блокнот": {"command": "notepad.exe", "process": "notepad.exe"},
     "чат": {"command": "tg:", "process": "Telegram.exe", "allow_input": True}}}), encoding="utf-8")
 os.environ.update(GEMINI_API_KEY="fake", TUNNEL="0", API_ACCESS_KEY="k" * 32, SEMANTIC_MODEL="off",
-                  ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
+                  ASSISTANT_DESKTOP="off", ASSISTANT_CONFIG=str(TMP / "config.json"), ASSISTANT_DB=str(TMP / "data.db"),
                   ASSISTANT_PERMISSIONS=str(TMP / "permissions.json"))
 
 from fastapi.testclient import TestClient
@@ -134,7 +134,10 @@ class Base(unittest.TestCase):
                 self.used.setdefault(name, []).append(args)
                 return function(**args)
             return wrapper
-        patcher = patch.dict(AGENT.tools, {name: replace(AGENT.tools[name], function=recorded(name, function))
+        # send_file здесь — образец действия с кнопкой посреди задачи. Сам по себе он по прямой просьбе идёт без
+        # кнопки (server/FILES.md), поэтому в этих тестах кнопка у него — всегда.
+        patcher = patch.dict(AGENT.tools, {name: replace(AGENT.tools[name], function=recorded(name, function),
+                                                         **({"confirm": lambda args: True} if name == "send_file" else {}))
                                            for name, function in functions.items()})
         patcher.start()
         self.addCleanup(patcher.stop)

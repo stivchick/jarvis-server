@@ -14,7 +14,7 @@ from assistant.errors import ToolError
 from assistant.storage.shelf import ShelfStore
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
-from assistant.tools.files import MAX_SEND_BYTES, OPEN_TYPES, SEND_TYPES, Folders, FileTools, check_secret
+from assistant.tools.files import ANY_TYPE, OPEN_TYPES, Folders, FileTools, check_secret, kind_of, size_text
 
 
 class FileShelf:
@@ -42,12 +42,13 @@ class FileShelf:
             except (ToolError, OSError):
                 continue
             found.append({"id": number, "name": file.name, "size": size, "folder": self._short(file.parent),
-                          "sendable": file.suffix.lower() in SEND_TYPES and size <= MAX_SEND_BYTES})
+                          "kind": kind_of(file.name), "sendable": self._files.sendable(file, size),
+                          "openable": file.suffix.lower() in OPEN_TYPES})
         return found
 
     def link(self, number: int) -> dict[str, Any]:
         """Новая одноразовая ссылка на файл из списка."""
-        return self._files.link(self._files.safe_file(self._path(number), SEND_TYPES))
+        return self._files.link(self._files.safe_file(self._path(number), ANY_TYPE))
 
     def open(self, number: int) -> None:
         """Открыть файл программой по умолчанию. Только из окна на ПК."""
@@ -74,12 +75,12 @@ class FileShelf:
         exact = self._folders.absolute(source)
         is_path = os.path.basename(source) != source or bool(os.path.splitdrive(source)[0])
         if not is_path and not os.path.isfile(exact):
-            matches = self._files.search(source, SEND_TYPES)
+            matches = self._files.search(source, ANY_TYPE)
             if not matches:
                 raise ToolError("Таких файлов в ваших папках нет.")
             return {"message": "Выберите файл.", "matches": matches}
-        file = self._files.safe_file(exact, SEND_TYPES)
-        if file.stat().st_size > MAX_SEND_BYTES:
-            raise ToolError("Файл больше 50 МБ.")
+        file = self._files.safe_file(exact, ANY_TYPE)
+        if file.stat().st_size > self._files.max_send:
+            raise ToolError(f"Файл больше предела передачи ({size_text(self._files.max_send)}).")
         self._store.add(file)
         return {"message": f"Добавлено: {file.name}"}

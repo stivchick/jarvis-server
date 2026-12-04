@@ -85,7 +85,7 @@ class Conversation:
             raise ToolError("Изображения отправляются только в чат.")
         if not session_id:  # память читается, но ничего не сохраняется; задачи живут только в чате
             trust = Trust()
-            reply, waiting = await self._run(await self._context.build(None, text, trust), trust, "")
+            reply, waiting = await self._run(await self._context.build(None, text, trust), trust, "", info=info)
         else:
             async with self._locks.hold(session_id):
                 reply, waiting = await self._answer_in_chat(text, session_id, info)
@@ -98,6 +98,8 @@ class Conversation:
             result["reply_images"] = info["images"]
         if info.get("search"):  # карточки результатов поиска (server/AUTONOMY.md)
             result["search"] = info["search"]
+        if info.get("files"):  # карточки файлов на телефон (server/FILES.md), как после кнопки
+            result["files"] = info["files"]
         if info.get("open_on_phone"):  # «открой на телефоне»: клиент телефона открывает адрес сам
             result["open_on_phone"] = info["open_on_phone"]
         if info.get("task") and self.tasks:  # необязательные поля: старые клиенты их не читают
@@ -257,6 +259,8 @@ class Conversation:
             extra["images"] = [_brief(item) for item in captured]
         if info.get("search"):  # карточки поиска остаются в истории чата
             extra["search"] = info["search"]
+        if info.get("files"):  # карточка файла: в истории, пока ссылка действует (api/sync.py)
+            extra["files"] = info["files"]
         said = self._chats.add(chat_id, "user", text, {"images": [_brief(i) for i in attached]} if attached else None)
         self._chats.add(chat_id, "assistant", reply, extra)
         for note in shown:  # обычный note: в контекст модели его текст не попадает никогда

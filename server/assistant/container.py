@@ -54,12 +54,16 @@ from assistant.tools.apps import AppCatalog, AppTools
 from assistant.tools.browse import FolderBrowser
 from assistant.storage.searches import SearchStore
 from assistant.tools.search import SearchTools
-from assistant.tools.catalog import (automation_tools, base_tools, memory_tools, pc_tools, scenario_tools, search_tools,
-                                     task_tools,
-                                     trigger_tools, vision_tools)
+from assistant.tools.catalog import (automation_tools, base_tools, hub_tools, memory_tools, pc_tools, profile_tools,
+                                     scenario_tools, search_tools, task_tools, trigger_tools, vision_tools)
 from assistant.tools.download import DownloadTool
 from assistant.tools.fileops import FileOps
 from assistant.tools.files import Downloads, FileTools, Folders
+from assistant.tools.hub import FileHub
+from assistant.tools.profile import ProfileTools
+from assistant.tools.win32 import desktop_folder
+from assistant.storage.profile import ProfileStore
+from assistant.storage.transfers import TransferStore
 from assistant.tools.hardware import HardwareTool
 from assistant.tools.integrations import Integrations
 from assistant.tools.info import WeatherTool
@@ -94,6 +98,7 @@ class PcControl:
     shelf: FileShelf
     browser: FolderBrowser
     semantic: SemanticSearch
+    hub: FileHub | None = None
 
 
 @dataclass
@@ -123,6 +128,7 @@ class Container:
     vision: VisionStore | None = None
     live: LiveManager | None = None
     searches: SearchStore | None = None
+    profile: ProfileTools | None = None
     _scheduler: asyncio.Task | None = field(default=None, repr=False)
     _vision_sweep: asyncio.Task | None = field(default=None, repr=False)
     _trigger_checks: asyncio.Task | None = field(default=None, repr=False)
@@ -216,7 +222,9 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     hardware = HardwareTool(settings.lhm_url)
 
     searches = SearchStore(db)
+    profile = ProfileTools(ProfileStore(db))
     search = SearchTools(searches, settings.youtube_api_key)
+    search.language = lambda: profile.store.pref("youtube_language") or profile.store.pref("search_language")
     tools = base_tools(notes, reminders, WeatherTool(settings.default_city), hardware, search)
     rules = RuleStore(db)
     # Сводка собирается без модели и только из безопасных инструментов: другие движку недоступны.
@@ -224,6 +232,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     triggers = Triggers(rules, speaker, wake, safe, hardware.get_pc_status)
     tools += trigger_tools(TriggerTools(rules))
     tools += memory_tools(memory, SavedResults(context_store))
+    tools += profile_tools(profile)
     tasks = TaskRuntime(TaskStore(db), chats, settings.tasks_enabled)
     # JARVIS Vision: изображения рядом с базой, вне папок пользователя; при запуске — очистка истёкшего и сирот.
     vision = VisionStore(db, settings.db_path.parent / "vision")
@@ -271,9 +280,10 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
     pc = None
     if pc_config is not None:
         pc = _pc_control(pc_config, permissions, chats, downloads, ShelfStore(db), VectorStore(db), embedder,
-                         triggers, proactive)
+                         triggers, proactive, settings, TransferStore(db), profile)
         tools += pc_tools(pc.catalog, pc.apps, pc.windows, pc.keyboard, pc.files, pc.fileops, pc.downloader,
                           pc.semantic)
+        tools += hub_tools(pc.hub)
         tools += scenario_tools(ScenarioTools(ScenarioStore(db), {tool.name: tool for tool in tools}, pc.apps))
     if pc:
         search.opener = pc.apps.open_url  # результат открывается в браузере ПК и выводит его на передний план
@@ -293,11 +303,15 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         integrations = Integrations(registry, permissions, Gmail(api), Calendar(api), Drive(api), Docs(api),
                                     GitHub(http, secrets, registry), mcp, pc.downloader if pc else None,
                                     pc.files if pc else None)
+    folders = [_short(f) for f in pc_config.folders] if pc_config else None
+    if pc and pc.files.desktop is not None:
+        folders = [*(folders or []), "рабочий стол (только файлы прямо на нём; путь «Рабочий стол/имя»)"]
     agent = Agent(tools, Policy(permissions, pc.catalog if pc else None), PendingActions(),
-                  pc.catalog.names() if pc else None, [_short(f) for f in pc_config.folders] if pc_config else None,
-                  extra=integrations)
+                  pc.catalog.names() if pc else None, folders, extra=integrations)
+    agent.on_done = profile.counted  # привычки: только поручения самому Джарвису
     context = ContextBuilder(chats, context_store, memory, lambda contents, config: gemini.generate(contents, config),
                              settings.history_summary)
+    context.profile = profile
     conversation = Conversation(agent, gemini, chats, context, settings.system_prompt, settings.history_max_messages,
                                 settings.history_max_chars, tasks, vision, permissions)
     tasks.attach(agent, context, lambda contents, config: gemini.generate(contents, config), settings.system_prompt,
@@ -313,7 +327,7 @@ def build(settings: Settings, secrets: SecretStore | None = None, http: Http | N
         downloads=downloads, gemini=gemini, agent=agent, conversation=conversation, speaker=speaker,
         wake=wake, endpoint=Endpoint(settings), triggers=triggers, tasks=tasks, proactive=proactive,
         tunnel=Tunnel(settings), pc=pc, integrations=integrations, google_auth=google_auth, secrets=secrets, http=http,
-        vision=vision, live=live, searches=searches)
+        vision=vision, live=live, searches=searches, profile=profile)
 
 
 def _short(folder: Path) -> str:
@@ -324,8 +338,16 @@ def _short(folder: Path) -> str:
 
 def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, downloads: Downloads,
                 listed: ShelfStore, vectors: VectorStore, embedder: OllamaEmbedder, triggers: Triggers,
-                proactive: Proactive) -> PcControl:
-    catalog, folders = AppCatalog(config), Folders(config.folders)
+                proactive: Proactive, settings: Settings | None = None, transfers: TransferStore | None = None,
+                profile: ProfileTools | None = None) -> PcControl:
+    # Рабочий стол — настоящий (перенаправленный, OneDrive), только его верхний уровень (server/FILES.md).
+    desktop = None
+    if settings is None or settings.desktop_files:
+        override = settings.desktop_override if settings else ""
+        desktop = (None if override == "off" else Path(override).resolve()) if override else desktop_folder()
+    catalog, folders = AppCatalog(config), Folders(config.folders, desktop)
+    if profile is not None:
+        catalog.profile = profile.store
     windows = WindowTools(catalog, permissions)
 
     def saved(file: Path) -> None:
@@ -340,9 +362,15 @@ def _pc_control(config: PcConfig, permissions: Permissions, chats: ChatStore, do
         config.downloads, folders,
         allowed=lambda: permissions.allowed("files") and permissions.allowed("browser"),
         notify=lambda chat, text: chats.add(chat, "note", text), saved=saved)
-    files, ops = FileTools(folders, downloads, on_sent=listed.remember), FileOps(folders)
+    max_send = settings.transfer_max_mb * 1024 * 1024 if settings else None
+    files = FileTools(folders, downloads, on_sent=listed.remember, transfers=transfers, max_send=max_send)
+    ops = FileOps(folders)
     browser = FolderBrowser(folders, files, ops, _short)
     semantic = SemanticSearch(folders, browser, files, vectors, embedder, lambda: permissions.allowed("files"))
+    hub = None
+    if transfers is not None:
+        hub = FileHub(transfers, folders, files, browser.reachable,
+                      lambda: profile.store.pref("receive_folder") if profile else "", listed.remember, _short)
     return PcControl(catalog, AppTools(catalog), windows, KeyboardTools(catalog, windows),
                      files, ops, downloader, FileShelf(listed, folders, files, ops, downloader, _short),
-                     browser, semantic)
+                     browser, semantic, hub)

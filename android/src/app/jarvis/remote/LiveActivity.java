@@ -32,6 +32,8 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /** JARVIS Live на телефоне (server/LIVE.md): разговор в реальном времени через сервер Джарвиса. Ключ Gemini на
@@ -41,22 +43,38 @@ public final class LiveActivity extends Activity {
     static final int IN_RATE = 16000, OUT_RATE = 24000;
     static final int CHUNK = IN_RATE / 10 * 2;    // 100 мс PCM16
     static final int OUT_QUEUE = 100;             // фрагментов ответа в очереди, не больше
+    static final int ECHO_TAIL = 300;             // мс: столько после последнего звука ещё может прийти эхо
+    static final int BEFORE = 3;                  // кадров по 100 мс до перебивания уходят вместе с ним
     private static final int ASK_MIC = 41, PICK = 42, SHOOT = 43, SAVE = 44;
     private final Transfers.Saver saver = new Transfers.Saver(this, SAVE);
 
     private SharedPreferences prefs;
     private AudioManager audio;
     private Emblem emblem;
-    private TextView title, hint, meter, said, answer, screenNote;
+    private TextView title, hint, meter, said, answer, screenNote, output;
     private LinearLayout confirms;
     private LinearLayout results; // карточки поиска: до нового поиска или конца разговора
     private ImageButtonRow rowButtons;
     private volatile LiveSocket socket;
-    private volatile boolean running, muted, speaking, echoFree, choosing;
+    private volatile boolean running, muted, speaking, choosing;
+    private volatile boolean cut;          // пользователь перебил: остаток ответа не играет до конца хода
+    private volatile long playingUntil;    // до этого времени из динамика может звучать ответ
     private AudioRecord record;
     private AudioTrack track;
+    private AcousticEchoCanceler canceler;
+    private NoiseSuppressor suppressor;
+    private LiveAudio route;
     private final LinkedBlockingQueue<byte[]> playback = new LinkedBlockingQueue<byte[]>(OUT_QUEUE);
-    private int savedMode = -1;
+    private final AudioManager.OnAudioFocusChangeListener focus = new AudioManager.OnAudioFocusChangeListener() {
+        public void onAudioFocusChange(int change) {
+            if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) return;
+            runOnUiThread(new Runnable() {
+                public void run() { // звонок или другое приложение: Live уступает и не возобновляется сам
+                    if (running) end("Разговор завершён: звук нужен звонку или другому приложению.");
+                }
+            });
+        }
+    };
     private String state = "closed";
 
     /** Состояние сервера → вид сферы. */
@@ -94,9 +112,14 @@ public final class LiveActivity extends Activity {
         super.onCreate(saved);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC); // громкость Live — мультимедийная
         Backdrop.apply(this);
         setContentView(build());
+        route = new LiveAudio(audio, prefs, new Runnable() {
+            public void run() {
+                output.setText("Звук: " + route.label());
+            }
+        });
         show("closed", "");
         if (prefs.getBoolean("liveConsent", false)) begin();
         else consent();
@@ -137,6 +160,16 @@ public final class LiveActivity extends Activity {
         words.addView(hint, Ui.spaced(this, -1, 8));
         meter = Ui.text(this, "", 13, Palette.MUTED, false);
         words.addView(meter, Ui.spaced(this, -1, 4));
+        output = Ui.pill(this, "Звук: " + LiveAudio.title(prefs.getString("liveOutput", LiveAudio.AUTO)), false,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        chooseOutput();
+                    }
+                });
+        output.setContentDescription("Куда звучит Live");
+        LinearLayout outputRow = Ui.row(this);
+        outputRow.addView(output);
+        words.addView(outputRow, Ui.spaced(this, -1, 8));
         screenNote = Ui.text(this, "", 14, Palette.DANGER, true);
         words.addView(screenNote, Ui.spaced(this, -1, 4));
         said = Ui.heading(this, "", 24, 500);
@@ -303,13 +336,8 @@ public final class LiveActivity extends Activity {
             } else if (type.equals("transcript")) {
                 (m.optString("role").equals("user") ? said : answer).setText(m.optString("text"));
             } else if (type.equals("interrupted")) {
-                playback.clear(); // поздние фрагменты прерванного ответа не играют
-                AudioTrack t = track;
-                if (t != null) {
-                    t.pause();
-                    t.flush();
-                    t.play();
-                }
+                silence(); // поздние фрагменты прерванного ответа не играют
+                cut = false;
             } else if (type.equals("confirm")) {
                 JSONArray items = m.optJSONArray("items");
                 for (int i = 0; items != null && i < items.length(); i++) confirms.addView(card(items.getJSONObject(i)));
@@ -399,10 +427,11 @@ public final class LiveActivity extends Activity {
         emblem.setState(look(next));
         title.setText(titleOf(next));
         if (text != null) hint.setText(text);
-        else if (next.equals("listening")) hint.setText(echoFree ? "Говорите. Можно перебивать."
-                : "Говорите. Пока я говорю, микрофон молчит: эхоподавления на телефоне нет.");
+        else if (next.equals("listening")) hint.setText(route.echoRisk()
+                ? "Говорите. Чтобы перебить, говорите громче ответа." : "Говорите. Можно перебивать.");
         else if (next.equals("waiting_confirmation")) hint.setText("Нажмите кнопку. Голосом подтвердить нельзя.");
         speaking = next.equals("speaking");
+        if (!speaking) cut = false; // ход закончен: следующий ответ играет
         TextView label = (TextView) rowButtons.end.getChildAt(rowButtons.end.getChildCount() - 1);
         label.setText(running ? "Завершить" : "Начать снова");
     }
@@ -442,40 +471,56 @@ public final class LiveActivity extends Activity {
 
     // ---------- звук: AudioRecord 16 кГц → сервер, сервер → AudioTrack 24 кГц ----------
 
-    private void startAudio() {
+    private void startAudio() throws IOException {
+        boolean call = route.callWanted() && audio.getMode() == AudioManager.MODE_NORMAL;
+        final int stream = call ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+        if (audio.requestAudioFocus(focus, stream, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            throw new IOException("Звук занят: идёт звонок или другое приложение.");
+        }
         int min = AudioRecord.getMinBufferSize(IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        // Источник со встроенным эхо- и шумоподавлением; режим AudioManager он не меняет.
         final AudioRecord rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, IN_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, CHUNK * 4));
         if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
             rec.release();
-            throw new IllegalStateException("mic");
+            throw new IOException("Микрофон занят другим приложением.");
         }
-        echoFree = AcousticEchoCanceler.isAvailable();
-        if (echoFree) {
-            AcousticEchoCanceler aec = AcousticEchoCanceler.create(rec.getAudioSessionId());
-            if (aec != null) aec.setEnabled(true);
-            else echoFree = false;
+        if (AcousticEchoCanceler.isAvailable()) {
+            canceler = AcousticEchoCanceler.create(rec.getAudioSessionId());
+            if (canceler != null) canceler.setEnabled(true);
         }
         if (NoiseSuppressor.isAvailable()) {
-            NoiseSuppressor ns = NoiseSuppressor.create(rec.getAudioSessionId());
-            if (ns != null) ns.setEnabled(true);
+            suppressor = NoiseSuppressor.create(rec.getAudioSessionId());
+            if (suppressor != null) suppressor.setEnabled(true);
         }
-        savedMode = audio.getMode();
-        audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
+        call = route.prepare(); // режим связи — только выбранный пользователем и не во время звонка
+        runOnUiThread(new Runnable() {
+            public void run() {
+                setVolumeControlStream(stream);
+            }
+        });
         int outMin = AudioTrack.getMinBufferSize(OUT_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        final int outBytes = Math.max(outMin, OUT_RATE);
         final AudioTrack out = new AudioTrack(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(call ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build(),
                 new AudioFormat.Builder().setSampleRate(OUT_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
-                Math.max(outMin, OUT_RATE), AudioTrack.MODE_STREAM, rec.getAudioSessionId());
+                outBytes, AudioTrack.MODE_STREAM, rec.getAudioSessionId());
         record = rec;
         track = out;
+        cut = false;
+        playingUntil = 0;
+        route.attach(rec, out);
         rec.startRecording();
         out.play();
         new Thread(new Runnable() {
             public void run() {
                 byte[] buffer = new byte[CHUNK];
+                short[] frame = new short[Vad.FRAME];
+                ArrayDeque<byte[]> before = new ArrayDeque<byte[]>();
+                Barge barge = null;
                 while (running && record == rec) {
                     int n = rec.read(buffer, 0, buffer.length);
                     if (n <= 0) {
@@ -485,9 +530,31 @@ public final class LiveActivity extends Activity {
                     float level = loudness(buffer, n);
                     if (!speaking) post(level);
                     LiveSocket ws = socket;
-                    // Без эхоподавления, пока звучит ответ, микрофон молчит: иначе Gemini слышал бы сам себя.
-                    if (ws == null || muted || choosing || (speaking && !echoFree)) continue;
+                    if (ws == null || muted || choosing) {
+                        barge = null;
+                        before.clear();
+                        continue;
+                    }
+                    if (System.currentTimeMillis() < playingUntil && route.echoRisk()) {
+                        // Ответ звучит не в наушники: микрофон уходит в Gemini, только когда человек заговорил
+                        // громче эха (Barge), — иначе Джарвис услышал бы сам себя. Тогда ответ замолкает здесь же.
+                        if (barge == null) barge = new Barge();
+                        if (!heard(barge, buffer, n, frame)) {
+                            before.addLast(Arrays.copyOf(buffer, n));
+                            if (before.size() > BEFORE) before.removeFirst();
+                            continue;
+                        }
+                        silence();
+                        cut = true;
+                    } else {
+                        before.clear(); // эхо без перебивания не отправляется
+                    }
+                    barge = null;
                     try {
+                        while (!before.isEmpty()) {
+                            byte[] early = before.removeFirst();
+                            ws.sendBinary(early, early.length);
+                        }
                         ws.sendBinary(buffer, n);
                     } catch (IOException e) {
                         break;
@@ -495,13 +562,16 @@ public final class LiveActivity extends Activity {
                 }
             }
         }, "live-mic").start();
+        final long outMillis = outBytes * 1000L / (OUT_RATE * 2);
         new Thread(new Runnable() {
             public void run() {
                 while (running && track == out) {
                     try {
                         byte[] chunk = playback.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
-                        if (chunk != null && track == out) {
+                        if (chunk != null && track == out && !cut) {
                             out.write(chunk, 0, chunk.length);
+                            // write ждёт места в буфере: после него звучит не больше буфера
+                            if (!cut) playingUntil = System.currentTimeMillis() + outMillis + ECHO_TAIL;
                             post(loudness(chunk, chunk.length));
                         }
                     } catch (Exception e) {
@@ -510,6 +580,35 @@ public final class LiveActivity extends Activity {
                 }
             }
         }, "live-play").start();
+    }
+
+    /** Заговорил ли человек поверх ответа: кадры по 20 мс из PCM16. */
+    static boolean heard(Barge barge, byte[] pcm, int length, short[] frame) {
+        boolean spoke = false;
+        for (int at = 0; at + 1 < length; ) {
+            int count = 0;
+            for (; count < frame.length && at + 1 < length; at += 2) {
+                frame[count++] = (short) ((pcm[at] & 0xFF) | (pcm[at + 1] << 8));
+            }
+            if (barge.add(Vad.level(frame, count))) spoke = true;
+        }
+        return spoke;
+    }
+
+    /** Ответ замолкает сразу: очередь и буфер AudioTrack сбрасываются. */
+    private void silence() {
+        playback.clear();
+        playingUntil = 0;
+        AudioTrack t = track;
+        if (t != null) {
+            try {
+                t.pause();
+                t.flush();
+                t.play();
+            } catch (IllegalStateException ignored) {
+                // поток уже закрыт
+            }
+        }
     }
 
     static float loudness(byte[] pcm, int length) {
@@ -552,10 +651,68 @@ public final class LiveActivity extends Activity {
             }
             out.release();
         }
-        if (savedMode >= 0) {
-            audio.setMode(savedMode);
-            savedMode = -1;
+        if (canceler != null) canceler.release();
+        if (suppressor != null) suppressor.release();
+        canceler = null;
+        suppressor = null;
+        route.detach(); // свой запрос маршрутизации сброшен, режим возвращён
+        audio.abandonAudioFocus(focus);
+        playingUntil = 0;
+        cut = false;
+        runOnUiThread(new Runnable() {
+            public void run() {
+                setVolumeControlStream(AudioManager.STREAM_MUSIC);
+            }
+        });
+    }
+
+    // ---------- куда звучит: автоматически, динамики, наушники ----------
+
+    private void chooseOutput() {
+        final String[] keys = {LiveAudio.AUTO, LiveAudio.SPEAKER, LiveAudio.HEADSET};
+        String[] names = {LiveAudio.title(keys[0]), LiveAudio.title(keys[1]),
+                route.hasHeadset() ? LiveAudio.title(keys[2]) : "Наушники (не подключены)"};
+        int checked = Arrays.asList(keys).indexOf(route.choice());
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Звук Live")
+                .setSingleChoiceItems(names, checked, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        route.choose(keys[which]);
+                        if (keys[which].equals(LiveAudio.HEADSET) && !route.hasHeadset()) {
+                            hint.setText("Наушники не подключены: звук идёт через динамики телефона.");
+                        }
+                        d.dismiss();
+                    }
+                })
+                .setNegativeButton("Закрыть", null);
+        if (LiveAudio.callAvailable()) { // запасной вариант для телефонов, где эхоподавление работает лишь в нём
+            final boolean on = route.callWanted();
+            dialog.setNeutralButton(on ? "Режим связи: вкл" : "Режим связи: выкл", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int which) {
+                    route.setCallWanted(!on);
+                    hint.setText(on ? "Режим связи выключен: громкость мультимедийная."
+                            : "Режим связи: эхоподавление сильнее, громкость — как у звонка.");
+                    if (running) restartAudio();
+                }
+            });
         }
+        dialog.show();
+    }
+
+    private void restartAudio() {
+        stopAudio();
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    if (running) startAudio();
+                } catch (final IOException e) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            fail(e.getMessage());
+                        }
+                    });
+                }
+            }
+        }, "live-audio").start();
     }
 
     // ---------- изображения: только кнопкой, отдельными кадрами ----------
@@ -667,6 +824,7 @@ public final class LiveActivity extends Activity {
     @Override
     protected void onDestroy() {
         end(null);
+        route.close();
         super.onDestroy();
     }
 }
